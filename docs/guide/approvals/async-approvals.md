@@ -13,7 +13,7 @@ After reading this page you can switch an approval route to non-blocking mode, s
 ## Overview
 
 A blocking MCP call waits up to the route’s `blocking_wait_seconds` (default
-100 seconds). While waiting, Preloop sends progress notifications to clients
+and maximum 100 seconds). While waiting, Preloop sends progress notifications to clients
 that supply a progress token. Clients decide whether progress extends their
 timeout. Set the blocking limit below your client’s timeout to allow time for
 the response to arrive.
@@ -23,7 +23,7 @@ same polling instructions as an async call. The approval keeps its original
 deadline. Gates that require the live original call, including held content,
 continue to require that caller. Managed flows can also park for a decision.
 
-With **async approval mode**, a replayable tool call returns immediately with a `pending_approval` status and a `request_id`. The agent then polls `get_approval_status(request_id)` until the human decides, at which point the tool executes and the result is returned in the poll response.
+With **async approval mode**, a replayable tool call returns immediately with a `pending_approval` status and a `request_id`. Keep calling `get_approval_status(request_id)` while the request is open. Do other work between checks if available. After approval, the next check runs the tool and returns its result.
 
 ```
 Agent ──▶ call tool ──▶ Preloop returns {status: "pending_approval", request_id: "..."}
@@ -106,15 +106,19 @@ state in the metadata where decided calls carry their decision,
 ]
 ```
 
-If any entry has `status: "pending"`, the call has not run, although the result
-is not an error. The text of the result is the same as before, so clients that
-read it need no change.
+If any entry has `status: "pending"`, the call has not run. In both responses,
+`timeout_seconds` is the remaining answer window, including after a blocking
+call hands off. The request keeps the same deadline across polls and retries.
 
 ### 2. Agent Polls for Decision
 
 Call `get_approval_status(request_id)` with the original credential and session
-at the returned interval while the status is `pending` or `executing`. If
-polling becomes unavailable, stop and ask an operator to check the request.
+while the status is `pending` or `executing`. Use the latest
+`poll_interval_seconds`. Check every 15 seconds for the first five minutes
+from creation, every minute through the first hour, then every five minutes.
+Make a final check at the deadline if the decision is still pending. If the
+agent stops polling, approval alone does not run the tool. A client without
+the status tool needs an operator to check the request.
 
 If the caller disconnects while it waits, the call does not run on its own. The
 request stays open, says that the caller disconnected, and the call runs when
@@ -309,8 +313,15 @@ Nothing is sent again.
 
 ### A late approval allows one call
 
-A native tool call is held by the permission hook of its session. When the
-approval comes after that hook has gone, the call cannot run by itself. The
+The CLI permission hook holds a native call for up to 9 minutes 30 seconds,
+or until the request closes. A shorter host budget takes precedence. The
+Claude Code MCP permission prompt has a separate 25-second default wait.
+When a hook or prompt reports pending, follow the same polling schedule.
+A status check only reports the decision for these calls. After approval the
+agent must repeat the exact call in its session. The MCP permission prompt
+can collect its decision for ten minutes after approval.
+
+For a native hook with a managed session, the call cannot run by itself. The
 approval then allows the exact call that was shown, once:
 
 - the same tool with the same arguments,
@@ -454,7 +465,7 @@ decision and never resume or start a session. See
 
 ## Best Practices
 
-- **Set reasonable timeouts.** 10 minutes (`timeout_seconds: 600`) works for most routes.
+- **Allow time to answer.** Leave the route timeout blank to inherit the account setting.
 - **Use with agentic flows.** Async approval is ideal for automated flow executions where the agent runs unattended.
 - **Combine with justification.** Require agents to explain *why* they need the tool: reviewers see the justification in the approval notification. See [Per-Tool Justification](justification.md).
 - **Monitor via WebSocket.** Subscribe to the `approvals` topic for real-time approval status updates in the UI.

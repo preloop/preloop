@@ -425,6 +425,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **An incomplete pull request review is posted, marked as incomplete.** When
+  the reviewer finishes but answers verdict `error`, Preloop posts what it
+  wrote and found as a plain comment that first says it does not count as a
+  review. Before, only the red commit status appeared. The status, the run's
+  outcome and required checks are unchanged. It applies to flows where Preloop
+  posts the review and needs no setting. The posting record reads
+  `review: "incomplete"`, and the console and CLI say "posted as incomplete".
+  See [Incomplete reviews](docs/guide/flows/restricted-ci.md#incomplete-reviews).
+
 - **The classic Agents page loads more agents as you scroll.** The list and
   cards fetch the next 50 agents near the end of the page, in place of the
   **Load more agents** button, and say so if you get there first. If that
@@ -835,6 +844,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   scroll, while search, filters, sorting and the count cover the whole account.
   "Select all" selects every matching flow, also those not loaded yet. The
   browser's own find only sees flows near the screen.
+- GitLab feedback repairs keep unpublished commits on the original merge request
+  branch when work resumes after approval, including after a retry.
+- **The agent page and session list work after a model is renamed.** In an
+  account that sees a renamed model, the page of an agent with a session
+  answered 500. The session list added every usage row of the deployment to
+  each session, so its request, token and cost totals were too high and the
+  list could exceed the statement timeout.
+
+- Preparing a job for a private runner no longer stops the API process while it
+  waits for the account lock. A run that ended before its runner started it now
+  frees the runner's slot, and gets no new credentials on every heartbeat.
 
 - **Opening one session no longer checks every session of the account.** On an
   account with a built-in agent, the session page decided which sessions are

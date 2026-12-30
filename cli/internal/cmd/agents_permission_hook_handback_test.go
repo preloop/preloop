@@ -188,9 +188,9 @@ func TestHandedBackCallIsNotForwardedAgain(t *testing.T) {
 
 func TestWaitNoticeNamesTheAgentsOwnPrompt(t *testing.T) {
 	req := permissionCheckRequest{Source: permissionSourceCursor, ToolName: "Shell", ApprovalRequestID: "a", AcceptsLocalPrompt: true}
-	if got := approvalWaitNotice("https://preloop.example.com", req, 330_000_000_000); !strings.Contains(got, "Cursor asks you here") {
+	if got := approvalWaitNotice("https://preloop.example.com", req, 330_000_000_000); !strings.Contains(got, "stops waiting") {
 		t.Errorf("notice = %q", got)
-	} else if !strings.Contains(got, "unless your account chose what happens then") {
+	} else if !strings.Contains(got, "can still answer") {
 		t.Errorf("a saved approve also suppresses the prompt: %q", got)
 	}
 }

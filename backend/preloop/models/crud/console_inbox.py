@@ -1210,11 +1210,21 @@ def _approval_entry(
     inspection = rule_context.get("sql_inspection") or rule_context.get(
         "code_inspection"
     )
+    reference = is_reference_record(arguments) or rule_context.get("reference_only")
     evidence["arguments_complete"] = isinstance(row.tool_args, dict) and not (
-        sealed
-        or is_reference_record(arguments)
-        or rule_context.get("reference_only")
-        or rule_context.get("tool_args_redacted")
+        sealed or reference or rule_context.get("tool_args_redacted")
+    )
+    # A redacted input can still carry visible batch amounts. Reference records
+    # and held output metadata describe something other than the tool inputs.
+    evidence["has_tool_arguments"] = isinstance(arguments, dict) and not (
+        question
+        or reference
+        or rule_context.get("runner_flow")
+        or rule_context.get("source") == "model_io_rule"
+        or (
+            rule_context.get("source") == "sensitive_data_rule"
+            and rule_context.get("target", arguments.get("target")) == "tool.result"
+        )
     )
     if isinstance(inspection, dict) and arguments and evidence["arguments_complete"]:
         evidence["inspection"] = inspection
@@ -3595,3 +3605,280 @@ __all__ = [
     "read_dismissed",
     "read_page",
 ]
+
+
+def can_act(
+    db: Session, user: models.User, rights: InboxAccess, item: str, phase: str
+) -> bool:
+    """Recheck a new request with the Inbox's own current authorization predicates."""
+    from . import discovery_review, human_items
+    from .console_inbox_notices import sign_in_entries
+    from preloop.services import worker_inbox
+
+    prefix, _, key = item.partition(":")
+    now = datetime.now(UTC)
+    if prefix == "delivery_report":
+        from . import crud_flow_execution
+        from preloop.services.delivery_report_views import report_attention
+        from preloop.utils.permissions import user_holds_permission
+
+        if not rights.view_flows:
+            return False
+        execution = crud_flow_execution.get_delivery_report(
+            db, execution_id=UUID(key), account_id=str(user.account_id)
+        )
+        if not execution:
+            return False
+        attention = report_attention(
+            db, account_id=user.account_id, execution=execution
+        )
+        return bool(
+            attention
+            and any(
+                user_holds_permission(db, user, "edit_issues")
+                or (
+                    p.kind == "follow_up"
+                    and user_holds_permission(db, user, "create_issues")
+                )
+                for p in attention.proposals
+            )
+        )
+    if prefix == "pricing":
+        from .console_inbox_usage import zero_price_entries
+
+        return any(
+            e.id == item
+            and (e.evidence.get("can_accept") or e.evidence.get("can_set_price"))
+            for e in _without_dismissed(
+                db, user, zero_price_entries(db, user, rights, now), now
+            )
+        )
+    if prefix == "price":
+        from .api_usage import (
+            exclude_customer_overhead_condition,
+            gateway_action_condition,
+            unpriced_execution_condition,
+        )
+        from preloop.services.price_gap_access import (
+            model_access,
+            price_overrides_available,
+        )
+
+        if not rights.view_cost:
+            return False
+        usage = models.ApiUsage
+        dismissal = models.PriceGapDismissal
+        after = db.scalar(
+            select(dismissal.dismissed_through)
+            .where(
+                dismissal.account_id == user.account_id,
+                dismissal.user_id == user.id,
+                dismissal.item_id == item,
+            )
+            .limit(1)
+        )
+        start = now - timedelta(days=7)
+        if after:
+            start = max(start, _aware(after))
+        latest = db.scalar(
+            select(usage)
+            .where(
+                usage.account_id == user.account_id,
+                usage.timestamp > start.replace(tzinfo=None),
+                usage.timestamp <= now.replace(tzinfo=None),
+                func.coalesce(usage.model_alias, "unknown") == key,
+                gateway_action_condition(),
+                exclude_customer_overhead_condition(),
+                unpriced_execution_condition(),
+            )
+            .order_by(usage.timestamp.desc())
+            .limit(1)
+        )
+        if not latest:
+            return False
+        model = (
+            db.get(models.AIModel, latest.ai_model_id) if latest.ai_model_id else None
+        )
+        return bool(
+            (
+                model
+                and model.account_id == user.account_id
+                and model_access(db, user).editable(model)
+            )
+            or (rights.manage_budgets and price_overrides_available(db, user))
+        )
+    if prefix == "access" and phase.startswith("sign_in:"):
+        r = models.AccessRequest
+        return bool(
+            db.scalar(
+                select(r.id).where(
+                    r.account_id == user.account_id,
+                    r.id == UUID(key),
+                    r.requester_id == user.id,
+                    r.state == "sign_in_required",
+                    r.revision == int(phase.split(":")[1]),
+                )
+            )
+        )
+    if prefix == "access":
+        query = _access_query(db, user, rights, WAITING, None, None)
+        if query is None:
+            return False
+        result = query.filter(models.AccessRequest.id == UUID(key)).first()
+        return bool(result and str(result[0].revision) == phase)
+    if prefix == "server-request":
+        r = models.ServerRequest
+        return bool(
+            rights.connect_servers
+            and db.scalar(
+                select(r.id).where(
+                    r.id == UUID(key),
+                    r.account_id == user.account_id,
+                    r.state == server_request.PENDING,
+                    r.requester_id != user.id,
+                )
+            )
+        )
+    if prefix == "review":
+        return bool(
+            discovery_review.inbox(
+                db,
+                user,
+                rights,
+                state=WAITING,
+                search=None,
+                since=None,
+                review_id=UUID(key),
+                count=True,
+            )
+        )
+    if prefix == "worker":
+        if not rights.answer_workers:
+            return False
+        from . import crud_runtime_session
+
+        spawn = db.get(models.SessionSpawn, UUID(key))
+        if not spawn or spawn.account_id != user.account_id:
+            return False
+        for session_id in (spawn.parent_session_id, spawn.runtime_session_id):
+            if session_id:
+                _, owner = crud_runtime_session.owner_user_id_for(
+                    db, account_id=user.account_id, session_id=session_id
+                )
+                if owner:
+                    if owner != user.id:
+                        return False
+                    break
+        entries = worker_inbox.waiting_entries(
+            db, user, rights, now, spawn_ids=[UUID(key)]
+        )
+        if phase.startswith("lost:"):
+            from .session_supervision import worker_answers
+
+            answer = worker_answers(db, str(user.account_id), item_ids=[item]).get(item)
+            if (
+                not answer
+                or not answer.note
+                or phase != f"lost:{answer.outcome_id}:{answer.note.id}"
+            ):
+                return False
+            return any(
+                e.id == item
+                and e.evidence.get("undelivered_answer")
+                and e.evidence.get("can_answer")
+                and not e.settled
+                for e in entries
+            )
+        return any(
+            e.id == item
+            and e.revision == phase
+            and e.evidence.get("can_answer")
+            and not e.settled
+            for e in _without_dismissed(db, user, entries, now)
+        )
+    if prefix in {"plan-access", "plan-invite"}:
+        return any(
+            e.id == item and e.revision == phase
+            for e in _handoff_notices(db, user, now)
+        )
+    if prefix in {"discovery", "agent"}:
+        from . import discovery_rule
+        from .agent_approval import crud_agent_approval
+
+        if not rights.manage_agents or discovery_rule.get(db, user.account_id):
+            return False
+        if prefix == "agent":
+            decision = crud_agent_approval.get(
+                db, account_id=user.account_id, agent_kind=key
+            )
+            model = models.DiscoveredExtension
+            return bool(
+                (not decision or decision.approval_state == "unknown")
+                and db.scalar(
+                    select(model.id)
+                    .where(
+                        model.account_id == user.account_id,
+                        model.present.is_(True),
+                        model.agent_kind == key,
+                    )
+                    .limit(1)
+                )
+            )
+        agent, kind, identity = key.split(":", 2)
+        entries, _ = crud_discovered_extension.list_for_account(
+            db,
+            account_id=user.account_id,
+            agent_kind=agent,
+            extension_kind=kind,
+            extension_id=identity,
+            group="identity",
+            verdict="needs_decision",
+            limit=1,
+        )
+        return bool(
+            entries
+            and (
+                phase == "unknown"
+                or any(
+                    row.get("content_hash") == phase
+                    for row in entries[0].get("content_hashes") or ()
+                )
+            )
+        )
+    if prefix == "assignment":
+        return any(
+            e.id == item and e.revision == phase
+            for e in _assignment_entries(db, user, rights, now)
+        )
+    if prefix == "pickup":
+        row = human_items.get_item(db, request_id=UUID(key), account_id=user.account_id)
+        return bool(
+            row
+            and row.picked_up_at is None
+            and row.delivery_stale_at is None
+            and row.status in {"approved", "declined"}
+            and human_items.item_user_id(db, row) == user.id
+        )
+    if prefix == "sign_in":
+        return any(e.id == item for e in sign_in_entries(db, user, rights, now))
+    if prefix == "governor-hold":
+        from .flow_governor_policy import (
+            participants,
+            hold_details,
+            crud_flow_governor_policy,
+        )
+
+        policy = crud_flow_governor_policy.get_for_account(
+            db, account_id=user.account_id
+        )
+        if not rights.view_flows or not policy or not policy.enabled:
+            return False
+        return any(
+            str(row.execution_id) == phase
+            and hold_details(row, policy.escalate_after_hours, now).get("inbox_id")
+            == item
+            for row in participants(
+                db, user, flow_id=UUID(key), execute=True, held=True, limit=1
+            )
+        )
+    return False

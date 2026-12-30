@@ -521,6 +521,30 @@ func TestEventRunStatusPrintsSource(t *testing.T) {
 	}
 }
 
+func TestReviewPostingStatusNamesAnIncompleteReview(t *testing.T) {
+	state := &reviewPostingServer{
+		flow: newReviewFlow(),
+		record: map[string]any{
+			"status":        "status_only",
+			"reason":        "run_not_succeeded",
+			"review":        "incomplete",
+			"review_action": "comment",
+			"review_url":    "https://github.com/acme/api/pull/7#pullrequestreview-1",
+			"commit_status": "error",
+		},
+	}
+	startReviewPostingServer(t, state)
+
+	out, err := runReviewPosting(t, "status", reviewExecutionID)
+	if err != nil {
+		t.Fatalf("status: %v", err)
+	}
+	want := "posted as incomplete, not counted as a review https://github.com/acme/api/pull/7#pullrequestreview-1"
+	if !strings.Contains(out, want) || strings.Contains(out, "posted as comment") {
+		t.Fatalf("output lacks %q:\n%s", want, out)
+	}
+}
+
 func TestReviewPostingEvidenceFlag(t *testing.T) {
 	state := &reviewPostingServer{flow: newReviewFlow()}
 	startReviewPostingServer(t, state)

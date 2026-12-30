@@ -86,7 +86,7 @@ async def test_fetch_and_ingest_then_database_hit(
     """A second resolution reads the row and does not call the provider again."""
     from preloop.sync.scanner.core import TrackerClient
 
-    stored = models.Issue(id=uuid4(), key="acme/web#12")
+    stored = models.Issue(id=uuid4(), key="acme/web#12", project=lookup.project)
     ingest = MagicMock(return_value=(stored, 1))
     monkeypatch.setattr(TrackerClient, "ingest_issue", ingest, raising=False)
     found = await mcp._find_or_sync_issue(lookup.db, reference, lookup.user)

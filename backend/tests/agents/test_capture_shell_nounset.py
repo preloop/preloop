@@ -13,6 +13,7 @@ import json
 import os
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -99,6 +100,7 @@ def _run(tmp_path, script, *, response, lookup="", flags=("-u",)):
     env = {
         "PATH": f"{bin_dir}:{os.environ['PATH']}",
         "FAKE_LOOKUP_FILE": str(lookup_file),
+        "PRELOOP_DISABLE_TELEMETRY": "true",
         "TOKEN": "t",
         "HOME": str(tmp_path),
     }
@@ -288,3 +290,21 @@ def test_capture_shell_201_with_execution_link_prints_marker(tmp_path):
     completed = _run(tmp_path, script, response=GITHUB_201)
     assert completed.returncode == 0, completed.stderr
     assert len(_markers(completed.stdout)) == 1
+
+
+@pytest.mark.parametrize("match", [True, False])
+def test_feedback_gitlab_lookup_requires_reserved_mr(
+    tmp_path: Path, match: bool
+) -> None:
+    """A stale create response cannot identify the MR for a feedback repair."""
+    url = "https://gitlab.example.com/group/project/-/merge_requests/12"
+    item = {"iid": 12, "source_branch": BRANCH, "web_url": url}
+    completed = _run(
+        tmp_path,
+        _gitlab(expected_url=url),
+        response=GITLAB_201,
+        lookup=json.dumps([item if match else {**item, "web_url": url + "3"}]),
+        flags=("-euo", "pipefail"),
+    )
+    assert (completed.returncode == 0) == match, completed.stderr
+    assert [m["url"] for m in _markers(completed.stdout)] == ([url] if match else [])

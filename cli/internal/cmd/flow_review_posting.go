@@ -876,6 +876,12 @@ func printPublicationRecord(out io.Writer, record map[string]any) {
 			fmt.Fprintf(out, " %s", link)
 		}
 		fmt.Fprintln(out)
+	case "incomplete":
+		fmt.Fprint(out, "Review:      posted as incomplete, not counted as a review")
+		if link := str("review_url"); link != "" {
+			fmt.Fprintf(out, " %s", link)
+		}
+		fmt.Fprintln(out)
 	case "skipped":
 		fmt.Fprintf(out, "Review:      skipped: %s\n", reviewReasonText(str("review_reason")))
 	default:

@@ -105,7 +105,7 @@ class TestApprovalWorkflowDefinition:
     def test_policy_defaults(self):
         """Test approval workflow with defaults."""
         policy = ApprovalWorkflowDefinition(name="default")
-        assert policy.timeout_seconds == 300
+        assert policy.timeout_seconds is None
         assert policy.require_reason is False
         assert policy.is_default is False
         assert policy.approvals_required == 1
@@ -119,12 +119,12 @@ class TestApprovalWorkflowDefinition:
 
         # Too long
         with pytest.raises(ValidationError) as exc_info:
-            ApprovalWorkflowDefinition(name="test", timeout_seconds=100000)
+            ApprovalWorkflowDefinition(name="test", timeout_seconds=2592001)
         assert "timeout_seconds" in str(exc_info.value)
 
         # Just right
-        policy = ApprovalWorkflowDefinition(name="test", timeout_seconds=30)
-        assert policy.timeout_seconds == 30
+        policy = ApprovalWorkflowDefinition(name="test", timeout_seconds=300)
+        assert policy.timeout_seconds == 300
 
 
 class TestToolCondition:

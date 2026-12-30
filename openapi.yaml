@@ -21449,6 +21449,56 @@ paths:
       security:
       - bearerAuth: []
       x-restricted-ci: deny
+  /api/v1/approval-requests/{request_id}/desktop-delivery:
+    post:
+      tags:
+      - Approval Requests
+      - approval_requests
+      summary: Desktop Delivery
+      description: Authorize a browser alert for the caller and record its local outcome.
+      operationId: desktop_delivery_api_v1_approval_requests__request_id__desktop_delivery_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: request_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Request Id
+      - name: action
+        in: query
+        required: true
+        schema:
+          enum:
+          - claim
+          - sent
+          - failed
+          type: string
+          title: Action
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: boolean
+                title: Response Desktop Delivery Api V1 Approval Requests  Request
+                  Id  Desktop Delivery Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/approval-requests/{request_id}:
     get:
       tags:
@@ -26971,6 +27021,49 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/NotificationPreferencesResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/notification-preferences/me/test-channel:
+    post:
+      tags:
+      - Notification Preferences
+      summary: Test My Channel
+      description: Send only to the caller. Never return addresses or provider diagnostics.
+      operationId: test_my_channel_api_v1_notification_preferences_me_test_channel_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: channel
+        in: query
+        required: true
+        schema:
+          enum:
+          - email
+          - mobile_push
+          type: string
+          title: Channel
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: boolean
+                title: Response Test My Channel Api V1 Notification Preferences Me
+                  Test Channel Post
         '422':
           description: Validation Error
           content:
@@ -52870,16 +52963,16 @@ paths:
       - Agent Permissions
       - Agent Permissions
       summary: Expire Approval By Hook
-      description: 'Expire an approval whose permission hook stopped waiting.
+      description: 'Release a permission hook while leaving the approval open.
 
 
         The hook proposes the approval id on permission-check, so it can name the
 
         request even while that call is still held. Only the agent (or key) that
 
-        raised the approval may expire it. A pending request becomes ``expired``
+        raised the approval may report the end of its wait. The returned status
 
-        and is broadcast, so no surface keeps offering Approve or Deny.'
+        stays pending until the person decides or their own deadline passes.'
       operationId: expire_approval_by_hook_api_v1_approvals__approval_id__expire_post
       parameters:
       - name: approval_id
@@ -61311,6 +61404,24 @@ components:
             Agents and flows without their own pin inherit this; absent falls back
             to the account's default route.
           deprecated: true
+        question_window_seconds:
+          anyOf:
+          - type: integer
+            maximum: 2592000.0
+            minimum: 300.0
+          - type: 'null'
+          title: Question Window Seconds
+        approval_window_seconds:
+          anyOf:
+          - type: integer
+            maximum: 2592000.0
+            minimum: 300.0
+          - type: 'null'
+          title: Approval Window Seconds
+        notification_policy:
+          anyOf:
+          - $ref: '#/components/schemas/NotificationPolicy'
+          - type: 'null'
         question_defaults_on_timeout:
           anyOf:
           - type: boolean
@@ -61351,6 +61462,14 @@ components:
           description: Account policy for MCP calls without a matching rule.
         defaults:
           $ref: '#/components/schemas/AccountGovernanceDefaults'
+        window_cap_seconds:
+          type: integer
+          title: Window Cap Seconds
+          default: 2592000
+        default_approval_seconds:
+          type: integer
+          title: Default Approval Seconds
+          default: 86400
         override_agent_ids:
           items:
             type: string
@@ -63756,6 +63875,15 @@ components:
       description: Extracted agent name.
     AgentPermissionCheckRequest:
       properties:
+        hook_wait_seconds:
+          anyOf:
+          - type: integer
+            maximum: 86400.0
+            minimum: 1.0
+          - type: 'null'
+          title: Hook Wait Seconds
+          description: Remaining native hook wait, excluding HTTP headroom. Does not
+            set the answer deadline.
         tool_name:
           type: string
           title: Tool Name
@@ -63854,8 +63982,8 @@ components:
           - type: 'null'
           title: Approval Request Id
           description: Id the hook proposes for an approval this call may create,
-            so it can expire that approval through POST /approvals/{id}/expire when
-            its own deadline passes. Ignored when the id is taken.
+            so it can end its wait through POST /approvals/{id}/expire when its own
+            deadline passes. Ignored when the id is taken.
         extension_content_hash:
           anyOf:
           - type: string
@@ -67164,6 +67292,19 @@ components:
         status:
           type: string
           title: Status
+        delivery:
+          items:
+            additionalProperties:
+              anyOf:
+              - type: string
+              - type: 'null'
+            type: object
+          type: array
+          title: Delivery
+        unreachable:
+          type: boolean
+          title: Unreachable
+          default: false
         chat_delivery_status:
           anyOf:
           - type: string
@@ -67859,6 +68000,10 @@ components:
           title: Timeout Decision
           description: Decision when the approval window closes unanswered
           default: decline
+        notification_policy:
+          anyOf:
+          - $ref: '#/components/schemas/NotificationPolicy'
+          - type: 'null'
         question_defaults_on_timeout:
           anyOf:
           - type: boolean
@@ -67870,10 +68015,10 @@ components:
         timeout_seconds:
           anyOf:
           - type: integer
+            maximum: 2592000.0
+            minimum: 300.0
           - type: 'null'
           title: Timeout Seconds
-          description: 'How long to wait for approval (default: 5 minutes)'
-          default: 300
         require_reason:
           anyOf:
           - type: boolean
@@ -68090,6 +68235,10 @@ components:
           title: Timeout Decision
           description: Decision when the approval window closes unanswered
           default: decline
+        notification_policy:
+          anyOf:
+          - $ref: '#/components/schemas/NotificationPolicy'
+          - type: 'null'
         question_defaults_on_timeout:
           anyOf:
           - type: boolean
@@ -68103,8 +68252,7 @@ components:
           - type: integer
           - type: 'null'
           title: Timeout Seconds
-          description: 'How long to wait for approval (default: 5 minutes)'
-          default: 300
+          description: Seconds to answer. Null inherits the account setting.
         require_reason:
           anyOf:
           - type: boolean
@@ -68240,6 +68388,10 @@ components:
             the account has a choice, an unanswered native-tool approval of an interactive
             agent goes back to the agent's own permission prompt.
           default: false
+        expired_unanswered_30d:
+          type: integer
+          title: Expired Unanswered 30D
+          default: 0
         generated:
           anyOf:
           - type: boolean
@@ -68351,6 +68503,10 @@ components:
           title: Timeout Decision
           description: Decision when the approval window closes unanswered
           default: decline
+        notification_policy:
+          anyOf:
+          - $ref: '#/components/schemas/NotificationPolicy'
+          - type: 'null'
         question_defaults_on_timeout:
           anyOf:
           - type: boolean
@@ -68362,10 +68518,11 @@ components:
         timeout_seconds:
           anyOf:
           - type: integer
+            maximum: 2592000.0
+            minimum: 1.0
           - type: 'null'
           title: Timeout Seconds
-          description: 'How long to wait for approval (default: 5 minutes)'
-          default: 300
+          description: Use at least 300 seconds unless keeping a saved shorter value.
         require_reason:
           anyOf:
           - type: boolean
@@ -87222,12 +87379,12 @@ components:
           anyOf:
           - type: integer
             maximum: 2592000.0
-            minimum: 60.0
+            minimum: 300.0
           - type: 'null'
           title: Approval Window Seconds
           description: 'How long a human has to answer an approval or question raised
-            by an execution of this flow, in seconds (60s to 30 days). Leave unset
-            to use the approval route''s timeout, then the deployment default (300s).
+            by an execution of this flow, in seconds (5 minutes to 30 days). Leave
+            unset to use the approval route''s timeout, then the account setting.
             While the request is outstanding the execution is parked (WAITING_FOR_HUMAN):
             it holds no container and no runner, and the decision resumes it, so a
             window measured in days costs calendar time only.'
@@ -88109,8 +88266,10 @@ components:
             review_url and commit_url built from the execution''s own binding. readback_check
             names the last comparison that failed. It can stay set when a later attempt
             fails for another reason while that read-back is still owed, and is null
-            once the publication is posted or no read-back has failed. Null without
-            the opt-in.'
+            once the publication is posted or no read-back has failed. review is incomplete
+            when the reviewer reported that it could not finish and what it found
+            was posted as a comment marked as incomplete: not a review, so status
+            is not posted. Null without the opt-in.'
         failure_cause:
           anyOf:
           - type: string
@@ -88630,6 +88789,10 @@ components:
         model.
     FlowNotifications:
       properties:
+        notification_policy:
+          anyOf:
+          - $ref: '#/components/schemas/NotificationPolicy'
+          - type: 'null'
         on_failure:
           $ref: '#/components/schemas/FlowFailureNotifications'
           description: Actions to take when the execution fails or times out.
@@ -89043,16 +89206,8 @@ components:
         approval_window_seconds:
           anyOf:
           - type: integer
-            maximum: 2592000.0
-            minimum: 60.0
           - type: 'null'
           title: Approval Window Seconds
-          description: 'How long a human has to answer an approval or question raised
-            by an execution of this flow, in seconds (60s to 30 days). Leave unset
-            to use the approval route''s timeout, then the deployment default (300s).
-            While the request is outstanding the execution is parked (WAITING_FOR_HUMAN):
-            it holds no container and no runner, and the decision resumes it, so a
-            window measured in days costs calendar time only.'
         notifications:
           anyOf:
           - $ref: '#/components/schemas/FlowNotifications'
@@ -89730,12 +89885,7 @@ components:
             minimum: 60.0
           - type: 'null'
           title: Approval Window Seconds
-          description: 'How long a human has to answer an approval or question raised
-            by an execution of this flow, in seconds (60s to 30 days). Leave unset
-            to use the approval route''s timeout, then the deployment default (300s).
-            While the request is outstanding the execution is parked (WAITING_FOR_HUMAN):
-            it holds no container and no runner, and the decision resumes it, so a
-            window measured in days costs calendar time only.'
+          description: Use at least 300 seconds unless keeping a saved shorter value.
         notifications:
           anyOf:
           - $ref: '#/components/schemas/FlowNotifications'
@@ -99264,6 +99414,34 @@ components:
       - cases
       title: NodeOut
       description: 'The drawer read: node, neighbours page, held requests and cases.'
+    NotificationPolicy:
+      properties:
+        delays:
+          additionalProperties:
+            type: integer
+            maximum: 3600.0
+            minimum: 0.0
+          propertyNames:
+            enum:
+            - email
+            - mobile_push
+            - slack
+            - mattermost
+            - discord
+            - teams
+          type: object
+          title: Delays
+        alerts:
+          additionalProperties:
+            type: boolean
+          type: object
+          maxProperties: 64
+          title: Alerts
+      additionalProperties: false
+      type: object
+      title: NotificationPolicy
+      description: Seconds from admission, with equal offsets meaning simultaneous
+        delivery.
     NotificationPreferencesResponse:
       properties:
         preferred_channel:

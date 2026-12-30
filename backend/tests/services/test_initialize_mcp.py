@@ -272,6 +272,11 @@ class TestRegisteredToolBehaviour:
         assert json.loads(payload)["status"] == "pending"
         assert json.loads(payload)["decline_count"] == 1
         assert "private example" not in payload
+        assert json.loads(payload)["poll_interval_seconds"] == 15
+        message = json.loads(payload)["message"]
+        assert "every 15 seconds" in message
+        assert "while the request is open" in message
+        assert "100 seconds" not in message
 
     async def test_approval_replay_honours_flow_tool_aliases(
         self, mcp_server: DynamicFastMCP
@@ -721,6 +726,36 @@ class TestRegisteredToolBehaviour:
         ):
             result = await fn(issue="ABC-1")
         assert result == "Approval denied by policy"
+
+    @pytest.mark.parametrize("approved", [True, False])
+    async def test_comment_approval_preserves_target(
+        self, mcp_server: DynamicFastMCP, approved: bool
+    ) -> None:
+        """Only dispatch the exact issue URL submitted for approval."""
+        fn = await self._fn(mcp_server, "add_comment")
+        target = "https://gitlab.example.com/group/project/-/issues/1"
+        with (
+            patch(
+                "preloop.services.dynamic_fastmcp_http.get_current_user_context",
+                return_value=SimpleNamespace(account_id=str(uuid4())),
+            ),
+            patch(
+                "preloop.services.initialize_mcp.require_approval",
+                new=AsyncMock(return_value=(approved, None if approved else "denied")),
+            ) as approval,
+            patch(
+                "preloop.api.endpoints.mcp.add_comment",
+                new=AsyncMock(return_value=MagicMock()),
+            ) as dispatch,
+        ):
+            await fn(target=target, comment="Example")
+        approval.assert_awaited_once()
+        arguments = approval.await_args.kwargs["arguments"]
+        assert arguments["target"] == target
+        if approved:
+            dispatch.assert_awaited_once_with(**arguments)
+        else:
+            dispatch.assert_not_awaited()
 
     async def test_approval_granted_calls_router(self, mcp_server):
         fn = await self._fn(mcp_server, "get_issue")

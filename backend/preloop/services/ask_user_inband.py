@@ -56,8 +56,8 @@ logger = logging.getLogger(__name__)
 QUESTION_NOTICE_KIND = "preloop_question_notice"
 
 #: Fallback TTL for the persisted command when the approval request has no
-#: explicit expiry (mirrors the default 300s approval timeout).
-_DEFAULT_QUESTION_TTL_SECONDS = 300
+#: explicit expiry.
+_DEFAULT_QUESTION_TTL_SECONDS = 7 * 86400
 
 
 def approval_console_url(base_url: str, request_id: Any) -> str:

@@ -4175,7 +4175,7 @@ def _platform_review_with_links(
             if isinstance(number, int) and not isinstance(number, bool):
                 links["pull_request_url"] = f"{repo}/pull/{number}"
                 review_id = record.get("review_id")
-                if record.get("review") == "posted" and review_id:
+                if record.get("review") in ("posted", "incomplete") and review_id:
                     links["review_url"] = (
                         f"{repo}/pull/{number}#pullrequestreview-{review_id}"
                     )
@@ -7281,6 +7281,12 @@ def prepare_flow_update(
     Only the input model is modified. Callers decide whether to persist it.
     """
     from preloop.services.flow_conversations import interactive_settings
+    from preloop.services.approval_window import APPROVAL_WINDOW_MIN_SECONDS
+
+    window = flow_in.approval_window_seconds
+    if window is not None and window < APPROVAL_WINDOW_MIN_SECONDS:
+        if window != flow.approval_window_seconds:
+            raise HTTPException(422, "Choose at least five minutes or inherit.")
 
     try:
         interactive_settings(
@@ -7723,6 +7729,11 @@ def preview_flow_edit(
         if k in body.changes.model_fields_set
         or k in {"trigger_event_types", "schedule_config"}
     }
+    # FlowUpdate excludes the public limit fields from serialization. Keep
+    # explicit edits (including clears) without treating the merged config
+    # as a replacement supplied by the editor.
+    for field in FLOW_LIMIT_FIELDS.keys() & body.changes.model_fields_set:
+        sent[field] = getattr(draft, field)
     review = review_edit(
         db,
         account_id=current_user.account_id,

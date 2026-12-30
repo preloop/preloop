@@ -159,26 +159,34 @@ export function sameSetting(left: unknown, right: unknown): boolean {
   );
 }
 
-/** The server compares one level deep. Name an ID-only change inside a
- * wrapper, but retain the full comparison whenever any sibling changed. */
-export function describeFilterChange(change: FlowFieldChange): FlowFieldChange {
+/** Show the changed leaf only when all sibling settings are unchanged. */
+export function describeSettingChange(
+  change: FlowFieldChange
+): FlowFieldChange {
+  const dispatch = change.field === 'agent_config.dispatch';
   if (
+    !dispatch &&
     !['trigger_config', 'trigger_config.filter_conditions'].includes(
       change.field
     )
   )
     return change;
-  const { gitlab_project_id: before, ...oldFilters } = (change.before ??
-    {}) as Record<string, unknown>;
-  const { gitlab_project_id: after, ...newFilters } = (change.after ??
-    {}) as Record<string, unknown>;
+  const key = dispatch ? 'enabled' : 'gitlab_project_id';
+  const { [key]: before, ...oldSettings } = (change.before ?? {}) as Record<
+    string,
+    unknown
+  >;
+  const { [key]: after, ...newSettings } = (change.after ?? {}) as Record<
+    string,
+    unknown
+  >;
   if (
     (before === undefined && after === undefined) ||
-    !sameSetting(oldFilters, newFilters)
+    !sameSetting(oldSettings, newSettings)
   )
     return change;
   return {
-    field: change.field + '.gitlab_project_id',
+    field: change.field + '.' + key,
     before,
     after,
     kind:

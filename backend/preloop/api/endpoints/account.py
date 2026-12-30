@@ -2944,7 +2944,14 @@ def _governance_defaults_response(
     except ValidationError:
         # Keep the native defaults readable without promising an MCP outcome.
         mcp_default = None
+    from preloop.services.approval_window import (
+        account_window_cap,
+        resolve_approval_window,
+    )
+
     return AccountGovernanceDefaultsResponse(
+        window_cap_seconds=account_window_cap(account),
+        default_approval_seconds=resolve_approval_window().seconds,
         mcp_default=mcp_default,
         defaults=AccountGovernanceDefaults.model_validate(
             dict(
@@ -2983,6 +2990,14 @@ async def update_account_governance_defaults_endpoint(
     db: Session = Depends(get_db_session),
 ) -> AccountGovernanceDefaultsResponse:
     """Update account-wide native tool-approval defaults."""
+    from preloop.utils.permissions import user_permission_names
+
+    windows = {"approval_window_seconds", "question_window_seconds"}
+    if windows.intersection(payload.model_fields_set):
+        if "manage_account" not in await run_db_off_loop(
+            lambda: user_permission_names(db, current_user)
+        ):
+            raise HTTPException(403, "Managing the account is required")
     await run_db_off_loop(
         lambda: ensure_permission_in_oss(db, current_user, "manage_policies")
     )
@@ -3026,6 +3041,15 @@ async def update_account_governance_defaults_endpoint(
             before=before,
             after=get_account_governance_defaults(saved.meta_data),
         )
+        if windows.intersection(changes):
+            log_config_change(
+                db,
+                user=current_user,
+                config_type="account_settings",
+                action="answer_windows_changed",
+                old_value={key: before.get(key) for key in windows},
+                new_value={key: defaults.get(key) for key in windows},
+            )
         allowed = get_account_governance_defaults(saved.meta_data).get(
             question_defaults.SETTING
         )

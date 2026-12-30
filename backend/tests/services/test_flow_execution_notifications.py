@@ -196,7 +196,7 @@ class TestTriggerTarget:
             "_subject": {"reference": "!123"},
             "payload": {},
         }
-        assert extract_trigger_comment_target(details) == "123"
+        assert extract_trigger_comment_target(details) == "!123"
 
     def test_branch_reference_is_not_a_comment_target(self) -> None:
         details = {
@@ -498,3 +498,12 @@ class TestMissingPublicationComment:
                 "exists for branch preloop/issue-42.",
             )
         ]
+
+
+def test_gitlab_mr_payload_preserves_kind() -> None:
+    """An MR event without a subject still names a merge request."""
+    for payload in (
+        {"merge_request": {"iid": 12}},
+        {"object_kind": "merge_request", "object_attributes": {"iid": 12}},
+    ):
+        assert extract_trigger_comment_target({"payload": payload}) == "!12"

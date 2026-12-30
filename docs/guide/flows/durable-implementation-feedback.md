@@ -180,7 +180,7 @@ requirements. GitHub's explicit `404 Branch not protected` response establishes
 empty classic protection; an ambiguous 404 does not establish that requirements
 are absent. Nonempty submitted review summaries in the COMMENTED state enter
 feedback without replacing the reviewer's previous approval or changes-requested
-verdict. A failing check run contributes its own
+verdict. A review that Preloop posted as incomplete is not feedback. A failing check run contributes its own
 bounded, redacted `output` title/summary/text as diagnostic evidence. For failing
 GitHub Actions checks, reconciliation reads at most two job-detail records on
 the bound repository. The job must match the current head and check-run ID.

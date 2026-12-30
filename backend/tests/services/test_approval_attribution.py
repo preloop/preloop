@@ -730,6 +730,11 @@ async def test_the_builtin_gate_forwards_the_callers_ids():
             MagicMock(scalar_one_or_none=MagicMock(return_value=config)),
             MagicMock(scalars=MagicMock(return_value=iter([]))),
             MagicMock(scalar_one_or_none=MagicMock(return_value=workflow)),
+            MagicMock(
+                scalars=MagicMock(
+                    return_value=MagicMock(first=MagicMock(return_value=None))
+                )
+            ),
         ]
     )
 
@@ -822,6 +827,11 @@ async def test_the_mcp_gate_forwards_the_callers_ids():
         side_effect=[
             MagicMock(scalar_one_or_none=MagicMock(return_value=config)),
             MagicMock(scalar_one_or_none=MagicMock(return_value=workflow)),
+            MagicMock(
+                scalars=MagicMock(
+                    return_value=MagicMock(first=MagicMock(return_value=None))
+                )
+            ),
         ]
     )
 
@@ -898,6 +908,11 @@ async def _mcp_gate_capture(captured: dict, tool_args: dict) -> None:
         side_effect=[
             MagicMock(scalar_one_or_none=MagicMock(return_value=config)),
             MagicMock(scalar_one_or_none=MagicMock(return_value=workflow)),
+            MagicMock(
+                scalars=MagicMock(
+                    return_value=MagicMock(first=MagicMock(return_value=None))
+                )
+            ),
         ]
     )
     with (

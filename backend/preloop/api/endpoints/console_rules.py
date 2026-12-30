@@ -1608,13 +1608,12 @@ def check_routing(
     if change.workflow_id and old is None:
         raise HTTPException(404, "Approval route unavailable.")
     data = change.settings.model_dump(exclude_unset=True)
-    if not data.get("timeout_seconds") or data["timeout_seconds"] <= 0:
-        raise HTTPException(422, "Enter a positive timeout.")
     if not (data.get("name") or "").strip():
         raise HTTPException(422, "Enter a route name.")
     # Review the destination the save will store, not its placeholder.
     _restore_route_credentials(data, old)
     try:
+        change.settings.validate_window(old.timeout_seconds if old else None)
         validate_timeout_decision(
             data,
             previous=old,

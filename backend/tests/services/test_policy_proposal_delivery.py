@@ -173,6 +173,13 @@ async def test_no_delivery(
         db.commit()
     assert await chat_worker.process_one(db, None) == (failure != "off")
     assert dm.await_count == int(failure == "provider")
+    if failure == "provider":
+        work = crud_chat.work.get_multi(db, connection_id=identity.connection_id)[0]
+        assert work.status == "pending" and work.attempts == 1
+        work.next_attempt_at = datetime.utcnow()
+        db.commit()
+        assert await chat_worker.process_one(db, None)
+        assert dm.await_count == 2
     delivery.sweep(db, datetime.now(UTC) + timedelta(minutes=2))
     assert display(proposal, summary_only=True)["reviewer_notified"] is False
     events = crud_audit_log.get_by_account(
@@ -244,6 +251,7 @@ def test_push_and_email_failure(
             mobile_device_tokens=[{"platform": "ios", "token": "synthetic"}],
         )
         prefs.notify_when_needed = user == first
+        prefs.stagger_email = False
     db.commit()
     mail = Mock(side_effect=[False, OSError()])
     push = Mock(return_value=1)
@@ -342,3 +350,59 @@ def test_decision_during_reminder(
     mail.side_effect = decide
     delivery.sweep(db, proposal.expires_at - timedelta(hours=12))
     assert sum("Reminder" in call.args[1] for call in mail.call_args_list) == 1
+
+
+def test_delayed_proposal_stops_after_an_answer(
+    db_session: Session,
+    proposal: models.PolicyProposal,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A proposal uses the same durable offsets and live decision check as a gate."""
+    from preloop.models.crud import notification_delivery as ledger
+    from preloop.services import request_delivery
+
+    db = db_session
+    user = reviewer(db, proposal)
+    link(db, user, "slack")
+    notification_preferences.create(db, user.id, enable_email=True, stagger_email=True)
+    mail = Mock(return_value=True)
+    monkeypatch.setattr(request_delivery, "send_email", mail)
+    key = f"policy_proposal:{proposal.id}"
+    delivery.notify(db, proposal, display(proposal)["console_url"])
+    mail.assert_not_called()
+    states = ledger.receipts(db, proposal.account_id, user.id, [key])[key]
+    assert {r["channel"] for r in states if r["state"] == "pending"} == {
+        "email",
+        "slack",
+    }
+    attempt = ledger.claim(db, datetime.utcnow() + timedelta(seconds=61), item=key)
+    assert attempt.channel == "email"
+    queue.finish(db, proposal, "withdrawn", test_user.id)
+    assert request_delivery.send(db, attempt)["skipped"]
+    mail.assert_not_called()
+
+
+def test_queue_failure_releases_staggered_review_email(
+    db_session: Session,
+    proposal: models.PolicyProposal,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A chat queue rollback must not erase a sibling or stall the reviewer."""
+    from preloop.models.crud import notification_delivery as ledger
+
+    user = reviewer(db_session, proposal)
+    link(db_session, user, "slack")
+    notification_preferences.create(
+        db_session, user.id, enable_email=True, stagger_email=True
+    )
+    mail = Mock(return_value=True)
+    monkeypatch.setattr("preloop.services.request_delivery.send_email", mail)
+    monkeypatch.setattr(crud_chat, "receive", Mock(side_effect=RuntimeError))
+    delivery.notify(db_session, proposal, display(proposal)["console_url"])
+    mail.assert_called_once()
+    key = f"policy_proposal:{proposal.id}"
+    receipts = ledger.receipts(db_session, user.account_id, user.id, [key])[key]
+    assert {
+        r["channel"]: r["state"] for r in receipts if r["channel"] in {"slack", "email"}
+    } == {"slack": "failed", "email": "sent"}

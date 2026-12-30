@@ -6,6 +6,8 @@ from uuid import UUID
 
 from .route_credentials import public_approval_config, public_channel_configs
 
+from preloop.models.notification_policy import NotificationPolicy
+
 from pydantic import ConfigDict, Field, field_serializer, model_validator
 
 from preloop.route_fields import RouteFields
@@ -138,6 +140,7 @@ class ApprovalWorkflowBase(RouteFields):
     timeout_decision: Literal["decline", "approve"] = Field(
         "decline", description="Decision when the approval window closes unanswered"
     )
+    notification_policy: NotificationPolicy | None = None
     question_defaults_on_timeout: Optional[bool] = Field(
         None,
         description=(
@@ -147,7 +150,7 @@ class ApprovalWorkflowBase(RouteFields):
         ),
     )
     timeout_seconds: Optional[int] = Field(
-        300, description="How long to wait for approval (default: 5 minutes)"
+        None, description="Seconds to answer. Null inherits the account setting."
     )
     require_reason: Optional[bool] = Field(
         False, description="Whether approver must provide a reason"
@@ -240,13 +243,26 @@ class ApprovalWorkflowCreate(ApprovalWorkflowBase):
     """Schema for creating approval route."""
 
     name: str
+    timeout_seconds: int | None = Field(None, strict=True, ge=300, le=2592000)
     approval_type: str = "slack"
 
 
 class ApprovalWorkflowUpdate(ApprovalWorkflowBase):
     """Schema for updating approval route."""
 
-    pass
+    timeout_seconds: int | None = Field(
+        None,
+        strict=True,
+        ge=1,
+        le=2592000,
+        description="Use at least 300 seconds unless keeping a saved shorter value.",
+    )
+
+    def validate_window(self, saved: int | None) -> None:
+        """Permit an unchanged legacy override in a full settings update."""
+        seconds = self.timeout_seconds
+        if seconds is not None and seconds != saved and seconds < 300:
+            raise ValueError("Choose at least five minutes or inherit.")
 
 
 class ApprovalWorkflowResponse(ApprovalWorkflowBase):
@@ -274,6 +290,7 @@ class ApprovalWorkflowResponse(ApprovalWorkflowBase):
             "interactive agent goes back to the agent's own permission prompt."
         ),
     )
+    expired_unanswered_30d: int = 0
     generated: Optional[bool] = Field(
         None,
         description=(

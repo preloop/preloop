@@ -284,7 +284,7 @@ def finish(db: Session, row: models.BudgetNotice, email: str, mobile: str) -> No
     """Persist the channel receipts and back off only failed destinations."""
     row.email, row.mobile = email, mobile
     row.next_attempt = None
-    if "failed" in (email, mobile) and row.attempts < 6:
+    if "failed" in (email, mobile) and row.attempts < 2:
         row.next_attempt = datetime.now(UTC) + timedelta(seconds=30 * 2**row.attempts)
     db.commit()
 

@@ -870,18 +870,14 @@ async def _process_organization(
                         )
                         result = "group_hooks_not_supported"
                     else:
-                        # Try group webhooks for GitLab EE
-                        if not await client.client.is_webhook_registered_for_organization(
-                            org, webhook_target_url
-                        ):
-                            result = await client.client.register_group_webhook(
-                                db=db,
-                                organization=org,
-                                webhook_url=webhook_target_url,
-                                secret=current_secret_to_use,
-                            )
-                        else:
-                            result = True
+                        # Registration already lists hooks. A separate probe retries
+                        # unsupported endpoints and loses the reason for failure.
+                        result = await client.client.register_group_webhook(
+                            db=db,
+                            organization=org,
+                            webhook_url=webhook_target_url,
+                            secret=current_secret_to_use,
+                        )
 
                     if result == "group_hooks_not_supported":
                         # Mark tracker as GitLab CE if not already marked
@@ -904,24 +900,37 @@ async def _process_organization(
                         )
                         for project in projects:
                             try:
-                                if not await client.client.is_webhook_registered_for_project(
-                                    project, webhook_target_url
-                                ):
+                                registered = (
                                     await client.client.register_project_webhook(
                                         db=db,
                                         project=project,
                                         webhook_url=webhook_target_url,
                                         secret=current_secret_to_use,
+                                        repair_existing=False,
                                     )
-                            except Exception as e:
+                                )
+                            except Exception as exc:
+                                registered = False
                                 logger.error(
-                                    f"Error registering webhook for GitLab project {project.identifier}: {type(e).__name__}"
+                                    "GitLab project hook error: %s", type(exc).__name__
+                                )
+                            if not registered:
+                                logger.error(
+                                    "GitLab webhook registration failed for project %s. "
+                                    "Verify Maintainer access and token api scope, "
+                                    "then retry with Check hooks on that project.",
+                                    project.identifier,
                                 )
                                 org_stats["organizations"]["errors"] += 1
                                 org_stats["errors"] += 1
-                except Exception as e:
+                except Exception as exc:
+                    result = False
+                    logger.error("GitLab group hook error: %s", type(exc).__name__)
+                if not result:
                     logger.error(
-                        f"Error registering webhook for GitLab organization {org.identifier}: {type(e).__name__}"
+                        "GitLab webhook registration failed for group %s. "
+                        "Verify Owner access and token api scope, then sync again.",
+                        org.identifier,
                     )
                     org_stats["organizations"]["errors"] += 1
                     org_stats["errors"] += 1

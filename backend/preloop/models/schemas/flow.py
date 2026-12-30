@@ -6,6 +6,8 @@ from typing import Annotated, Any, Dict, List, Literal, Optional, Tuple, Union
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
+from preloop.models.notification_policy import NotificationPolicy
+
 from pydantic import (
     AliasChoices,
     computed_field,
@@ -1664,6 +1666,7 @@ class FlowSuccessNotifications(BaseModel):
 class FlowNotifications(BaseModel):
     """Per-flow terminal notifications. NULL on the row means none."""
 
+    notification_policy: NotificationPolicy | None = None
     on_failure: FlowFailureNotifications = Field(
         default_factory=FlowFailureNotifications,
         description="Actions to take when the execution fails or times out.",
@@ -2342,13 +2345,13 @@ class FlowBase(BaseModel):
     )
     approval_window_seconds: Optional[int] = Field(
         default=None,
-        ge=60,
+        ge=300,
         le=2592000,
         description=(
             "How long a human has to answer an approval or question raised by "
-            "an execution of this flow, in seconds (60s to 30 days). Leave "
+            "an execution of this flow, in seconds (5 minutes to 30 days). Leave "
             "unset to use the approval route's timeout, then the "
-            "deployment default (300s). While the request is outstanding the "
+            "account setting. While the request is outstanding the "
             "execution is parked (WAITING_FOR_HUMAN): it holds no container "
             "and no runner, and the decision resumes it, so a window measured "
             "in days costs calendar time only."
@@ -2585,6 +2588,12 @@ class FlowCreate(FlowBase):
 
 
 class FlowUpdate(FlowBase):
+    approval_window_seconds: Optional[int] = Field(
+        None,
+        ge=60,
+        le=2592000,
+        description="Use at least 300 seconds unless keeping a saved shorter value.",
+    )
     # No default: an omitted harness means "keep the stored one". Inheriting
     # FlowBase's "openhands" made partial updates validate as OpenHands.
     agent_type: Optional[str] = None
@@ -2642,6 +2651,9 @@ class FlowCommitTriggerSkip(BaseModel):
 
 
 class FlowResponse(FlowBase):
+    # A legacy flow with a shorter override must remain readable and editable.
+    approval_window_seconds: Optional[int] = None
+
     @field_validator("git_clone_config", mode="before")
     @classmethod
     def primary_checkout_only(cls, value: Any) -> Any:

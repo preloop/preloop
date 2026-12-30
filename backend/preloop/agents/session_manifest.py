@@ -27,6 +27,10 @@ class SessionRestoreError(ValueError):
     """An existing checkpoint cannot safely resume the requested conversation."""
 
 
+class SessionHomeNotEmptyError(SessionRestoreError):
+    """The destination already contains data and cannot be restored safely."""
+
+
 def _safe_path(name: str) -> str:
     path = PurePosixPath(name)
     if (
@@ -542,10 +546,10 @@ def unpack_session(
 
 def restore_session(files: dict[str, bytes], destination: Path) -> None:
     """Restore validated files into an empty dedicated session directory."""
-    if destination.is_symlink() or (
-        destination.exists() and any(destination.iterdir())
-    ):
-        raise SessionRestoreError("session home must be empty")
+    if destination.is_symlink():
+        raise SessionRestoreError("session home must not be a symlink")
+    if destination.exists() and any(destination.iterdir()):
+        raise SessionHomeNotEmptyError("session home must be empty")
     for name in files:
         _safe_path(name)
     destination.mkdir(parents=True, exist_ok=True, mode=0o700)

@@ -3,7 +3,18 @@ import { HomeVisibility } from '../../controllers/home-visibility';
 import { readPins, type PinnedView } from '../../console-pins';
 import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
-import { getAccountDetails, getUserProfile } from '../../api';
+import {
+  readOwnerSetup,
+  type OwnerStep,
+  forgetOwnerSetup,
+  visitSetupModels,
+} from '../../utils/first-owner-setup';
+import '@shoelace-style/shoelace/dist/components/button/button.js';
+import {
+  getAccountDetails,
+  getUserProfile,
+  onApiCachesInvalidated,
+} from '../../api';
 import '../../components/briefing-sections';
 import type { BriefingUpdate } from '../../components/briefing-sections';
 import '../../components/fleet-map-launcher';
@@ -165,6 +176,7 @@ export class BriefingView extends LitElement {
   private stepsTimer = 0;
   @state() private hasSteps = false;
   @state() private connecting = false;
+  @state() private ownerSetup: OwnerStep | null = null;
   private setup?: AbortController;
   @state() private scopeLost = false;
   /** The member's own map identity; read only once Home is personal. */
@@ -355,6 +367,20 @@ export class BriefingView extends LitElement {
       ) {
         display: none;
       }
+      .owner-setup {
+        border-inline-start: 3px solid var(--console-link-color);
+      }
+      .owner-setup h2 {
+        font-size: var(--sl-font-size-large);
+        margin: 0 0 var(--sl-spacing-small);
+      }
+      .owner-setup .actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--sl-spacing-small);
+        margin-top: var(--sl-spacing-medium);
+      }
+      .owner-setup,
       .empty {
         background: var(--console-surface);
         border-radius: var(--sl-border-radius-large);
@@ -363,9 +389,11 @@ export class BriefingView extends LitElement {
       .stack:has(pinned-views:not([hidden])) > .empty {
         display: none;
       }
+      .owner-setup p,
       .empty p {
         margin: 0 0 var(--sl-spacing-x-small);
       }
+      .owner-setup a,
       .empty a {
         color: var(--console-link-color);
       }
@@ -385,7 +413,13 @@ export class BriefingView extends LitElement {
   }
 
   private startHome(): void {
+    this.ownerSetup = null;
     this.abort = new AbortController();
+    this.cleanup.push(
+      onApiCachesInvalidated((reason) => {
+        if (reason !== 'refresh') this.ownerSetup = null;
+      })
+    );
     const cache = currentConsoleSession()?.cache;
     if (cache)
       this.cleanup.push(
@@ -492,6 +526,7 @@ export class BriefingView extends LitElement {
 
   /** Query-only moves reuse this Home, including history traversal. */
   onAfterEnter(route: Pick<RouterLocation, 'searchParams'>): void {
+    if (route.searchParams.size || location.hash) this.ownerSetup = null;
     // Only restore the exact selection the server still authorizes. Opening
     // a saved section is local to this visit, including the range override.
     const pin = route.searchParams.has('section')
@@ -591,6 +626,18 @@ export class BriefingView extends LitElement {
       this.outcomes = outcomes;
       if (mayRedirectToStart(outcomes.landing, window.location))
         return void Router.go('/console/start');
+      if (
+        outcomes.landing === 'briefing' &&
+        outcomes.can_edit &&
+        !outcomes.choices.length &&
+        !outcomes.plan &&
+        !location.search &&
+        !location.hash
+      ) {
+        const step = await readOwnerSetup(signal);
+        if (!signal.aborted && !location.search && !location.hash)
+          this.ownerSetup = step;
+      }
     } catch {
       // Without the read, Home stays Home: never infer a first run.
     }
@@ -657,6 +704,58 @@ export class BriefingView extends LitElement {
 
   private get scope(): string {
     return currentConsoleSession()?.cache.scope.scope ?? '';
+  }
+
+  private renderOwnerSetup(): unknown {
+    const models = this.ownerSetup === 'models';
+    return html`<section
+      class="owner-setup"
+      aria-labelledby="setup-title"
+      ?inert=${!this.queueSettled}
+    >
+      <h2 id="setup-title">Set up the Preloop agent</h2>
+      ${
+        models
+          ? html`<p>
+                In Models, add an LLM to this account’s gateway and set it as
+                the default. Your provider may charge for usage.
+              </p>
+              <p>
+                Then return here or open
+                <a href="/console/agents/preloop_agent?tab=access"
+                  >Agent settings</a
+                >
+                to enable the agent for this account.
+              </p>`
+          : html`<p>
+              Your default model is ready. To opt in, enable the Preloop agent
+              for this account in Agent settings.
+            </p>`
+      }
+      <div class="actions">
+        ${
+          models
+            ? html`<sl-button
+                variant="primary"
+                href="/console/models"
+                @click=${visitSetupModels}
+                >Open Models</sl-button
+              >`
+            : html`<sl-button
+                variant="primary"
+                href="/console/agents/preloop_agent?tab=access"
+                >Open Agent settings</sl-button
+              >`
+        }
+        <sl-button
+          @click=${() => {
+            forgetOwnerSetup();
+            this.ownerSetup = null;
+          }}
+          >Skip for now</sl-button
+        >
+      </div>
+    </section>`;
   }
 
   private renderPlan(): unknown {
@@ -823,6 +922,12 @@ export class BriefingView extends LitElement {
       : this.member
         ? this.memberFleetMap()
         : this.header.fleetMap;
+    const offer =
+      this.ownerSetup &&
+      !this.member &&
+      this.plan?.kind === 'none' &&
+      session?.enabled &&
+      session.agentOffered;
     const empty =
       this.briefing.settled &&
       this.briefing.shown === 0 &&
@@ -947,8 +1052,9 @@ export class BriefingView extends LitElement {
                 ></inbox-needs-you
                 >${this.renderPlan()}`
         }
+        ${offer ? this.renderOwnerSetup() : nothing}
         ${
-          empty
+          !offer && empty
             ? html`<div class="empty" ?inert=${!this.queueSettled}>
                 <p>
                   ${editor ? 'Start with an outcome to see work here.' : 'No activity to show yet.'}

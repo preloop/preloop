@@ -9,7 +9,7 @@ import {
   takeSignInNotice,
 } from '../../services/mfa';
 import { REST_API_PREFIX } from '../../api-path';
-import { discoverSso } from '../../services/sso-api';
+import { discoverSso, googleSsoStart } from '../../services/sso-api';
 import { consumeLoginReturn } from '../../utils/login-return';
 import { LitElement, html, css, nothing, type PropertyValues } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
@@ -24,7 +24,7 @@ import { formStyles } from '../../styles/form-styles';
 import { STARTING_MESSAGE, untilStarted } from '../../utils/startup-retry';
 import { hasCapability } from '../../capabilities';
 import type { Membership } from '../../hierarchy-api';
-import { getBrandConfig } from '../../brand-config';
+import { getBrandConfig, isSelfHosted } from '../../brand-config';
 import '@shoelace-style/shoelace/dist/components/input/input.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
@@ -50,6 +50,9 @@ export class LoginView extends LitElement {
   private targetAccountId: string | undefined;
   private cliMfaRedirect: string | null = null;
 
+  private featureGeneration = 0;
+  // Undefined while checking, null when email discovery is needed.
+  @state() private googleStart: string | null | undefined;
   @state() private ssoEnabled = false;
   @state() private showOtherMethods = false;
   @state() private discovering = false;
@@ -226,9 +229,12 @@ export class LoginView extends LitElement {
     </div>`;
   }
 
-  private async _checkFeatures() {
+  private async _checkFeatures(): Promise<void> {
+    const generation = ++this.featureGeneration;
+    this.googleStart = undefined;
     try {
       const features = await this._untilStarted(() => getFeatures());
+      if (generation !== this.featureGeneration) return;
       const providers = features.features['oauth_providers'];
       this.oauthProviders = Array.isArray(providers) ? providers : [];
       this.registrationEnabled = features.features['registration'] !== false;
@@ -238,7 +244,15 @@ export class LoginView extends LitElement {
       // sso_login is true only when a working connection exists.
       this.ssoEnabled = features.features['sso_login'] === true;
       this.multiAccount = hasCapability(features.features, 'multi_account');
+      if (this.ssoEnabled && isSelfHosted()) {
+        const start = await googleSsoStart();
+        if (generation === this.featureGeneration) this.googleStart = start;
+      } else {
+        this.googleStart = null;
+      }
     } catch (error) {
+      if (generation !== this.featureGeneration) return;
+      this.ssoEnabled = false;
       this.oauthProviders = [];
       // Fail open, matching the /register route guard.
       this.registrationEnabled = true;
@@ -434,7 +448,10 @@ export class LoginView extends LitElement {
   }
 
   disconnectedCallback(): void {
+    this.featureGeneration++;
     this.discoveryGeneration++;
+    this.discovering = false;
+    this.ssoUrl = null;
     super.disconnectedCallback();
   }
 
@@ -470,11 +487,60 @@ export class LoginView extends LitElement {
     }
   }
 
+  private _continueSso(): void {
+    // The SPA router intercepts even the anchor inside an sl-button with href.
+    // Load the validated discovery URL as a document so the browser sends Referer.
+    if (this.ssoUrl) window.location.assign(this.ssoUrl);
+  }
+
   private _renderEmailFirst() {
     return html`
       ${this.successMessage ? html`<div class="success-message" role="status">${this.successMessage}</div>` : nothing}
       ${this._renderStarting()}
       ${this.error ? html`<div class="error-message" role="alert">${this.error}</div>` : nothing}
+      ${this._renderSsoAction()}
+      <sl-button
+        id="other-sign-in-methods"
+        variant="text"
+        ?disabled=${this.discovering}
+        @click=${async () => {
+          this.showOtherMethods = true;
+          this.error = '';
+          await this._focusMethod('#username');
+        }}
+        >Use another sign-in method</sl-button
+      >
+    `;
+  }
+
+  private async _focusMethod(selector: string): Promise<void> {
+    await this.updateComplete;
+    const target = this.renderRoot.querySelector<HTMLElement>(selector);
+    if (target instanceof LitElement) await target.updateComplete;
+    target?.focus();
+  }
+
+  private _renderSsoAction() {
+    if (this.googleStart === undefined)
+      return html`<div role="status">Checking single sign-on…</div>`;
+    if (this.googleStart)
+      return html`
+        <sl-button
+          id="google-sso"
+          type="button"
+          variant="primary"
+          size="large"
+          style="width: 100%"
+          @click=${() => {
+            // An href would let the SPA router intercept the start request.
+            if (this.googleStart) window.location.assign(this.googleStart);
+          }}
+        >
+          <sl-icon name="google" slot="prefix" aria-hidden="true"></sl-icon>
+          Sign in with Google
+        </sl-button>
+      `;
+    return html`
       <form id="sso-discovery-form" @submit=${this._discoverSso}>
         <div class="form-group">
           <label for="sso-email">Email address</label>
@@ -493,18 +559,8 @@ export class LoginView extends LitElement {
             style="box-sizing:border-box;width:100%;font:inherit;padding:0.75rem;border:1px solid var(--console-hairline);border-radius:var(--sl-border-radius-small);background:var(--console-page);color:var(--sl-color-neutral-900);"
           />
         </div>
-        ${this.ssoUrl ? html`<sl-button id="continue-sso" rel="noopener" href=${this.ssoUrl} variant="primary" style="width:100%">Continue with SSO</sl-button>` : html`<sl-button type="submit" variant="primary" style="width:100%" ?loading=${this.discovering}>Continue</sl-button>`}
+        ${this.ssoUrl ? html`<sl-button id="continue-sso" type="button" @click=${this._continueSso} variant="primary" style="width:100%">Continue with SSO</sl-button>` : html`<sl-button type="submit" variant="primary" style="width:100%" ?loading=${this.discovering}>Continue</sl-button>`}
       </form>
-      <sl-button
-        id="other-sign-in-methods"
-        variant="text"
-        ?disabled=${this.discovering}
-        @click=${() => {
-          this.showOtherMethods = true;
-          this.error = '';
-        }}
-        >Use another sign-in method</sl-button
-      >
     `;
   }
 
@@ -696,7 +752,7 @@ export class LoginView extends LitElement {
         this.ssoEnabled
           ? html`<sl-button
               variant="text"
-              @click=${() => {
+              @click=${async () => {
                 this.showOtherMethods = false;
                 this.error = '';
                 this.ssoUrl = null;
@@ -706,6 +762,7 @@ export class LoginView extends LitElement {
                   this.ssoEmail = '';
                   this.prefillUsername = '';
                 }
+                await this._focusMethod('#google-sso, #sso-email');
               }}
               >${
                 this.prefillUsername
@@ -716,7 +773,13 @@ export class LoginView extends LitElement {
           : nothing
       }
       ${this._renderOAuthButtons()}
-      <form @submit=${this.handleLogin}>
+      <form
+        @submit=${this.handleLogin}
+        @sl-input=${() => {
+          // A slow feature response must not replace a password being entered.
+          if (!this.ssoEnabled && isSelfHosted()) this.showOtherMethods = true;
+        }}
+      >
         <div class="form-group">
           <sl-input
             label="Username"

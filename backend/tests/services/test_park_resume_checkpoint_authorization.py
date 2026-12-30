@@ -219,3 +219,94 @@ async def test_second_park_in_a_chain_reads_the_first_resume_checkpoint(
 
     assert calls[0]["thread_id"] == str(first.id)
     assert str(calls[0]["execution_id"]) == str(second.id)
+
+
+@pytest.mark.parametrize("retry", [False, True])
+async def test_parked_feedback_keeps_the_reserved_branch(
+    monkeypatch: pytest.MonkeyPatch, retry: bool
+) -> None:
+    """A park restores the repair checkpoint and publishes on the reserved MR."""
+    from preloop.agents.container import ContainerAgentExecutor
+    from preloop.models.crud import crud_flow_feedback
+
+    thread_id, prior_id = uuid4(), uuid4()
+    branch = "preloop/issue-12-12345678"
+    url = "https://gitlab.example.com/group/project/-/merge_requests/12"
+    parked = _parked(
+        trigger_event_details={
+            "_thread_id": str(thread_id),
+            "_session_thread_id": str(thread_id),
+            "_resume": {
+                "thread_id": str(thread_id),
+                "execution_id": str(prior_id),
+                "source_branch": branch,
+                "pr_url": url,
+            },
+        }
+    )
+    thread = SimpleNamespace(
+        id=thread_id,
+        active_execution_id=parked.id,
+        latest_execution_id=prior_id,
+        branch=branch,
+        pr_url=url,
+    )
+    monkeypatch.setattr(
+        crud_flow_feedback, "owned_thread", MagicMock(return_value=thread)
+    )
+    orch = _orchestrator("opencode", _approval_details(parked))
+    orch.flow.name = "Repair feedback"
+    # The incoming resume is never the authority for either field.
+    orch.trigger_event_data["_resume"].update(source_branch="main", pr_url="other")
+    failed = SimpleNamespace(id=uuid4(), flow_id=FLOW_ID, retry_of_execution_id=None)
+    parked.resume_execution_id = failed.id if retry else orch.execution_log.id
+    if retry:
+        orch.execution_log.retry_of_execution_id = failed.id
+    context = await _prepare(orch, parked, failed)
+    resume = context["trigger_event_data"]["_resume"]
+    assert resume["execution_id"] == str(parked.id)
+    assert resume["source_branch"] == branch
+    assert resume["pr_url"] == url
+    assert "thread_id" not in resume
+    assert not context.get("published_branch_handoff_authorized")
+    context["checkpoint_env"] = _checkpoint_env(context, monkeypatch)
+    context["git_clone_config"] = {
+        "enabled": True,
+        "create_pull_request": True,
+        "repositories": [
+            {
+                "repository_url": "https://gitlab.example.com/group/project.git",
+                "branch": "main",
+                "clone_path": "/workspace",
+            }
+        ],
+    }
+    executor = ContainerAgentExecutor("opencode", {}, image="test:latest")
+    clone = executor._prepare_git_clone_command(context)
+    script = executor._wrap_clone_with_workspace_restore(clone, context)
+    assert f'git symbolic-ref --quiet --short HEAD)" != {branch}' in script
+    assert context["_git_source_branch"] == context["_git_target_branch"] == branch
+    with patch.object(
+        executor, "_resolve_repository_token", return_value=("fixture", "gitlab", None)
+    ):
+        post = executor._prepare_git_post_execution_commands(context)
+    assert f"git rev-list --count origin/{branch}..HEAD" in post
+    assert f"git push origin {branch}" in post
+    assert "git format-patch --stdout origin/main..HEAD" in post
+    assert "Creating Merge Request" not in post
+    assert f"source_branch={branch}" in post
+    second = _parked(trigger_event_details=_approval_details(parked))
+    again = _orchestrator("opencode", _approval_details(second))
+    second.resume_execution_id = again.execution_log.id
+    with patch(
+        "preloop.models.crud.crud_flow_execution.park_ancestor_ids",
+        return_value=[parked.id],
+    ):
+        nested = await _prepare(again, second, parked)
+    nested_resume = nested["trigger_event_data"]["_resume"]
+    assert nested_resume["execution_id"] == str(second.id)
+    assert nested_resume["source_branch"] == branch
+
+    thread.active_execution_id = uuid4()
+    with pytest.raises(ValueError, match="binding mismatch"):
+        await _prepare(orch, parked, failed)

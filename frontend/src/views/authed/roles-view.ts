@@ -319,8 +319,7 @@ export class RolesView extends LitElement {
           >${origin}</sl-badge
         >`,
         id === 'member'
-          ? html`Member and Approver share the Executor role. A named route
-            routes decisions to an Approver. ${meaning}`
+          ? html`Member and Approver share the Executor role. ${meaning}`
           : meaning,
         ...(showLabels ? [label ?? '—'] : []),
       ],
@@ -473,8 +472,8 @@ export class RolesView extends LitElement {
                         <span class="meta"
                           >${row.meaning}
                           ${
-                            row.id === 'approver'
-                              ? 'A named route determines which calls they decide.'
+                            row.id !== 'admin'
+                              ? nothing
                               : 'Shown for ' +
                                 this.roles
                                   .filter((r) => labelOf(r) === row.id)

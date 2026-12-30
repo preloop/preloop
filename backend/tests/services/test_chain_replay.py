@@ -26,6 +26,7 @@ from preloop.services.dynamic_fastmcp import _hash_arguments
 from preloop.services.dynamic_mcp_server import UserContext
 from preloop.services.fleet_work_refs import classify_tool_call
 from preloop.services.initialize_mcp import initialize_mcp_with_tools
+from preloop.services.policy_evaluator import PolicyDecision
 from preloop.services.sensitive_data.reference import POLICY_HELD_ARGS_KEY
 from tests.park_chain import make_flow
 from tests.services.test_parked_approval_replay import _caller
@@ -288,8 +289,9 @@ async def review(
     async def inline(operation: Any, *args: Any, **_: Any) -> Any:
         return operation()
 
-    async def evaluate(**_: Any) -> tuple[Any, ...]:
-        return review.policy
+    async def evaluate(db: Any, **_: Any) -> PolicyDecision:
+        """Serve the initial call and the replay check on its own session."""
+        return PolicyDecision(*review.policy)
 
     monkeypatch.setattr(db_session, "close", lambda: None)
     module = "preloop.services.dynamic_fastmcp"
@@ -366,6 +368,15 @@ async def test_a_denied_tool_stays_denied(review: Review) -> None:
     review.policy = ("deny", None, "no verdicts")
     result = await review.call("update_pull_request", VERDICT)
     assert result.is_error and "Access denied" in _text(result)
+    review.sent.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_changed_route_prevents_replay(review: Review) -> None:
+    """The original approval cannot satisfy a different required route."""
+    await review.approve_and_resume(VERDICT)
+    review.policy = ("require_approval", uuid4(), "another route")
+    await review.call("update_pull_request", VERDICT)
     review.sent.assert_not_awaited()
 
 

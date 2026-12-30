@@ -9,6 +9,7 @@ import pytest
 from fastapi import FastAPI
 from sqlalchemy.orm import sessionmaker
 
+from preloop.models import models
 from preloop.models.crud import (
     crud_approval_request,
     crud_approval_workflow,
@@ -54,6 +55,14 @@ async def test_entrypoint_queues_chat_before_push(
 ) -> None:
     """Hold push open and check that the named approver already has a due job."""
     f = fixture_db
+    f.db.add(
+        models.NotificationPreferences(
+            user_id=f.user.id,
+            enable_mobile_push=True,
+            mobile_device_tokens=[{"platform": "ios", "token": "test-device"}],
+        )
+    )
+    f.db.commit()
     workflow = crud_approval_workflow.create(
         f.db,
         account_id=str(f.account.id),
@@ -205,7 +214,7 @@ async def test_late_notification_still_enqueues_chat(
     real_app: FastAPI,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The push and email age guard leaves durable chat enqueue available."""
+    """Slow creation still queues chat and email once per person."""
     from tests.services.test_personal_chat_approvals import default_request
 
     f = fixture_db
@@ -231,7 +240,7 @@ async def test_late_notification_still_enqueues_chat(
                 request, request.approval_workflow
             )
             assert result["chat"]["queued"] == 1
-            assert result["reason"] == "request_too_old"
+            assert not result.get("skipped")
     assert len(crud_chat.work.get_multi(f.db, account_id=str(f.account.id))) == 1
     push.assert_not_awaited()
-    email.assert_not_awaited()
+    email.assert_awaited_once()

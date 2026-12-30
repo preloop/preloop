@@ -611,12 +611,14 @@ an incomplete review with the missing evidence and provisional findings.
 
 This guidance also appears in the initial read-only review prompt, including
 when shell feedback is unavailable. It does not change validation, convert
-an error verdict into success or authorize publication of incomplete reviews.
+an error verdict into success or make an incomplete review count as a review.
 
-If a reviewer returns a schema-valid error verdict and only the commit
-status was posted, open **Output** on the failed execution to read the
-incomplete review. Treat its findings as provisional. Check which work
-remains before requesting recovery. No draft is posted to the pull request.
+If a reviewer returns a schema-valid error verdict, the run fails and the
+commit status is the flow's `incomplete_state`. Where Preloop posts the
+review, it also posts what the reviewer wrote and found as a comment that
+says it is incomplete; see [Incomplete reviews](#incomplete-reviews). The
+same text is under **Output** on the failed execution. Treat its findings as
+provisional. Check which work remains before requesting recovery.
 
 **Inspection continuation.** With `agent_config.native_result: true`, the
 Codex CLI ends a session when the model answers without a tool call and captures
@@ -1794,7 +1796,7 @@ Every command takes `--json`. The commands use your saved login or
 | `status` | Optional. Omit it to post the review only. |
 | `status.context` | Status name, default `preloop/review`. Keep it stable so a branch protection rule can require it. |
 | `status.verdict_states` | `success`, `failure` or `error` for every verdict your schema admits. Saving fails if one is missing. |
-| `status.incomplete_state` | Optional `error` or `failure`, set with a neutral description when the run stopped, failed or returned no valid result, so a required status is not left waiting. Without it nothing is posted for such runs. |
+| `status.incomplete_state` | Optional `error` or `failure`, set with a neutral description when the run stopped, failed or returned no valid result, so a required status is not left waiting. Without it no status is set for such runs. |
 | `evidence` | Optional. Which stored tool evidence may be posted. See [Tool evidence](#tool-evidence). |
 | `project_ids` | Optional. The flow's projects Preloop posts for, each in `trigger_project_ids` and listed once. Omit it (or `null`) for every project; `[]` posts for none. It also decides which projects a pull request event starts a review for. Only valid while `enabled` is true. See [Post for some of a shared flow's projects](#post-for-some-of-a-shared-flows-projects). |
 
@@ -2191,7 +2193,8 @@ holds the status), built from the execution's own repository, pull request
 and reviewed commit. Each is `null` until there is something to link to.
 
 In the console the execution page shows the record under **Posted on the
-pull request**: posted, skipped (for example because the head moved) or
+pull request**: posted, posted as incomplete, skipped (for example because
+the head moved) or
 failed with the reason in words, such as a missing **Commit statuses**
 permission or incomplete tool evidence, with the evidence counts and links
 to the review, the status and the pull request. From
@@ -2201,6 +2204,36 @@ the CLI:
 preloop flow review-posting status <execution-id>          # add --json for the record
 ```
 
+#### Incomplete reviews
+
+A reviewer that cannot finish, for example because a source it needs is
+missing, answers with verdict `error`. The run then counts as failed. Preloop
+posts what it wrote and found, so that the work is not lost:
+
+- as a plain comment review, whatever `verdict_actions` says: never an
+  approval or a change request, and without inline comments;
+- the first line says that the review is incomplete and does not count as a
+  review, then why, then the findings as provisional;
+- the commit status is the flow's `incomplete_state`, as before. The comment
+  satisfies no required status, is not a delivered review in reports, starts
+  no repair in Preloop, and does not stop a later review of the same commit.
+
+This needs no setting: it applies to every flow with posting on, in its
+posting mode and scope. The answer must match the result schema, name the
+commit the run was started for, which must still be the head of the pull
+request, have a text (`summary`, `review` or `overview`), and come from a run that
+read the change and meets the flow's `evidence` level. A run that crashed, hit
+a limit or timed out, or whose result failed a binding, inspection or
+narrative check, still gets the status only. So does a verdict or `status`
+such as `incomplete`, which fails the narrative check.
+
+The record then has `review: "incomplete"` with the `review_id`, `status`
+stays `status_only` (or `skipped` when the flow sets no commit status),
+`reason` stays `run_not_succeeded` and `posted_by` is `none`. When the comment
+is left out, for example because the head moved, `review_reason` says why.
+Each run posts at most one comment, and earlier comments stay, as for
+completed reviews.
+
 `status` says what is on the pull request:
 
 - `posted`: the review is posted (and the status, when configured).
@@ -2209,13 +2242,15 @@ preloop flow review-posting status <execution-id>          # add --json for the 
   `run_not_succeeded`, `result_not_valid`, `verdict_unmapped`), the result
   failed the binding, inspection or narrative check (`review_binding_mismatch`,
   `review_not_inspected`, `review_degenerate`, `review_unverified`), the head moved
-  (`head_moved`) or the pull request is closed. `review` is `"skipped"` and
+  (`head_moved`) or the pull request is closed. `review` is `"skipped"`, or
+  `"incomplete"` when an [incomplete review](#incomplete-reviews) was posted, and
   `commit_status` holds the state that was set. A result that fails the
   binding, inspection or narrative check always sets `incomplete_state`, or `error`
   when none is configured, never the verdict's state. Preloop recomputes these
   checks from stored evidence before every attempt, including an explicit
   publish of a run that finished before this check existed.
-- `skipped`: nothing was posted, for the same reasons, when no status applies.
+- `skipped`: no review and no status, for the same reasons, when no status
+  applies. `review` can still be `"incomplete"`.
 - `failed`: an attempt did not complete; `reason` says why, and `review` and
   `commit_status` say what is already there.
 - `pending`, `publishing`: not attempted yet, or in progress. A `pending`
@@ -2425,8 +2460,9 @@ status=$(curl -sS -o posted.json -w '%{http_code}' -X POST -H "$AUTH" \
   -H "Content-Type: application/json" --data @preconditions.json \
   "$API/platform-review")
 
-# 4. Read a 200 from the body. platform_review.status posted (or
-#    status_only) means the review is on the pull request. status failed
+# 4. Read a 200 from the body. platform_review.status posted means the
+#    review is on the pull request. status_only means only the commit
+#    status is, or also a comment marked as incomplete. status failed
 #    and reason admission_revoked means nothing was posted. 412: a
 #    precondition did not hold; nothing was posted. detail.failed says
 #    what, with the current value.
