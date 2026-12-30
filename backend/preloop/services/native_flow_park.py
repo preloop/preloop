@@ -318,6 +318,8 @@ def consume_grant(
     account_id: Any,
     tool_name: str,
     tool_input: Optional[Dict[str, Any]],
+    rule_context: dict[str, Any] | None = None,
+    workflow_id: Any = None,
 ) -> Optional[str]:
     """Spend an approved park for exactly this command, once.
 
@@ -326,6 +328,8 @@ def consume_grant(
         account_id: Owning account.
         tool_name: Native tool name.
         tool_input: Tool arguments.
+        rule_context: Current matching policy.
+        workflow_id: Explicit route on the current rule.
 
     Returns:
         The approval request id spent, or None.
@@ -347,6 +351,8 @@ def consume_grant(
                 request_id=request_uuid,
                 account_id=uuid.UUID(str(account_id)),
                 marker_key=NATIVE_PARK_MARKER,
+                rule_context=rule_context,
+                workflow_id=workflow_id,
                 fingerprint=fingerprint,
                 execution_id=str(execution_id),
             ):

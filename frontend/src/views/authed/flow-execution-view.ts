@@ -5014,7 +5014,8 @@ export class FlowExecutionView extends LitElement {
     if (
       execution.status !== 'FAILED' ||
       execution.failure_category !== 'agent_reported_failure' ||
-      execution.platform_review?.status !== 'status_only' ||
+      (execution.platform_review?.status !== 'status_only' &&
+        execution.platform_review?.review !== 'incomplete') ||
       execution.result_schema_validation?.valid !== true ||
       result?.verdict !== 'error' ||
       (result.success !== undefined && result.success !== false)
@@ -5036,7 +5037,11 @@ export class FlowExecutionView extends LitElement {
       <section class="output-section" data-testid="incomplete-review">
         <h2 class="section-title">Incomplete review</h2>
         <p>
-          Only the commit status was published. This review is incomplete.
+          ${
+            execution.platform_review?.review === 'incomplete'
+              ? 'This review was posted on the pull request, marked as incomplete. It does not count as a review.'
+              : 'Only the commit status was published. This review is incomplete.'
+          }
           ${count ? `It contains ${count} provisional finding${count === 1 ? '' : 's'}.` : ''}
         </p>
         ${isNewConsole() ? agentText(review) : html`<pre class="output-summary">${review}</pre>`}

@@ -23,7 +23,7 @@ Example YAML:
 
     approval_routes:
       - name: "high-risk"
-        timeout_seconds: 300
+        timeout_seconds: null
         require_reason: true
         approvals_required: 1
 
@@ -308,8 +308,8 @@ class ApprovalWorkflowDefinition(RouteFields):
         None,
         description="Let an unanswered ask_user question end with its default option",
     )
-    timeout_seconds: int = Field(
-        300, ge=30, le=86400, description="Approval timeout in seconds (30s-24h)"
+    timeout_seconds: int | None = Field(
+        None, ge=300, le=2592000, description="Seconds to answer or null to inherit"
     )
     require_reason: bool = Field(
         False, description="Whether approver must provide a reason"

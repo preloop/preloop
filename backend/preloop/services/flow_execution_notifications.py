@@ -154,30 +154,29 @@ def extract_trigger_comment_target(
         if not isinstance(obj, dict):
             continue
         if obj.get("number") is not None:
-            return str(obj["number"])
+            number = str(obj["number"])
+            return f"!{number}" if key == "merge_request" else number
         if obj.get("iid") is not None:
-            return str(obj["iid"])
+            return f"!{obj['iid']}" if key == "merge_request" else str(obj["iid"])
         if obj.get("key"):
             return str(obj["key"])
 
     obj_attrs = payload.get("object_attributes")
     if isinstance(obj_attrs, dict):
         if obj_attrs.get("iid") is not None:
-            return str(obj_attrs["iid"])
-        if obj_attrs.get("id") is not None and payload.get("object_kind") in (
-            "issue",
-            "merge_request",
-        ):
-            return str(obj_attrs["iid"] or obj_attrs["id"])
+            marker = "!" if payload.get("object_kind") == "merge_request" else ""
+            return f"{marker}{obj_attrs['iid']}"
 
     return None
 
 
 def _canonical_issue_reference(raw: str) -> Optional[str]:
-    """Strip ``#`` / ``!`` and keep the rest only if it looks like an issue."""
+    """Keep the GitLab MR marker when normalizing a comment target."""
 
     stripped = raw.strip()
-    if stripped[:1] in {"#", "!"}:
+    if re.fullmatch(r"![1-9][0-9]*", stripped):
+        return stripped
+    if stripped.startswith("#"):
         stripped = stripped[1:].strip()
     if _ISSUE_LIKE_REFERENCE.fullmatch(stripped):
         return stripped

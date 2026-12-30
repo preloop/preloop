@@ -542,3 +542,73 @@ def test_activity_count_only_and_ledger_presence(
         page = client.get(cases + "&part=page")
     assert len(page.json()) == 1 and page.json()[0]["status"] == "FAILED"
     assert "X-Total-Count" not in page.headers
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("max_budget", 0.70),
+        ("max_iterations", 12),
+        ("max_total_tokens", 5000),
+        ("timeout_seconds", 600),
+        ("approval_window_seconds", 900),
+    ],
+)
+def test_numeric_edit_preview_and_conditional_save(
+    client: TestClient, flow: models.Flow, field: str, value: float
+) -> None:
+    """Preview and save just one field without replacing unrelated settings."""
+    path = f"/api/v1/flows/{flow.id}"
+    initial = {
+        "max_budget": 50,
+        "max_iterations": 20,
+        "max_total_tokens": 10000,
+        "timeout_seconds": 300,
+        "approval_window_seconds": 1200,
+    }
+    hidden = "max_consecutive_identical_upstream_failures"
+    config = {**flow.agent_config, "limits": {hidden: 7}}
+    setup = client.put(path, json={**initial, "agent_config": config})
+    assert setup.status_code == 200, setup.text
+    revision = setup.json()["revision"]
+    draft = {field: value}
+    preview = _preview(client, flow, draft, revision)
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["changes"] == [
+        {"field": field, "before": initial[field], "after": value, "kind": "changed"}
+    ]
+    assert client.get(path).json()[field] == initial[field]
+    saved = client.put(path, json=draft, headers={"If-Match": f'"{revision}"'})
+    assert saved.status_code == 200, saved.text
+    current = client.get(path).json()
+    assert {key: current[key] for key in initial} == {**initial, **draft}
+    assert current["agent_config"]["execution_path"] == "ephemeral"
+    assert current["agent_config"]["max_turns"] == 20
+    assert _preview(client, flow, draft).json()["changes"] == []
+    mixed = {field: None, "prompt_template": "Check the diff"}
+    changes = _preview(client, flow, mixed).json()["changes"]
+    assert {c["field"]: c["after"] for c in changes} == mixed
+    assert client.put(path, json=mixed).status_code == 200
+    cleared = client.get(path).json()
+    assert cleared["agent_config"]["limits"][hidden] == 7
+    assert cleared[field] is None
+    assert cleared["prompt_template"] == mixed["prompt_template"]
+
+
+def test_explicit_config_and_limit_are_each_reviewed_once(
+    client: TestClient, flow: models.Flow
+) -> None:
+    """An explicit limit wins without masking sibling config changes."""
+    config = {**flow.agent_config, "max_turns": 30, "limits": {"max_usd": 50}}
+    draft = {"agent_config": config, "max_budget": 0.7}
+    response = _preview(client, flow, draft)
+    assert response.status_code == 200, response.text
+    assert response.json()["changes"] == [
+        {
+            "field": "agent_config.max_turns",
+            "before": 20,
+            "after": 30,
+            "kind": "changed",
+        },
+        {"field": "max_budget", "before": None, "after": 0.7, "kind": "added"},
+    ]

@@ -266,8 +266,8 @@ class ApprovalWorkflow(Base):
     timeout_seconds: Mapped[Optional[int]] = mapped_column(
         Integer,
         nullable=True,
-        default=300,
-        comment="How long to wait for approval (default: 5 minutes)",
+        default=None,
+        comment="Seconds to answer, or null to inherit from the account",
     )
     require_reason: Mapped[bool] = mapped_column(
         Boolean,

@@ -161,6 +161,8 @@ def test_override_precedence_and_no_late_steps() -> None:
     "outcome",
     [
         "success",
+        "native_day",
+        "question_week",
         "refused",
         "raised",
         "no_devices",
@@ -185,6 +187,12 @@ async def test_delivery_isolated_and_durable(
 
     s = stored
     uid = s.f.user.id
+    if outcome in {"native_day", "question_week"}:
+        native = outcome == "native_day"
+        s.request.tool_name = "Shell" if native else "ask_user"
+        s.request.rule_context = {"tool_source": "agent" if native else "builtin"}
+        s.request.expires_at = datetime.utcnow() + timedelta(days=1 if native else 7)
+        assert dispatch.approval_kind(s.request) == ("native" if native else "ask_user")
     prefs = notification_preferences.create(
         s.f.db,
         uid,
@@ -217,7 +225,7 @@ async def test_delivery_isolated_and_durable(
     monkeypatch.setattr(s.service, "_audit_notification_result", AsyncMock())
     monkeypatch.setattr(s.service, "_resolve_bypass", AsyncMock(return_value=None))
     result = await s.service.send_notifications(s.request, s.workflow)
-    delayed = outcome in {"success", "chat_only"}
+    delayed = outcome in {"success", "chat_only", "native_day", "question_week"}
     assert ("email_delayed" in result) == delayed
     assert push.await_count == int(outcome not in {"mail_only", "chat_only"})
     assert mail.await_count == int(not delayed and outcome != "push_only")
@@ -234,6 +242,28 @@ async def test_delivery_isolated_and_durable(
                 ApprovalService(SyncApprovalSession(other), "https://example.com"),
                 attempt,
             )
+        if outcome == "native_day":
+            # The server and an older hook can both report the same handoff.
+            # Neither should send another alert or create another timer.
+            monkeypatch.setattr(s.service, "_broadcast_approval_update", AsyncMock())
+            for detail in ("The hook stopped waiting", "The hook disconnected"):
+                row = await s.service.expire_request(
+                    s.request.id, reason="hook_deadline", detail=detail
+                )
+                assert row and row.status == "pending"
+                assert row.rule_context["wait_ended_at"]
+            await s.service.send_notifications(s.request, s.workflow)
+            with Session(s.f.engine) as other:
+                assert (
+                    ledger.claim(
+                        other,
+                        datetime.utcnow() + timedelta(seconds=600),
+                        account_id=s.f.account.id,
+                        item=f"approval:{s.request.id}",
+                    )
+                    is None
+                )
+            push.assert_awaited_once()
         mail.assert_awaited_once()
     if outcome == "mail_error":
         assert result["email"]["success"] is False

@@ -1430,6 +1430,8 @@ export interface AgentToolLimit {
  * carries no explicit per-agent value. Final fallback is "enforce".
  */
 export interface AccountGovernanceDefaults {
+  question_window_seconds?: number | null;
+  approval_window_seconds?: number | null;
   notification_policy?: NotificationPolicy | null;
   prefix_builtin_tools?: boolean;
   justification_mode?: 'off' | 'optional' | 'required';
@@ -1460,6 +1462,8 @@ export type McpDefault =
   'allow' | 'deny' | 'require_approval' | 'approve_first_use';
 
 export interface AccountGovernanceDefaultsResponse {
+  window_cap_seconds?: number;
+  default_approval_seconds?: number;
   mcp_default?: McpDefault | null;
   defaults: AccountGovernanceDefaults;
   /** Managed agent ids carrying an explicit per-agent override. */
@@ -3317,6 +3321,9 @@ export type ApprovalRuleContextSource =
  * this call, an expression simply evaluated true.
  */
 export interface ApprovalRuleContext {
+  answer_window_seconds?: number;
+  answer_window_source?: string;
+  answer_window_reason?: string;
   connection_note_review?: boolean;
   approval_behavior?: 'every_call' | 'attended_only';
   /** The asking program puts the question to its own user when this expires. */

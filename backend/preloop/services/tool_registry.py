@@ -202,6 +202,7 @@ async def observe(
             else None,
             registry_entry_id=entry.id,
             rule_context={
+                "answer_window_source": window.source,
                 **build_rule_context(
                     source=SOURCE_TOOL_REGISTRY, decision="require_approval"
                 ),

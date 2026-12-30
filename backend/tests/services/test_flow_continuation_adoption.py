@@ -229,6 +229,69 @@ def test_missing_app_configuration_is_a_sanitized_precondition() -> None:
 
 
 @pytest.mark.asyncio
+async def test_gitlab_preflight_matches_reconciliation_reads() -> None:
+    """A review note and a failed job are readable through both clients."""
+    from backend.tests.services.test_flow_feedback_provider import (
+        StreamedTrace,
+        gitlab_fixture,
+        gitlab_job,
+    )
+
+    traces = {2: StreamedTrace("assertion failed")}
+    provider, paths = gitlab_fixture(
+        notes=[{"id": 1, "author": {"id": 42}, "body": "Check the boundary"}],
+        statuses=[{"id": 1, "name": "job-2", "status": "failed"}],
+        head_pipeline={"id": 900, "sha": "head", "project_id": 123},
+        jobs=[gitlab_job(2, status="failed", failure_reason="script_failure")],
+        traces=traces,
+    )
+    state = await provider.read()
+    assert state.blocked_reason is None
+    assert {event["kind"] for event in state.feedback} == {"comment", "ci"}
+    assert traces[2].closed
+    reconciliation_reads = paths.copy()
+    paths.clear()
+    traces[2] = StreamedTrace("assertion failed")
+
+    source = {
+        "provider": "gitlab",
+        "repository_id": "123",
+        "number": "7",
+        "policy": provider.thread.policy,
+        "tracker_id": uuid4(),
+        "tracker_key": "synthetic",
+        "tracker_options": {},
+    }
+    with patch.object(service, "create_tracker_client", return_value=provider.client):
+        result = await service._bounded_publication(source)
+    assert result["feedback_readable"] is True
+    assert result["feedback_blocked_reason"] is None
+    assert paths == ["/projects/123/merge_requests/7", *reconciliation_reads]
+    assert traces[2].closed and traces[2].chunks == 1
+
+
+@pytest.mark.asyncio
+async def test_gitlab_conditional_get_shares_preflight_budget() -> None:
+    """The publication and feedback reads spend the same twelve requests."""
+    gl = SimpleNamespace(http_get=object())
+    raw = SimpleNamespace(gl=gl, _make_request=AsyncMock(), conditional_get=AsyncMock())
+    client = service._BoundedReadClient(raw)
+    await client._make_request(gl.http_get, "/projects/1/merge_requests/7")
+    for _ in range(10):
+        await client.conditional_get("/projects/1/merge_requests/7", None)
+    response = await client.conditional_get(
+        "/projects/1/jobs/2/trace", "etag", streamed=True, request_timeout=3
+    )
+    assert response is raw.conditional_get.return_value
+    raw.conditional_get.assert_awaited_with(
+        "/projects/1/jobs/2/trace", "etag", streamed=True, request_timeout=3
+    )
+    with pytest.raises(service.ContinuationAdoptionError, match="limit"):
+        await client.conditional_get("/projects/1/merge_requests/7", None)
+    assert raw.conditional_get.await_count == 11
+
+
+@pytest.mark.asyncio
 async def test_gitlab_preflight_rejects_non_get_methods() -> None:
     gl = SimpleNamespace(http_get=object(), http_post=object())
     raw = SimpleNamespace(gl=gl, _make_request=AsyncMock(return_value={"id": 474}))

@@ -7,6 +7,23 @@ request is still unanswered, Preloop records an automatic approval and releases
 the waiting call. When a request is set to approve at timeout, any decline
 closes it immediately.
 
+People have **7 days** for `ask_user` and `request_approval`, and **24 hours**
+for a tool approval. In the route editor, choose **Edit account defaults**
+to set the two windows. The account manager can also send
+`question_window_seconds` and `approval_window_seconds` to
+`PUT /api/v1/account/governance-defaults`. Clearing either restores its default.
+
+The flow's **Approval window** (`approval_window_seconds`) takes precedence
+over the route's **Time to answer** (`timeout_seconds`), then the account
+setting. Leave either blank to inherit, or send `null` in the API. A new
+route or flow inherits. Choose between 5 minutes and 30 days, subject to the
+account cap. The route editor counts requests made in the last 30 days that
+expired without a vote. Check this count before shortening a window.
+
+The request shows where its deadline came from. A desktop control request
+ends with its view. When only a live caller holds the original data, review
+must finish while that call is still open.
+
 ## Before you choose
 
 Until somebody chooses, an unanswered request for one of an interactive agent's
@@ -57,8 +74,9 @@ controls. Agent questions have their own setting, described next.
 
 The server requires at least **120 seconds** by default. This gives people time
 to respond when a follow-up email is staggered by a minute after mobile push. Set `APPROVAL_TIMEOUT_AUTO_APPROVE_MIN_SECONDS` to change the server
-floor. Its minimum is 60 seconds. If an account cap, flow, or tool argument
-gives a specific request less time than the floor, that request expires.
+floor. Its minimum is 60 seconds. A shorter account cap, flow window or
+agent wait disables automatic approval for that request. A person can still
+answer until the request expires.
 Pending requests cannot approve at timeout while the setting is off. Turning
 it on applies to newly created requests. An opted-in request settles on its first
 deadline, including on routes with escalation recipients.
@@ -71,12 +89,11 @@ waiting for a poll.
 
 ## Questions with a default answer
 
-An agent can name a `default_option` when it calls `ask_user`: the option it
-goes ahead with when nobody answers within `timeout_seconds`. People see it
-before it happens, on every channel: "If you do not answer by 16:20, the agent
-goes ahead with: eu-west-1". When the window closes unanswered, the question is
-settled as **No answer, default applied** and leaves the list of what waits for
-you. The agent gets the option and is told that nobody answered.
+An agent can name a `default_option` for `ask_user`. When allowed, the
+agent may use that choice after its own wait. You see the choice, when
+the agent may proceed and how long you can still answer. The question stays
+open. At the person's deadline an unanswered question settles as **No
+answer, default applied**. This choice never authorizes a tool call.
 
 This is off until a person allows it. An agent cannot switch it on. Two settings
 decide, in this order:
@@ -114,31 +131,26 @@ person's decision.
 
 ## Native tool hooks
 
-Install or refresh the Preloop approval hooks on each agent. When setting a
-route timeout, use the smaller of the configured local hook budget and the
-limit below. A reverse proxy or other intermediary also needs to allow the
-permission-check connection to stay open through that window.
-
-| Harness | Maximum route wait supported by the Preloop hook | Hook deadlines at that maximum |
-| --- | ---: | --- |
-| Claude Code | 570 seconds (9m 30s) | Preloop HTTP deadline 585 seconds, Claude hook timeout 600 seconds |
-| Codex CLI | 86,400 seconds (24h) | Preloop HTTP deadline 86,415 seconds, Codex hook timeout 86,430 seconds |
-
-If the hook already has a shorter cap, set `timeout_seconds` in the agent's
-Preloop `permission_hook.json` to the desired wait in seconds. Refresh the
-agent's approval hooks so its harness timeout is updated too. The CLI prints the
-effective budget when installing hooks. If the hook stops waiting before the
-route timeout, the native call stops. Issue a new call to request a new
-decision.
+Claude Code and Codex block the current command while approval is pending.
+Their hooks have a bounded wait even if a route allows days to respond.
+The CLI normally waits up to 9 minutes 30 seconds. After a pending message,
+keep polling `get_approval_status` at the [returned interval](async-approvals.md#2-agent-polls-for-decision).
+Do other work between checks if available. After approval, retry the same
+command in the same session. A late grant covers that call once for up to
+one hour after the decision. Changes to the arguments or rule require review.
 
 ## MCP client timeouts
 
-`timeout_seconds` controls how long a human has to decide.
-`blocking_wait_seconds` controls how long a replayable MCP call waits before
-returning a request ID (default 100 seconds). Poll `get_approval_status` with
-that ID to retrieve the decision and, when approved, the result. If the client
-cancels the original inline call before hand-off, a later vote is recorded.
-The cancelled call cannot deliver a result or execute the tool.
+On `ask_user` and `request_approval`, the agent's `timeout_seconds` requests
+a wait. It can extend the answer window up to the cap and can never
+shorten it. The route's `blocking_wait_seconds` and a 100 second server
+limit bound inline waits. A flow can park and release its runtime.
+
+A `question_open` or `pending_approval` result means the person can still
+answer. Keep polling `get_approval_status` with the returned ID while the
+request is open. Do other work between checks if available. Checking the
+status of an approved, replayable tool call can run that call. Repeating an
+open question from the same agent rejoins it without another alert.
 
 ## Policy as code
 
@@ -150,7 +162,7 @@ apply uses the same route permission and validation as the editor.
 ```yaml
 approval_routes:
   - name: Shell review
-    timeout_seconds: 300
+    timeout_seconds: null
     timeout_decision: approve
 ```
 

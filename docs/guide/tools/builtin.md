@@ -264,8 +264,14 @@ database-only. A missing project is never imported automatically. Tracker
 lookups have a timeout: authentication, rate-limit and connection failures
 report an upstream error rather than claiming the issue does not exist.
 Pull requests use `get_pull_request`. GitLab epics, objectives and key results
-are not issues. For GitLab comments, prefer `group/project!12` or an MR URL
-when you mean a merge request; `group/project#12` checks for an issue first.
+are not issues. For GitLab comments, `group/project#12` targets only issue 12.
+Use `group/project!12` or an MR URL for merge request 12. If the requested
+resource is unavailable, the comment fails without trying the other resource.
+
+For GitLab issue URLs, `get_issue`, `update_issue`, and `add_comment` check
+the host, project path and issue number against the synced issue. This also
+applies to legacy `/group/project/issues/12` URLs and percent-encoded paths
+such as `/group/project/%2D/work_items/12`.
 
 ### `get_issue`
 
@@ -530,11 +536,11 @@ forms for a merge request.
 | Bitbucket / Azure Repos URL | `.../workspace/repo/pull-requests/12`, `.../_git/repo/pullrequest/12` |
 | Bare number | `12`, `!12`, `#12` (also the integer `12`) |
 
-URL suffixes such as `/diffs`, `/files` and `#note_1` are ignored. The URL
-host is not compared with the tracker URL, so a GitLab reached through
-another host name still resolves. A GitLab installed under a relative URL
-root (`https://example.com/gitlab/group/project/...`) resolves as well.
-Paths match case-insensitively.
+URL suffixes such as `/diffs`, `/files` and `#note_1` are ignored.
+For GitLab merge requests, `add_comment` requires the configured tracker
+host. `get_pull_request` and `update_pull_request` can resolve a project
+through another host name. Paths match case-insensitively and can include
+a relative URL root such as `https://example.com/gitlab/group/project/...`.
 
 A bare number resolves against the project that triggered the flow run
 (`!12` considers only GitLab projects).
