@@ -22,6 +22,7 @@ from preloop.api.auth import get_current_active_user
 from preloop.api.endpoints import console_rules
 from preloop.api.loop_safety import run_db_off_loop
 from preloop.api.common import get_account_for_user
+from preloop.models import models
 from preloop.models.models.user import User
 from preloop.models.crud import (
     crud_approval_workflow,
@@ -65,6 +66,7 @@ from preloop.services.native_shell_preset import (
 )
 from preloop.services.policy.loader import _detect_condition_type
 from preloop.services.policy_evaluator import evaluate_cel_expression
+from preloop.services.runner_mcp import can_use
 from preloop.services.tool_schema_tokens import estimate_tool_schema_tokens
 from preloop.services.tool_usage_stats import ToolUsageStatsService
 from preloop.schemas.flow_change import FLOW_DEFINITION_TOOLS
@@ -1098,8 +1100,6 @@ def _list_tools(
         if has_shared_servers
         else crud_mcp_server.get_active_by_account
     )
-    from preloop.services.runner_mcp import can_use
-
     mcp_servers = [
         s
         for s in list_servers(db, account_id=str(account.id))
@@ -1334,10 +1334,19 @@ def _list_tools(
     return tools
 
 
+def _can_use_config(db: Session, config: models.ToolConfiguration, user: User) -> bool:
+    """Apply private server visibility even for a direct configuration ID."""
+    server_id = config.mcp_server_id
+    if not server_id:
+        return True
+    server = crud_mcp_server.get(db, id=server_id, account_id=str(user.account_id))
+    return server is not None and can_use(server, user)
+
+
 def _validate_tool_references(
     db: Session,
     *,
-    account_id: UUID,
+    current_user: User,
     approval_workflow_id: UUID | str | None = None,
     mcp_server_id: UUID | str | None = None,
 ) -> None:
@@ -1352,7 +1361,10 @@ def _validate_tool_references(
             parsed_id = UUID(str(reference_id))
         except ValueError:
             raise HTTPException(status_code=404, detail=detail) from None
-        if not crud.get(db, id=parsed_id, account_id=str(account_id)):
+        reference = crud.get(db, id=parsed_id, account_id=str(current_user.account_id))
+        if not reference or (
+            crud is crud_mcp_server and not can_use(reference, current_user)
+        ):
             raise HTTPException(status_code=404, detail=detail)
 
 
@@ -1387,7 +1399,7 @@ async def create_tool_configuration(
         raise HTTPException(403, "Account administrator required for management tools")
     _validate_tool_references(
         db,
-        account_id=current_user.account_id,
+        current_user=current_user,
         approval_workflow_id=config_data.approval_workflow_id,
         mcp_server_id=config_data.mcp_server_id,
     )
@@ -1499,7 +1511,7 @@ def get_tool_configuration(
         db, id=str(config_id), account_id=str(account.id)
     )
 
-    if not config:
+    if not config or not _can_use_config(db, config, current_user):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Tool configuration not found or access denied",
@@ -1538,7 +1550,7 @@ async def update_tool_configuration(
         db, id=str(config_id), account_id=str(account.id)
     )
 
-    if not config:
+    if not config or not _can_use_config(db, config, current_user):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Tool configuration not found or access denied",
@@ -1552,9 +1564,8 @@ async def update_tool_configuration(
         raise HTTPException(403, "Account administrator required for management tools")
     _validate_tool_references(
         db,
-        account_id=current_user.account_id,
+        current_user=current_user,
         approval_workflow_id=config_update.approval_workflow_id,
-        mcp_server_id=config_update.mcp_server_id,
     )
 
     for field in ("tool_name", "tool_source", "mcp_server_id", "http_endpoint_id"):
@@ -1637,7 +1648,7 @@ async def update_tool_approval_condition(
         db, id=str(config_id), account_id=str(account.id)
     )
 
-    if not config:
+    if not config or not _can_use_config(db, config, current_user):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Tool configuration not found or access denied",
@@ -1732,7 +1743,7 @@ async def delete_tool_configuration(
         db, id=str(config_id), account_id=str(account.id)
     )
 
-    if not config:
+    if not config or not _can_use_config(db, config, current_user):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Tool configuration not found or access denied",
@@ -2631,7 +2642,7 @@ def get_tool_approval_condition(
         db, id=str(config_id), account_id=str(account.id)
     )
 
-    if not config:
+    if not config or not _can_use_config(db, config, current_user):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Tool configuration not found or access denied",
@@ -2699,7 +2710,7 @@ async def create_or_update_tool_approval_condition(
         db, id=str(config_id), account_id=str(account.id)
     )
 
-    if not config:
+    if not config or not _can_use_config(db, config, current_user):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Tool configuration not found or access denied",
@@ -2814,7 +2825,7 @@ async def delete_tool_approval_condition(
         db, id=str(config_id), account_id=str(account.id)
     )
 
-    if not config:
+    if not config or not _can_use_config(db, config, current_user):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Tool configuration not found or access denied",
@@ -2889,7 +2900,7 @@ async def test_approval_condition(
         db, id=str(config_id), account_id=str(account.id)
     )
 
-    if not config:
+    if not config or not _can_use_config(db, config, current_user):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Tool configuration not found or access denied",
@@ -3020,7 +3031,7 @@ def list_access_rules(
     config = crud_tool_configuration.get(
         db, id=str(config_id), account_id=str(account.id)
     )
-    if not config:
+    if not config or not _can_use_config(db, config, current_user):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Tool configuration not found",
@@ -3079,7 +3090,7 @@ def reorder_access_rules(
     config = crud_tool_configuration.get(
         db, id=str(config_id), account_id=str(account.id), for_update=True
     )
-    if not config:
+    if not config or not _can_use_config(db, config, current_user):
         raise HTTPException(status_code=404, detail="Tool configuration not found")
     try:
         crud_tool_access_rule.reorder(
@@ -3166,7 +3177,7 @@ async def create_access_rule(
     config = crud_tool_configuration.get(
         db, id=str(config_id), account_id=str(account.id), for_update=True
     )
-    if not config:
+    if not config or not _can_use_config(db, config, current_user):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Tool configuration not found",
@@ -3180,7 +3191,7 @@ async def create_access_rule(
 
     _validate_tool_references(
         db,
-        account_id=current_user.account_id,
+        current_user=current_user,
         approval_workflow_id=rule_in.approval_workflow_id,
     )
 
@@ -3318,7 +3329,7 @@ async def update_access_rule(
             db, id=rule_id, account_id=account_id, for_update=True
         )
 
-    if not config or not rule:
+    if not config or not rule or not _can_use_config(db, config, current_user):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Access rule not found",
@@ -3343,7 +3354,7 @@ async def update_access_rule(
 
     _validate_tool_references(
         db,
-        account_id=current_user.account_id,
+        current_user=current_user,
         approval_workflow_id=rule_in.approval_workflow_id,
     )
 
@@ -3431,6 +3442,12 @@ async def delete_access_rule(
             lambda: console_rules.change_caller_rule(db, current_user, rule_id, None)
         )
         return
+
+    config = crud_tool_configuration.get(
+        db, id=str(rule.tool_configuration_id), account_id=str(account.id)
+    )
+    if not config or not _can_use_config(db, config, current_user):
+        raise HTTPException(404, "Access rule not found")
 
     try:
         rule_snapshot = {

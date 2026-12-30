@@ -311,3 +311,100 @@ async def test_bridge_requires_live_socket() -> None:
     assert json.loads(message.respond.await_args.args[0]) == {"error": "refused"}
     socket.send_json.assert_awaited_once()
     await bridge.close()
+
+
+def test_private_runner_management(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """A manager cannot inspect, govern or remove a peer's private server."""
+    from preloop.models.crud import (
+        crud_tool_access_rule,
+        crud_tool_configuration,
+        crud_user,
+    )
+    from preloop.models.schemas.tool_configuration import ToolConfigurationCreate
+    from preloop.services.runner_mcp import generation
+
+    for permission in (
+        "view_mcp_servers",
+        "create_mcp_servers",
+        "delete_mcp_servers",
+        "edit_mcp_servers",
+        "manage_mcp_servers",
+        "view_tools",
+        "manage_tools",
+        "manage_policies",
+    ):
+        grant_permission(db_session, test_user, permission)
+    owner = crud_user.create(
+        db_session,
+        obj_in=dict(
+            id=uuid4(),
+            account_id=test_user.account_id,
+            username="machine-owner",
+            email="owner@example.com",
+            is_active=True,
+            email_verified=True,
+        ),
+    )
+    key = hashlib.sha256(uuid4().bytes).hexdigest()
+    runner = crud_flow_runner.create(
+        db_session,
+        obj_in=dict(
+            account_id=owner.account_id,
+            registered_by_user_id=owner.id,
+            name="Laptop",
+            token_hash=key,
+        ),
+    )
+    server = crud_mcp_server.create(
+        db_session,
+        obj_in=dict(
+            name="documents",
+            account_id=owner.account_id,
+            owner_user_id=owner.id,
+            runner_id=runner.id,
+            runner_generation=generation(key),
+            transport="runner",
+            url="",
+        ),
+    )
+    path = f"/api/v1/mcp-servers/{server.id}"
+    scope = dict(tool_name="read", tool_source="mcp", mcp_server_id=str(server.id))
+    config = crud_tool_configuration.create(
+        db_session,
+        config_in=ToolConfigurationCreate(account_id=str(owner.account_id), **scope),
+    )
+    rule = crud_tool_access_rule.create(
+        db_session,
+        obj_in=dict(
+            account_id=owner.account_id, tool_configuration_id=config.id, action="deny"
+        ),
+    )
+    configs = "/api/v1/tool-configurations"
+    config_path = f"{configs}/{config.id}"
+    rule_path = f"/api/v1/access-rules/{rule.id}"
+
+    responses = {
+        "catalog": client.get(path + "/catalog-entry"),
+        "starter": client.post(path + "/starter-rules", json={"rule_ids": ["read"]}),
+        "suggest": client.post(path + "/rule-suggestions", json={}),
+        "save": client.post(
+            path + "/rule-suggestions/save",
+            json={"rules": [{"tool": "read", "action": "deny"}]},
+        ),
+        "access": client.put(path + "/runner-access", json={"shared": False}),
+        "oauth": client.post(path + "/oauth/authorize-token"),
+        "disconnect": client.post(path + "/oauth/disconnect"),
+        "configure": client.post(configs, json=scope),
+        "config": client.get(config_path),
+        "config edit": client.put(config_path, json={"is_enabled": False}),
+        "rules": client.get(config_path + "/access-rules"),
+        "rule edit": client.put(rule_path, json={"action": "allow"}),
+        "rule removal": client.delete(rule_path),
+        "config removal": client.delete(config_path),
+        "delete": client.delete(path),
+    }
+    assert {name: r.status_code for name, r in responses.items()} == dict.fromkeys(
+        responses, 404
+    )

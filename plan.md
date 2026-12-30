@@ -49,6 +49,7 @@ cannot sandbox a malicious program that deliberately encodes data.
 | Redirect, proxy or DNS escape | Reject non-loopback, userinfo, redirects and proxy environment, verify HTTP never runs on backend |
 | Secret in discovery, child logs, schema, error or result | Seed a unique environment value, inspect captured frames, output, logs, database and policy |
 | Private tool leaked by caches, aliases, another agent or share | Alternate OAuth callers, accounts and tool sets, call by name directly and through discovery, verify explicit sharing and revocation |
+| Direct access by a different tool manager | Request catalog hints, starter and suggested rules, configuration and rule IDs, sharing changes, OAuth and deletion for a private server. Expect 404 on each route |
 | Stale privilege after approval or account changes | Disable owner, rotate token, remove runner and approve while offline, verify no invocation |
 | Duplicate writes after disconnect | Sleep mid-call, reconnect on a second API worker, reject stale replies and check execution count |
 | Blocking or abandoned process | Real stdio with junk, stuck initialization, exit, backoff, removal and shutdown, verify child cleanup |

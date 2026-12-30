@@ -578,7 +578,7 @@ def get_mcp_server_catalog_entry(
     server = crud_mcp_server.get(
         db, id=server_id, account_id=str(current_user.account_id)
     )
-    if not server:
+    if not server or not runner_mcp.can_use(server, current_user):
         raise HTTPException(status_code=404, detail="MCP server not found")
     entry = match_catalog_server(server.url, [t.name for t in server.tools])
     if entry is None:
@@ -640,7 +640,7 @@ def apply_mcp_server_starter_rules(
     ensure_permission_in_oss(db, current_user, "manage_policies")
     account_id = str(current_user.account_id)
     server = crud_mcp_server.get(db, id=server_id, account_id=account_id)
-    if not server:
+    if not server or not runner_mcp.can_use(server, current_user):
         raise HTTPException(status_code=404, detail="MCP server not found")
     try:
         results = apply_starter_rules(
@@ -754,7 +754,7 @@ def suggest_mcp_server_rules(
     # Sync route: FastAPI runs it in a worker thread, so neither the session
     # nor the model call sits on the event loop.
     server = crud_mcp_server.get(db, id=server_id, account_id=account_id)
-    if not server:
+    if not server or not runner_mcp.can_use(server, current_user):
         raise HTTPException(status_code=404, detail="MCP server not found")
     service = RuleSuggestionService(db, account_id)
     plan = service.plan(
@@ -902,7 +902,7 @@ def save_mcp_server_suggested_rules(
     server = crud_mcp_server.get(
         db, id=server_id, account_id=account_id, for_update=reviewed is not None
     )
-    if not server:
+    if not server or not runner_mcp.can_use(server, current_user):
         raise HTTPException(status_code=404, detail="MCP server not found")
     try:
         if reviewed is not None:
@@ -1291,7 +1291,11 @@ def set_runner_access(
     server = crud_mcp_server.get(
         db, id=server_id, account_id=str(current_user.account_id), for_update=True
     )
-    if not server or server.transport != "runner":
+    if (
+        not server
+        or server.transport != "runner"
+        or not runner_mcp.can_use(server, current_user)
+    ):
         raise HTTPException(404, "Runner server not found")
     if body.shared and (
         server.owner_user_id != current_user.id or not body.acknowledge_machine_access
@@ -1822,7 +1826,7 @@ async def delete_mcp_server(
         db, id=server_id, account_id=str(current_user.account_id)
     )
 
-    if not server:
+    if not server or not runner_mcp.can_use(server, current_user):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="MCP server not found or access denied",
@@ -2070,7 +2074,7 @@ def _oauth_server(db: Session, server_id: str, current_user: User) -> MCPServer:
     except ValueError:
         raise HTTPException(404, "MCP server not found or access denied") from None
     server = crud_mcp_server.get(db, id=target, account_id=str(current_user.account_id))
-    if not server:
+    if not server or getattr(server, "transport", None) == "runner":
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="MCP server not found or access denied",
@@ -2839,6 +2843,8 @@ def disconnect_mcp_oauth(
     existing = crud_mcp_server.get(
         db, id=server_id, account_id=str(current_user.account_id)
     )
+    if getattr(existing, "transport", None) == "runner":
+        raise HTTPException(404, "OAuth server not found or unavailable")
     if getattr(existing, "connection_mode", None) == "per_member":
         from .upstream_connections import require_admin
 
