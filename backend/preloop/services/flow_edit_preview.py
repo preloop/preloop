@@ -23,7 +23,7 @@ from preloop.models.crud import (
     crud_flow_execution,
     crud_project,
 )
-from preloop.models.schemas.flow import GitCloneConfig
+from preloop.models.schemas.flow import FLOW_LIMIT_FIELDS, GitCloneConfig
 from preloop.services.effective_access import (
     HISTORY_DAYS,
     MAX_SAMPLES,
@@ -128,6 +128,17 @@ def _checkout(value: Any) -> Any:
         return {**GitCloneConfig().model_dump(mode="json"), **(value or {})}
 
 
+def _without_reviewed_limits(config: Any, keys: set[str]) -> Any:
+    """Leave other config edits visible without counting a limit twice."""
+    if not isinstance(config, dict) or not isinstance(config.get("limits"), dict):
+        return config
+    rest = dict(config)
+    limits = {k: v for k, v in rest.pop("limits").items() if k not in keys}
+    if limits:
+        rest["limits"] = limits
+    return rest
+
+
 def changed_fields(flow: Any, sent: dict[str, Any]) -> list[FieldChange]:
     """Compare sent fields with the stored flow, one level into objects.
 
@@ -143,10 +154,22 @@ def changed_fields(flow: Any, sent: dict[str, Any]) -> list[FieldChange]:
         Changes in field order, nested keys dotted, values redacted.
     """
     changes: list[FieldChange] = []
+    limit_keys = {key for field, key in FLOW_LIMIT_FIELDS.items() if field in sent}
     for field in sorted(sent):
         after = sent[field]
         before = jsonable_encoder(getattr(flow, field, None))
-        if field == "git_clone_config":
+        if field in FLOW_LIMIT_FIELDS:
+            config = flow.agent_config
+            limits = config.get("limits") if isinstance(config, dict) else None
+            before = (
+                limits.get(FLOW_LIMIT_FIELDS[field])
+                if isinstance(limits, dict)
+                else None
+            )
+        elif field == "agent_config" and limit_keys:
+            before = _without_reviewed_limits(before or {}, limit_keys)
+            after = _without_reviewed_limits(after, limit_keys)
+        elif field == "git_clone_config":
             before, after = _checkout(before), _checkout(after)
         if field in OPAQUE_FIELDS:
             if before != after:
