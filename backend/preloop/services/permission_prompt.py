@@ -27,8 +27,7 @@ Timeout mismatch — the explicit design decision
 -----------------------------------------------
 Claude Code waits only a short time for MCP tool responses (30s MCP timeouts;
 additionally v2.1.199+ converts ``allow`` -> ``deny`` for MCP tools marked as
-requiring user interaction), while Preloop approval workflows default to
-minutes (300s+, with escalation doubling). We therefore:
+requiring user interaction), while approval routes can give people days to respond. We therefore:
 
 1. Fast-poll the approval for a bounded budget (default 25s, configurable via
    ``PRELOOP_PERMISSION_PROMPT_WAIT_SECONDS``) — comfortably inside Claude's
@@ -178,8 +177,9 @@ def _pending_deny(request_id: str, waited: float) -> Dict[str, Any]:
     return _deny(
         f"{PENDING_MARKER}: approval request {request_id} is still awaiting a "
         f"human decision in Preloop (waited {int(waited)}s; the approver has "
-        "been notified). This is NOT a rejection — retry the exact same tool "
-        "call to keep waiting for the decision."
+        "been notified). This is NOT a rejection. Continue with other work. "
+        f"Check get_approval_status(request_id='{request_id}') and retry the exact "
+        "same tool call only after approval."
     )
 
 
@@ -213,6 +213,52 @@ async def _deliver(
     A corrected call is answered with the corrected input, after the rules
     looked at it once more.
     """
+    from preloop.models.crud.approval_request import (
+        get_approval_request_for_update_async,
+        same_approval_rule,
+    )
+    from preloop.models.crud.tool_configuration import get_tool_config_by_id_async
+
+    if request.status == "approved":
+        # A poll and a retry can observe the same answer concurrently.
+        locked = await get_approval_request_for_update_async(db, request.id)
+        if (
+            not locked
+            or locked.status != "approved"
+            or (locked.tool_args or {}).get(CONSUMED_KEY)
+        ):
+            return _deny("This approval is no longer available.")
+        request = locked
+        config = await get_tool_config_by_id_async(
+            db,
+            account_id=str(request.account_id),
+            id=str(request.tool_configuration_id),
+        )
+        if config is None:
+            return _deny("The original tool configuration was removed.")
+        caller = (request.rule_context or {}).get("prompt_user_id")
+        current = await apply_native_access_rules(
+            db,
+            config=config,
+            tool_name=request.tool_name,
+            tool_input=tool_input,
+            account_id=str(request.account_id),
+            user_id=uuid.UUID(caller) if caller else None,
+            managed_agent_id=request.managed_agent_id,
+            runtime_session_id=request.runtime_session_id,
+            api_key_id=request.api_key_id,
+            record=False,
+        )
+        if (
+            current
+            and (
+                current[0] == "deny"
+                or (current[2] and str(current[2]) != str(request.approval_workflow_id))
+            )
+        ) or not same_approval_rule(
+            request.rule_context, current[3] if current else None
+        ):
+            return _deny("The approval rule changed. Request a new review.")
     status = request.status
     comment = agent_visible_comment(request)
     if status == "approved" and approval_edit.is_edited(request):
@@ -300,6 +346,15 @@ async def evaluate_permission_prompt(
         now = datetime.utcnow()
         pending_request_id: Optional[str] = None
         for request in rows:
+            # Fingerprints describe input, not who may spend the answer.
+            prompt_user = (request.rule_context or {}).get("prompt_user_id")
+            if (
+                request.managed_agent_id != managed_agent_id
+                or request.runtime_session_id != runtime_session_id
+                or request.api_key_id != api_key_id
+                or (prompt_user and prompt_user != str(user_id))
+            ):
+                continue
             if (request.rule_context or {}).get("member_decision"):
                 from preloop.models.crud.approval_workflow import member_route_id
 
@@ -447,7 +502,10 @@ async def evaluate_permission_prompt(
                 if approvals_off and rule_outcome is None
                 else None
             ),
-            rule_context=rule_ctx,
+            rule_context={
+                **(rule_ctx or {}),
+                "prompt_user_id": str(user_id) if user_id else None,
+            },
         )
         request_id = str(approval.id)
         status = approval.status

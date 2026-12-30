@@ -48,9 +48,8 @@ const (
 	// claudePromptTailBytes bounds how much of a transcript is searched for
 	// the pending call. The call was written just before the hook started.
 	claudePromptTailBytes = 8 << 20
-	// claudePromptWaitSeconds is the longest approval window a server grants
-	// by default. The approval route's own timeout ends the wait before this.
-	claudePromptWaitSeconds = 30 * 24 * 60 * 60
+	// A prompt can outlive its hook. Leave time to report the handoff.
+	claudePromptWaitSeconds = claudeCodeHookHostTimeoutCapSeconds - approvalHookProcessHeadroomSeconds
 	claudePromptHostTimeout = claudePromptWaitSeconds + approvalHookProcessHeadroomSeconds
 )
 
@@ -170,11 +169,14 @@ func (route permissionRoute) resolveClaudePrompt(raw []byte) hookDecision {
 	}
 	waited := 0
 	if errors.Is(result.err, errPermissionWaitExpired) {
-		waited = maxApprovalWorkflowTimeoutSeconds // the most the expire call accepts
+		waited = claudePromptWaitSeconds
 	}
-	// Nobody waits for this approval any more, so no surface may offer it. An
-	// answer that landed first still counts.
+	// A decision that landed before the handoff still counts.
 	last := expireApprovalOnServer(baseURL, cred.Token, req.ApprovalRequestID, waited, local.id(), req.AcceptsUpdatedInput)
+	if last.Status == "pending" {
+		message := "Still waiting for a person. Continue with other work. Check get_approval_status(request_id='" + req.ApprovalRequestID + "') before retrying."
+		return hookDecision{Behavior: "deny", Pending: true, Reason: message, SystemMessage: message}
+	}
 	if last.ApprovalOutcome != nil && (last.Status == "approved" || last.Status == "declined") {
 		decision := "deny"
 		if last.Status == "approved" {
@@ -203,6 +205,9 @@ func claudePromptDecision(resp permissionCheckResponse) hookDecision {
 	}
 	if resp.NativeHookReleased || resp.Parked {
 		return pass
+	}
+	if resp.ReasonCode == "approval_pending" {
+		return hookDecision{Behavior: "deny", Pending: true, Reason: resp.Reason, SystemMessage: resp.Reason, OperatorNote: pass.OperatorNote}
 	}
 	if resp.TimedOut {
 		pass.SystemMessage = "Nobody answered this prompt in Preloop in time. Answer it here."

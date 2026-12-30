@@ -147,7 +147,7 @@ class ApprovalWorkflowBase(RouteFields):
         ),
     )
     timeout_seconds: Optional[int] = Field(
-        300, description="How long to wait for approval (default: 5 minutes)"
+        None, description="Seconds to answer. Null inherits the account setting."
     )
     require_reason: Optional[bool] = Field(
         False, description="Whether approver must provide a reason"
@@ -240,13 +240,14 @@ class ApprovalWorkflowCreate(ApprovalWorkflowBase):
     """Schema for creating approval route."""
 
     name: str
+    timeout_seconds: int | None = Field(None, strict=True, ge=300, le=2592000)
     approval_type: str = "slack"
 
 
 class ApprovalWorkflowUpdate(ApprovalWorkflowBase):
     """Schema for updating approval route."""
 
-    pass
+    timeout_seconds: int | None = Field(None, strict=True, ge=300, le=2592000)
 
 
 class ApprovalWorkflowResponse(ApprovalWorkflowBase):
@@ -274,6 +275,7 @@ class ApprovalWorkflowResponse(ApprovalWorkflowBase):
             "interactive agent goes back to the agent's own permission prompt."
         ),
     )
+    expired_unanswered_30d: int = 0
     generated: Optional[bool] = Field(
         None,
         description=(

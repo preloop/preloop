@@ -119,7 +119,20 @@ def get_or_create(
     from preloop.services.approval_window import resolve_approval_window
 
     account = db.get(models.Account, account_id)
-    timeout = resolve_approval_window(workflow=default, account=account).seconds
+    execution = None
+    if action == "runner_flow" and execution_id:
+        try:
+            execution_uuid = UUID(str(execution_id))
+        except ValueError:
+            # Older external identifiers have no local flow to inherit from.
+            execution_uuid = None
+        if execution_uuid:
+            execution = db.get(models.FlowExecution, execution_uuid)
+    flow = db.get(models.Flow, execution.flow_id) if execution else None
+    if flow and flow.account_id != account_id:
+        flow = None
+    window = resolve_approval_window(workflow=default, account=account, flow=flow)
+    timeout = window.seconds
     workflow = models.ApprovalWorkflow(
         account_id=account_id,
         name=f"{CONSENT_ROUTE}{uuid4()}",
@@ -166,7 +179,11 @@ def get_or_create(
         managed_agent_id=managed_agent_id,
         status="pending",
         expires_at=datetime.utcnow() + timedelta(seconds=timeout),
-        rule_context=rule_context,
+        rule_context={
+            **(rule_context or {}),
+            "answer_window_source": window.source,
+            "answer_window_seconds": timeout,
+        },
         summary=summary
         or (
             "Allow this flow to run on your runner?"

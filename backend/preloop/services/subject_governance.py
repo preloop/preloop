@@ -273,6 +273,10 @@ def sanitize_account_governance_defaults(defaults: dict[str, Any]) -> dict[str, 
             sanitized["native_tool_approvals"] = normalized_value
     follow = defaults.get("follow_new_releases")
     sanitized["follow_new_releases"] = follow if isinstance(follow, bool) else None
+    for key in ("question_window_seconds", "approval_window_seconds"):
+        value = defaults.get(key)
+        if type(value) is int and 300 <= value <= 2592000:
+            sanitized[key] = value
     question_defaults = defaults.get("question_defaults_on_timeout")
     sanitized["question_defaults_on_timeout"] = (
         question_defaults if isinstance(question_defaults, bool) else None

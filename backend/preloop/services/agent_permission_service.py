@@ -1193,6 +1193,8 @@ async def request_agent_permission(
                     account_id=account_id,
                     tool_name=tool_name,
                     tool_input=tool_input,
+                    rule_context=matched_require[2],
+                    workflow_id=matched_require[1],
                 )
             )
             if granted:
@@ -1226,6 +1228,15 @@ async def request_agent_permission(
                 runtime_session_id=runtime_session_id,
                 tool_name=tool_name,
                 tool_input=tool_input,
+                rule_context={
+                    **((matched_require[2] if matched_require else None) or {}),
+                    **(
+                        {"approval_behavior": "every_call"}
+                        if claude_code_prompt
+                        else {}
+                    ),
+                },
+                workflow_id=matched_require[1] if matched_require else None,
             )
             if granted:
                 return (
@@ -1369,7 +1380,11 @@ async def request_agent_permission(
                     db, workflow, user_id, rule_context, managed_agent_id
                 )
                 rule_context = routed or rule_context
-            timeout_seconds = workflow.timeout_seconds or 300
+            from preloop.services.approval_window import agent_wait
+
+            timeout_seconds = agent_wait(
+                None, getattr(workflow, "blocking_wait_seconds", None)
+            )
             park_window_seconds: Optional[int] = None
             # Server-set, never caller-set: get_approval_status reports the
             # decision of a hook-recorded request without running it and
@@ -1409,6 +1424,10 @@ async def request_agent_permission(
                     )
                 )
                 park_window_seconds = int(window.seconds)
+                rule_context = {
+                    **rule_context,
+                    "answer_window_source": getattr(window, "source", "flow"),
+                }
                 stamps[native_flow_park.NATIVE_PARK_MARKER] = (
                     native_flow_park.park_marker(
                         flow_execution_id, tool_name, tool_input
@@ -1592,7 +1611,7 @@ async def request_agent_permission(
             )
         # Not parked: the run is no longer live, or the request was decided
         # in the meantime. Never hold an unattended hook; read once and
-        # deny anything that is not an approval.
+        # report pending separately from a decision.
         async with get_async_db_session() as poll_db:
             req = await get_approval_request_async(
                 poll_db, request_id=uuid.UUID(request_id)
@@ -1601,6 +1620,14 @@ async def request_agent_permission(
             comment = agent_visible_comment(req) if req is not None else None
         if status == "approved":
             return ("allow", comment or "", request_id, False)
+        if status == "pending":
+            return (
+                "pending",
+                "Still waiting for a person. This run could not pause. "
+                f"Continue with other work and check get_approval_status(request_id='{request_id}').",
+                request_id,
+                False,
+            )
         return (
             "deny",
             comment
@@ -1614,10 +1641,11 @@ async def request_agent_permission(
     # copy and never see the decision).
     poll_interval = 2.0
     elapsed = 0.0
-    deadline = timeout_seconds + poll_interval
+    deadline = timeout_seconds
     while elapsed < deadline:
-        await asyncio.sleep(poll_interval)
-        elapsed += poll_interval
+        delay = min(poll_interval, deadline - elapsed)
+        await asyncio.sleep(delay)
+        elapsed += delay
         async with get_async_db_session() as poll_db:
             req = await get_approval_request_async(
                 poll_db, request_id=uuid.UUID(request_id)
@@ -1629,30 +1657,60 @@ async def request_agent_permission(
                 and req.expires_at is not None
                 and req.expires_at <= datetime.utcnow()
             )
+            context = getattr(req, "rule_context", None)
+            if (
+                req.status == "pending"
+                and isinstance(context, dict)
+                and context.get("wait_ended_at")
+            ):
+                break
             if req.status == "pending" and (timeout_due or elapsed >= deadline):
                 service = ApprovalService(poll_db, base_url)
                 locked = await service.get_approval_request_for_update(req.id)
                 if locked is not None:
                     req = locked
                     if req.status == "pending":
-                        req = await service.expire_if_overdue(req) or req
+                        if elapsed >= deadline:
+                            req = (
+                                await service.expire_request(
+                                    req.id,
+                                    reason="hook_deadline",
+                                    detail="The hook stopped waiting",
+                                )
+                                or req
+                            )
+                        else:
+                            req = await service.expire_if_overdue(req) or req
             status = req.status
             comment = agent_visible_comment(req)
         if status == "approved":
             # This call is the approved call. Record that it took the
             # approval, so the same approval cannot allow a second run.
-            await run_db_off_loop(
+            if session_grant.is_session_call(req) and not await run_db_off_loop(
                 lambda: session_grant.taken_by_waiting_call(
                     account_id=account_id, request_id=request_id
                 )
-            )
+            ):
+                return (
+                    "deny",
+                    "This approval cannot be used again.",
+                    request_id,
+                    False,
+                )
             return ("allow", comment or "", request_id, False)
         if status in ("declined", "cancelled"):
             return ("deny", comment or f"Approval {status}", request_id, False)
         if status == "expired":
             return ("deny", comment or "Approval expired", request_id, True)
 
-    return ("deny", "Approval request timed out", request_id, True)
+    return (
+        "pending",
+        f"Still waiting for a person. Continue with other work. This call did not run. "
+        f"Check get_approval_status(request_id='{request_id}') and retry the exact "
+        "call once in this session only after approval.",
+        request_id,
+        False,
+    )
 
 
 async def _spend_late_grant(
@@ -1663,6 +1721,8 @@ async def _spend_late_grant(
     runtime_session_id: Any,
     tool_name: str,
     tool_input: Optional[Dict[str, Any]],
+    rule_context: dict[str, Any] | None = None,
+    workflow_id: Any = None,
 ) -> Optional[str]:
     """Spend a late approval of exactly this call, unless tools are halted.
 
@@ -1695,6 +1755,8 @@ async def _spend_late_grant(
             runtime_session_id=runtime_session_id,
             tool_name=tool_name,
             tool_input=tool_input,
+            rule_context=rule_context,
+            workflow_id=workflow_id,
         )
     )
     return spent

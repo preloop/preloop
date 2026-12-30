@@ -129,39 +129,19 @@ def _session_context_for_in_band() -> _InBandSessionContext:
     )
 
 
-async def _flow_for_execution(db: AsyncSession, execution_id: Any) -> Any:
-    """The flow that owns a running execution, or None.
+async def _flow_for_execution(
+    db: AsyncSession, execution_id: Any, account_id: Any
+) -> Any:
+    """Resolve the flow override for this account's execution."""
+    from preloop.models.crud.approval_request import flow_for_window
 
-    Used to read ``approval_window_seconds``: a question raised by a release
-    audit is a compliance decision and gets that flow's window, while an
-    interactive tool call from a developer session keeps the 5 minute default.
-    """
     if not execution_id:
         return None
     try:
-        from sqlalchemy import select
-
-        result = await db.execute(
-            select(models.Flow)
-            .join(models.FlowExecution, models.FlowExecution.flow_id == models.Flow.id)
-            .where(models.FlowExecution.id == uuid.UUID(str(execution_id)))
-        )
-        return result.scalars().first()
-    except Exception:
-        logger.warning(
-            "Could not resolve the flow for execution %s; using the workflow window",
-            execution_id,
-        )
+        execution = uuid.UUID(str(execution_id))
+    except ValueError:
         return None
-
-
-async def _account_for_window(db: AsyncSession, account_id: Any) -> Any:
-    """The account row, read only for its approval-window cap."""
-    try:
-        return await db.get(models.Account, uuid.UUID(str(account_id)))
-    except Exception:
-        logger.debug("Could not load account %s for the window cap", account_id)
-        return None
+    return await flow_for_window(db, execution, uuid.UUID(str(account_id)))
 
 
 #: How long after its permission hook a call is still matched to that hook. The
@@ -271,22 +251,8 @@ async def _park_resume_mode(execution_id: Any) -> str:
 
 
 def _beyond_async_polling(window_seconds: int) -> bool:
-    """True when agent-side polling is no longer a way to wait out a window.
-
-    An async workflow answers a gated call with polling instructions: poll
-    ``get_approval_status`` every N seconds for up to the window. That is a
-    fair contract for an interactive tool call, which is what
-    ``approval_default_window_seconds`` describes, and it is not a contract
-    at all for a compliance decision measured in days. The same line already
-    exists in approval_window.py's own words: five minutes is a reasonable
-    default for an interactive tool call and a nonsense default for a
-    compliance decision.
-
-    Past that line the run parks instead. Below it the async path is
-    unchanged, which keeps park/resume additive rather than replacing a
-    shipped behaviour on every account that uses the default workflow.
-    """
-    return int(window_seconds) > int(settings.approval_default_window_seconds)
+    """Park runs that would otherwise poll for more than five minutes."""
+    return window_seconds > 300
 
 
 async def _park_and_build_payload(
@@ -431,7 +397,7 @@ def _question_digest(
 ) -> Optional[str]:
     """Digest of a question that outlives the wait of the call that asks it.
 
-    Only for ``ask_user`` outside a flow run. A flow run keeps its own rules:
+    For built-in questions outside a flow run. A flow run keeps its own rules:
     it parks on the question and resumes with the answer.
 
     Args:
@@ -451,7 +417,7 @@ def _question_digest(
 
     if (
         tool_source != "builtin"
-        or tool_name != "ask_user"
+        or tool_name not in ASKING_TOOLS
         or filed
         or getattr(caller, "execution_id", None) is not None
     ):
@@ -461,6 +427,8 @@ def _question_digest(
         for key, value in arguments.items()
         if not is_reserved_argument(key) and key != "timeout_seconds"
     }
+    if tool_name != "ask_user":
+        asked = {"tool": tool_name, "arguments": asked}
     return hashlib.sha256(
         json.dumps(asked, sort_keys=True, default=str).encode()
     ).hexdigest()
@@ -489,7 +457,7 @@ def _still_open(
             "request_id": str(request_id),
             "open_until": until,
             "message": (
-                "Nobody has answered yet. The question is still open (id "
+                "Still waiting for a person. Continue with other work. Your wait ended, but the question is still open (id "
                 f"{request_id}"
                 + (f", until {until}" if until else "")
                 + "). Do not ask it again and do not guess the answer. When a "
@@ -511,12 +479,7 @@ def _ends_with_caller(tool_name: str, tool_source: str, arguments: dict) -> bool
     """
     if tool_source != "builtin":
         return True
-    if tool_name == "ask_user":
-        return False
-    return not (
-        tool_name == "request_approval"
-        and arguments.get("action") == "isolated_publication"
-    )
+    return tool_name not in ASKING_TOOLS
 
 
 async def require_approval(
@@ -561,11 +524,8 @@ async def require_approval(
         justification: Optional justification text provided by the agent explaining
                       why this tool is being called. Injected by DynamicFastMCP when
                       justification_mode is configured on the tool.
-        requested_timeout_seconds: Decision window asked for by the caller
-                      (the optional ``timeout_seconds`` on ask_user /
-                      request_approval). Bounded by the flow's
-                      approval_window_seconds and the account cap; see
-                      services/approval_window.py.
+        requested_timeout_seconds: Agent wait. May extend the answer deadline
+            subject to the account cap.
         rule_context: Snapshot of the policy rule that demanded this approval
                       (see services/approval_rule_context.py). When omitted,
                       falls back to whatever DynamicFastMCP's central policy
@@ -1085,18 +1045,20 @@ async def require_approval(
                     ),
                 )
 
-            # Resolve the decision window before the request exists, because
-            # expires_at is what a human is actually racing. Precedence: the
-            # tool's own timeout_seconds, this flow's approval_window_seconds,
-            # the workflow timeout, the deployment default; capped per account.
-            from preloop.services.approval_window import resolve_approval_window
+            from preloop.services.approval_window import (
+                agent_wait,
+                resolve_approval_window,
+            )
 
-            window_flow = await _flow_for_execution(db, caller.execution_id)
+            from preloop.models.crud.approval_request import account_for_window
+
+            window_flow = await _flow_for_execution(db, caller.execution_id, account_id)
             window = resolve_approval_window(
                 requested_seconds=requested_timeout_seconds,
+                tool_name=tool_name if tool_source == "builtin" else "",
                 flow=window_flow,
                 workflow=workflow,
-                account=await _account_for_window(db, account_id),
+                account=await account_for_window(db, account_id),
             )
             logger.info("Approval window for %s: %s", tool_name, window.describe())
 
@@ -1157,9 +1119,27 @@ async def require_approval(
             if original_call_only:
                 rule_context = {**(rule_context or {}), "original_call_only": True}
 
-            blocking_limit = getattr(workflow, "blocking_wait_seconds", 100)
-            if not isinstance(blocking_limit, int):
-                blocking_limit = 100
+            blocking_limit = agent_wait(
+                requested_timeout_seconds,
+                getattr(workflow, "blocking_wait_seconds", None),
+            )
+            rule_context = {
+                **(rule_context or {}),
+                "answer_window_source": window.source,
+            }
+            # Neither a short agent wait nor extending a short flow may turn
+            # a previously fail-closed request into approval on silence.
+            floor = settings.approval_timeout_auto_approve_min_seconds
+            flow_seconds = getattr(window_flow, "approval_window_seconds", None)
+            if any(
+                isinstance(value, int) and 0 < value < floor
+                for value in (requested_timeout_seconds, flow_seconds)
+            ):
+                rule_context["short_wait_fail_closed"] = True
+            if question_default:
+                rule_context["default_wait_seconds"] = requested_timeout_seconds or max(
+                    blocking_limit, settings.approval_timeout_auto_approve_min_seconds
+                )
             waiting_request_id = uuid.uuid4()
             # A caller that hangs up leaves its request to be taken back by
             # the same call. A question, a filed item and a call that only its
@@ -1201,10 +1181,13 @@ async def require_approval(
             question_digest = _question_digest(
                 tool_name, tool_source, arguments, caller, filed=file_only
             )
-            question_outlives = False
+            question_outlives = (
+                tool_source == "builtin" and tool_name in ASKING_TOOLS and not file_only
+            )
             # Questions whose ended wait this call resumed: it must end again.
             resumed_waits: list[uuid.UUID] = []
             rejoined = False
+            reasked = None
             try:
                 # Create approval request and send notification
                 registry_request_id = (rule_context or {}).get(
@@ -1254,7 +1237,6 @@ async def require_approval(
                         # A built-in tool under this route also runs only when
                         # its agent asks again. A filed item runs nothing.
                         rule_context = {**(rule_context or {}), "mcp_execution": "poll"}
-                    reasked = None
                     if question_default:
                         rule_context = {
                             **(rule_context or {}),
@@ -1263,14 +1245,32 @@ async def require_approval(
                     if question_digest is not None:
                         from preloop.models.crud.approval_request import (
                             QUESTION_DIGEST,
+                            WAIT_ENDED_AT,
                             ask_again,
                         )
-                        from preloop.services.continuation import QUESTION_OPEN_WINDOW
+                        from preloop.models.crud import crud_account_halt
+
+                        # Serialize the empty lookup with creation for concurrent repeats.
+                        if (
+                            caller.managed_agent_id is not None
+                            or caller.api_key_id is not None
+                        ):
+                            await db.run_sync(
+                                lambda session: crud_account_halt.lock_account(
+                                    session, account_id=account_id
+                                )
+                            )
 
                         rule_context = {
                             **(rule_context or {}),
                             QUESTION_DIGEST: question_digest,
                         }
+                        if workflow_async_enabled:
+                            # No inline reader. Record the continuation before
+                            # delivery so an immediate answer is never lost.
+                            rule_context[WAIT_ENDED_AT] = datetime.now(
+                                timezone.utc
+                            ).isoformat()
                         # The same question from the same agent, while one is
                         # open, is one item with a count: it is not asked twice.
                         reasked = await ask_again(
@@ -1279,8 +1279,10 @@ async def require_approval(
                             managed_agent_id=caller.managed_agent_id,
                             api_key_id=caller.api_key_id,
                             digest=question_digest,
-                            until=datetime.utcnow() + QUESTION_OPEN_WINDOW,
+                            tool_name=tool_name,
+                            workflow_id=workflow.id,
                             runtime_session_id=caller.runtime_session_id,
+                            waiting=not workflow_async_enabled,
                             on_wait_resumed=resumed_waits.append,
                         )
                     if retry_digest is not None:
@@ -1363,7 +1365,7 @@ async def require_approval(
                 # transaction on this session.
                 approval_request_id = approval_request.id
                 waiting_request_id = approval_request_id
-                if item_columns:
+                if item_columns and reasked is None:
                     from preloop.models.crud import human_items as crud_items
 
                     columns = dict(item_columns)
@@ -1421,8 +1423,12 @@ async def require_approval(
                     not isinstance(stored_args, dict) or stored_args == arguments
                 )
                 if not replayable:
-                    # Only this call has the original arguments.
+                    # Only this call has the original arguments. The durable
+                    # copy must never run with redacted input.
                     retry_digest = None
+                    if not question_outlives:
+                        original_call_only = True
+                        workflow_async_enabled = False
                 resolved_workflow_id = workflow.id
                 from types import SimpleNamespace
 
@@ -1435,42 +1441,26 @@ async def require_approval(
                 # workflow default: they are the same number unless the flow
                 # or the tool asked for a longer one.
                 workflow_timeout_seconds = window.seconds
+                blocking_limit = min(blocking_limit, workflow_timeout_seconds)
                 if (
-                    rejoined or (default_pending and reasked is not None)
-                ) and approval_request_expires_at is not None:
+                    rejoined or reasked is not None or original_call_only
+                ) and isinstance(approval_request_expires_at, datetime):
                     # The deadline a person sees does not move with a retry.
-                    workflow_timeout_seconds = max(
-                        1,
-                        int(
-                            (
-                                approval_request_expires_at - datetime.utcnow()
-                            ).total_seconds()
-                        ),
+                    from math import ceil
+
+                    deadline = approval_request_expires_at
+                    remaining = (
+                        (deadline - datetime.now(deadline.tzinfo)).total_seconds()
+                        if deadline.tzinfo
+                        else (deadline - datetime.utcnow()).total_seconds()
                     )
+                    workflow_timeout_seconds = max(1, ceil(remaining))
                 workflow_approver_user_ids = list(workflow.approver_user_ids or [])
                 workflow_escalation_user_ids = workflow.escalation_user_ids
                 workflow_escalation_team_ids = workflow.escalation_team_ids
                 # The remainder of this function (event logging, in-band
                 # delivery, polling) uses fresh short-lived sessions only.
                 await db.close()
-
-                if question_digest is not None and not timeout_approval:
-                    from preloop.models.crud.approval_request import (
-                        keep_question_open,
-                    )
-                    from preloop.services.continuation import QUESTION_OPEN_WINDOW
-
-                    # The window above is how long this call waits. The
-                    # question itself stays answerable for seven days.
-                    async with get_async_db_session() as open_db:
-                        kept_until = await keep_question_open(
-                            open_db,
-                            approval_request_id,
-                            datetime.utcnow() + QUESTION_OPEN_WINDOW,
-                        )
-                    if kept_until is not None:
-                        question_outlives = True
-                        approval_request_expires_at = kept_until
 
                 # Derive notification channel from approval_type
                 notification_channels = (
@@ -1503,7 +1493,11 @@ async def require_approval(
                 # effort; the remote channels above remain authoritative and
                 # first-answer-wins is enforced on the approval record.
                 delivered_in_band = False
-                if tool_source == "builtin" and tool_name in _QUESTION_TOOLS:
+                if (
+                    reasked is None
+                    and tool_source == "builtin"
+                    and tool_name in _QUESTION_TOOLS
+                ):
                     delivered_in_band = await _deliver_question_in_band(
                         tool_name=tool_name,
                         arguments=arguments,
@@ -1579,8 +1573,9 @@ async def require_approval(
                             + (f"{timeout_notice} " if timeout_notice else "")
                             + f"If the user is present, show them this link to answer directly: "
                             f"{console_url} (mobile: {mobile_link}). "
-                            f"Poll the approval status by calling get_approval_status(request_id='{approval_request_id}') "
-                            f"every {poll_interval} seconds for up to {workflow_timeout_seconds} seconds. "
+                            f"Still waiting for a person. Continue with other work. "
+                            f"Check later with get_approval_status(request_id='{approval_request_id}'). "
+                            f"The person's window is independent of your wait. "
                             f"When the status is 'approved', the response will include the tool execution result. "
                             f"When the status is 'declined' or 'expired', stop polling and inform the user. Do not retry the original call unless the user asks."
                             + (
@@ -1595,7 +1590,10 @@ async def require_approval(
                         "approval_console_url": console_url,
                         "approval_mobile_link": mobile_link,
                         "poll_interval_seconds": poll_interval,
-                        "timeout_seconds": workflow_timeout_seconds,
+                        "timeout_seconds": blocking_limit,
+                        "open_until": utc_isoformat(approval_request_expires_at)
+                        if isinstance(approval_request_expires_at, datetime)
+                        else None,
                         "channels": notification_channels,
                         # NOTE: the tokenized approval_url stays intentionally
                         # excluded from the agent-visible response. That URL
@@ -1616,7 +1614,7 @@ async def require_approval(
                             PendingApproval(
                                 request_id=str(approval_request_id),
                                 poll_interval_seconds=poll_interval,
-                                timeout_seconds=workflow_timeout_seconds,
+                                timeout_seconds=blocking_limit,
                             )
                         )
                     return json.dumps(async_response)
@@ -1699,7 +1697,7 @@ async def require_approval(
                 timeout_seconds = workflow_timeout_seconds
                 elapsed = 0
                 bounded_wait = (
-                    (tool_source == "mcp" or ctx is not None)
+                    not question_outlives
                     and replayable
                     and not original_call_only
                     and not registry_request_id
@@ -1707,8 +1705,12 @@ async def require_approval(
                 escalation_triggered = False
 
                 # Check if escalation is configured
-                has_escalation = not timeout_approval and bool(
-                    workflow_escalation_user_ids or workflow_escalation_team_ids
+                has_escalation = (
+                    not original_call_only
+                    and not timeout_approval
+                    and bool(
+                        workflow_escalation_user_ids or workflow_escalation_team_ids
+                    )
                 )
                 logger.info(
                     f"[Polling] Escalation configured: {has_escalation}, "
@@ -1847,7 +1849,14 @@ async def require_approval(
                         )
                         break
 
-                    if bounded_wait and monotonic() - wait_started >= blocking_limit:
+                    if registry_request_id and elapsed >= blocking_limit:
+                        # Registry approval changes future access. This invocation
+                        # cannot assume it or execute the administrative request.
+                        return False, await pending_response()
+                    if (
+                        bounded_wait
+                        and max(elapsed, monotonic() - wait_started) >= blocking_limit
+                    ):
                         from preloop.models.crud.approval_request import (
                             hand_off_pending_call,
                         )
@@ -1873,8 +1882,7 @@ async def require_approval(
 
                     if (
                         question_outlives
-                        and elapsed >= timeout_seconds
-                        and (not has_escalation or escalation_triggered)
+                        and max(elapsed, monotonic() - wait_started) >= blocking_limit
                     ):
                         from preloop.models.crud.approval_request import (
                             mark_wait_ended,
@@ -1895,7 +1903,9 @@ async def require_approval(
                         if still_open is not None:
                             return False, _still_open(
                                 approval_request_id,
-                                approval_request_expires_at,
+                                approval_request_expires_at
+                                if isinstance(approval_request_expires_at, datetime)
+                                else None,
                                 base_url,
                                 note=timeout_notice if question_default else None,
                             )
@@ -1923,7 +1933,11 @@ async def require_approval(
                             return (False, parked_payload)
 
                     # An initial timeout either expires above or begins escalation.
-                    if elapsed >= timeout_seconds and not escalation_triggered:
+                    if (
+                        not question_outlives
+                        and elapsed >= timeout_seconds
+                        and not escalation_triggered
+                    ):
                         if has_escalation:
                             # Use row-level locking to prevent duplicate escalation
                             # when multiple workers are polling the same request
@@ -2049,8 +2063,10 @@ async def require_approval(
 
                     # Wait before next poll
                     sleep_seconds = poll_interval
-                    if bounded_wait:
-                        remaining = blocking_limit - (monotonic() - wait_started)
+                    if bounded_wait or question_outlives:
+                        remaining = blocking_limit - max(
+                            elapsed, monotonic() - wait_started
+                        )
                         sleep_seconds = max(0, min(poll_interval, remaining))
                     await asyncio.sleep(sleep_seconds)
                     elapsed += sleep_seconds

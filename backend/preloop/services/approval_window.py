@@ -1,25 +1,4 @@
-"""One place that answers "how long does the human have?".
-
-Before this module the answer was a literal ``300`` in
-``approval_service.create_approval_request``. Five minutes is a reasonable
-default for an interactive tool call and a nonsense default for a compliance
-decision: a CRA waiver is a documented risk acceptance whose reviewer may have
-to check reachability first. On staging a human answered such a question in 175
-seconds and was 27 seconds too late, and the risk acceptance attached to no
-evidence at all.
-
-Precedence, most specific first, each one bounded by the account cap:
-
-1. ``timeout_seconds`` passed to ``ask_user`` / ``request_approval``
-2. ``flow.approval_window_seconds`` (the flow that is running)
-3. ``approval_workflow.timeout_seconds``
-4. ``settings.approval_default_window_seconds`` (300, unchanged)
-
-The cap is ``account.meta_data["approval_window_max_seconds"]`` when the
-account sets one, else ``settings.approval_max_window_seconds`` (30 days).
-Nothing may exceed it: an approval that never expires is a governance object
-nobody ever closes.
-"""
+"""Resolve a person's decision deadline separately from the caller's wait."""
 
 from __future__ import annotations
 
@@ -31,15 +10,15 @@ from preloop.config import settings
 
 logger = logging.getLogger(__name__)
 
-#: Nothing shorter is a decision window; it is a race the human loses.
-APPROVAL_WINDOW_MIN_SECONDS = 60
+# Keep the historical lower bound for existing account caps. New overrides
+# are validated separately at five minutes.
+ACCOUNT_CAP_FLOOR_SECONDS = 60
+APPROVAL_WINDOW_MIN_SECONDS = 300
+QUESTION_SECONDS = 7 * 86400
+MAX_BLOCKING_SECONDS = 100
 
 #: Account metadata key holding a per-account ceiling (seconds).
 ACCOUNT_WINDOW_CAP_KEY = "approval_window_max_seconds"
-
-#: Sources introduced with the window setting, and the only ones the one
-#: minute floor is applied to (see ``resolve_approval_window``).
-NEW_SETTING_SOURCES = ("tool_argument", "flow")
 
 PROTECTED_TIMEOUT_TOOLS = frozenset(
     {
@@ -145,7 +124,8 @@ class ApprovalWindow:
             "tool_argument": "requested by the agent",
             "flow": "this flow's approval_window_seconds",
             "workflow": "the approval route timeout",
-            "default": "the deployment default approval window",
+            "account": "account setting",
+            "default": "built-in default",
         }
         label = names.get(self.source, self.source)
         text = f"{self.seconds}s ({label})"
@@ -154,7 +134,7 @@ class ApprovalWindow:
 
 def _coerce(value: Any) -> Optional[int]:
     """Positive int or None; a garbage setting must not decide governance."""
-    if value is None or isinstance(value, bool):
+    if not isinstance(value, (str, int)) or isinstance(value, bool):
         return None
     try:
         seconds = int(value)
@@ -166,7 +146,7 @@ def _coerce(value: Any) -> Optional[int]:
 def account_window_cap(account: Any) -> int:
     """Ceiling for one account: its own metadata override, else the setting."""
     deployment_cap = max(
-        APPROVAL_WINDOW_MIN_SECONDS, int(settings.approval_max_window_seconds)
+        ACCOUNT_CAP_FLOOR_SECONDS, int(settings.approval_max_window_seconds)
     )
     meta = getattr(account, "meta_data", None)
     override = (
@@ -176,7 +156,7 @@ def account_window_cap(account: Any) -> int:
         return deployment_cap
     # An account may only tighten. Letting a tenant raise the deployment
     # ceiling would make "expires_at" unbounded per tenant.
-    return max(APPROVAL_WINDOW_MIN_SECONDS, min(deployment_cap, override))
+    return max(ACCOUNT_CAP_FLOOR_SECONDS, min(deployment_cap, override))
 
 
 def resolve_approval_window(
@@ -185,45 +165,46 @@ def resolve_approval_window(
     flow: Any = None,
     workflow: Any = None,
     account: Any = None,
+    tool_name: str = "",
 ) -> ApprovalWindow:
-    """Resolve the decision window from the most specific setting available.
+    """Resolve the most specific human setting, then allow an extension."""
+    from preloop.services.subject_governance import get_account_governance_defaults
+    from preloop.utils.approval_origin import ASKING_TOOLS
 
-    Every argument is optional and duck-typed on purpose: this is called from
-    the MCP tool gate (which has a workflow and maybe a flow), from the
-    approval service (which may have neither), and from tests.
-    """
     cap = account_window_cap(account)
-
-    candidates = (
-        ("tool_argument", _coerce(requested_seconds)),
-        ("flow", _coerce(getattr(flow, "approval_window_seconds", None))),
-        ("workflow", _coerce(getattr(workflow, "timeout_seconds", None))),
-        (
-            "default",
-            _coerce(settings.approval_default_window_seconds)
-            or APPROVAL_WINDOW_MIN_SECONDS,
-        ),
+    meta = getattr(account, "meta_data", None)
+    defaults = get_account_governance_defaults(meta if isinstance(meta, dict) else {})
+    question = tool_name in ASKING_TOOLS
+    key = "question_window_seconds" if question else "approval_window_seconds"
+    fallback = (
+        QUESTION_SECONDS
+        if question
+        else max(3600, int(settings.approval_default_window_seconds))
     )
-    for source, seconds in candidates:
-        if seconds is None:
-            continue
-        # The one minute floor applies to windows asked for through the new
-        # settings. An approval workflow that already carries a deliberately
-        # short timeout keeps it: silently lengthening the window of every
-        # deployed workflow would change when existing runs auto-deny, and a
-        # fast fail-closed gate is a legitimate configuration.
-        floor = APPROVAL_WINDOW_MIN_SECONDS if source in NEW_SETTING_SOURCES else 1
-        clamped = max(floor, min(cap, seconds))
-        if clamped != seconds:
-            logger.info(
-                "Approval window %ss from %s clamped to %ss",
-                seconds,
-                source,
-                clamped,
-            )
-        return ApprovalWindow(seconds=clamped, source=source, capped=clamped != seconds)
-    # Unreachable: the default branch always yields a value.
-    return ApprovalWindow(seconds=APPROVAL_WINDOW_MIN_SECONDS, source="default")
+    for origin, value in (
+        ("flow", getattr(flow, "approval_window_seconds", None)),
+        ("workflow", getattr(workflow, "timeout_seconds", None)),
+        ("account", defaults.get(key)),
+        ("default", fallback),
+    ):
+        seconds = _coerce(value)
+        if seconds is not None:
+            source = origin
+            break
+    assert seconds is not None
+    requested = _coerce(requested_seconds)
+    if requested and requested > seconds:
+        seconds, source = requested, "tool_argument"
+    return ApprovalWindow(min(cap, seconds), source, seconds > cap)
+
+
+def agent_wait(requested: Any, blocking_limit: Any = None) -> int:
+    """Keep synchronous calls short even when a client asks for days."""
+    return min(
+        _coerce(requested) or MAX_BLOCKING_SECONDS,
+        _coerce(blocking_limit) or MAX_BLOCKING_SECONDS,
+        MAX_BLOCKING_SECONDS,
+    )
 
 
 def should_park(
@@ -278,7 +259,9 @@ def validate_timeout_decision(
     ):
         raise ValueError("Approval on timeout requires a standard approval route")
     floor = settings.approval_timeout_auto_approve_min_seconds
-    configured = value("timeout_seconds") or settings.approval_default_window_seconds
+    configured = (
+        value("timeout_seconds") or resolve_approval_window(account=account).seconds
+    )
     if min(account_window_cap(account), configured) < floor:
         raise ValueError(f"Approval on timeout requires at least {floor} seconds")
 

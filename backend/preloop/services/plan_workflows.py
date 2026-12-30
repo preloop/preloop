@@ -191,6 +191,12 @@ def file_requests(
             ),
             rule_context=dict(
                 agent_plan=str(plan.id),
+                # A signature authorizes this version only until the plan expires.
+                answer_window_seconds=int((expires - now).total_seconds()),
+                answer_window_source=window.source
+                if expires == now + timedelta(seconds=window.seconds)
+                else "plan",
+                answer_window_reason="The signed plan must still be valid when approved.",
                 original_call_only=True,
                 decision="require_approval",
                 rule_name=workflow.name,

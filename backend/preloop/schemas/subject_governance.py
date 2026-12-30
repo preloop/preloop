@@ -169,6 +169,8 @@ class AccountGovernanceDefaults(RouteFields):
             "absent falls back to the account's default route."
         ),
     )
+    question_window_seconds: int | None = Field(None, strict=True, ge=300, le=2592000)
+    approval_window_seconds: int | None = Field(None, strict=True, ge=300, le=2592000)
     question_defaults_on_timeout: Optional[bool] = Field(
         None,
         description=(
@@ -184,6 +186,8 @@ class AccountGovernanceDefaultsResponse(BaseModel):
         Literal["allow", "deny", "require_approval", "approve_first_use"]
     ] = Field(None, description="Account policy for MCP calls without a matching rule.")
     defaults: AccountGovernanceDefaults
+    window_cap_seconds: int = 2592000
+    default_approval_seconds: int = 86400
     # How many managed agents carry an explicit override, so the console can
     # say "N agents override this" next to the default editor.
     override_agent_ids: List[str] = Field(default_factory=list)

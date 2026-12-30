@@ -1,3 +1,4 @@
+import './answer-window';
 import { approvalRouteLabel } from '../utils/approval-route-label';
 import { toolLabel } from '../utils/tool-label';
 import { canConfigureTool, canReviewToolRule } from '../utils/rule-authority';
@@ -1923,6 +1924,10 @@ export class RuleDirectory extends LitElement {
               <summary>
                 ${this.defaults ? 'Account default · ' + (this.defaults.defaults.native_tool_approvals === 'off' ? 'Approve automatically' : 'Enforce') + ' · ' + overrides?.length + (overrides?.length === 1 ? ' override' : ' overrides') : this.defaultsFailed ? 'Account default not loaded' : html`<sl-skeleton effect="none"></sl-skeleton>`}
               </summary>
+              <answer-window
+                scope="account"
+                .editable=${this.can('manage_account') && this.can('manage_policies')}
+              ></answer-window>
               <p>
                 No device evidence. A missing approval check can leave calls
                 outside this default.

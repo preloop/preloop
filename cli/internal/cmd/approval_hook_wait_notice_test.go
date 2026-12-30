@@ -79,7 +79,7 @@ func TestApprovalHookPrintsWaitingNotice(t *testing.T) {
 	id := proposed
 	mu.Unlock()
 	got := stderr.String()
-	for _, want := range []string{"Preloop: Skill is waiting for approval.", server.URL + "/console/approval/" + id, "within 5 min"} {
+	for _, want := range []string{"Preloop: Skill is waiting for approval.", server.URL + "/console/approval/" + id, "stops waiting", "can still answer"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("stderr %q missing %q", got, want)
 		}

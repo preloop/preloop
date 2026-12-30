@@ -1,3 +1,4 @@
+import '../../components/answer-window';
 import { approvalRouteLabel } from '../../utils/approval-route-label';
 import { observeToolLabels } from '../../utils/tool-label';
 import { EditorSession } from '../../utils/editor-session';
@@ -4027,6 +4028,10 @@ export class ToolsView extends LitElement {
     if (this.governanceLoadFailed) {
       return html`
         <div class="defaults-strip" id="native-approvals-defaults-card">
+          <answer-window
+            scope="account"
+            .editable=${this.can('manage_account')}
+          ></answer-window>
           <div class="governance-error">
             Could not load this setting.
             <a
@@ -4051,6 +4056,10 @@ export class ToolsView extends LitElement {
     const hiddenOverrideCount = overrides.length - shownOverrides.length;
     return html`
       <div class="defaults-strip" id="native-approvals-defaults-card">
+        <answer-window
+          scope="account"
+          .editable=${this.can('manage_account')}
+        ></answer-window>
         <div class="defaults-strip-row">
           <sl-switch
             id="native-approvals-default-switch"

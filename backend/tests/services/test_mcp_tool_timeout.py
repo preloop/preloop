@@ -1,6 +1,5 @@
-"""The MCP tool timeout of an agent follows the account's approval routes."""
+"""The MCP tool timeout of an agent is independent of the approval route."""
 
-import logging
 from typing import Any
 from uuid import uuid4
 
@@ -38,7 +37,7 @@ def _context(user: models.User, **values: Any) -> dict[str, Any]:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("agent", [CodexAgent, GeminiAgent, OpenCodeAgent])
-async def test_agent_timeout_follows_the_approval_route(
+async def test_agent_timeout_ignores_the_approval_route(
     agent: type, db_session: Session, test_user: models.User, realtime_reads: None
 ) -> None:
     _route(db_session, test_user, 1800)
@@ -46,8 +45,8 @@ async def test_agent_timeout_follows_the_approval_route(
 
     env = await agent({})._prepare_environment(context)
 
-    assert env["MCP_TOOL_TIMEOUT"] == "1800"
-    assert context["_mcp_tool_timeout"] == 1800
+    assert env["MCP_TOOL_TIMEOUT"] == "600"
+    assert context["_mcp_tool_timeout"] == 600
 
 
 @pytest.mark.asyncio
@@ -55,9 +54,9 @@ async def test_agent_timeout_follows_the_approval_route(
     ("seconds", "values", "expected"),
     [
         (60, {}, 600),
-        (900, {"escalation_user_ids": [uuid4()]}, 1800),
+        (900, {"escalation_user_ids": [uuid4()]}, 600),
         # A 30 day route would overflow a Node.js timer and fail every call.
-        (30 * 24 * 3600, {}, mcp_tool_timeout.MAX_MCP_TOOL_TIMEOUT_SECONDS),
+        (30 * 24 * 3600, {}, 600),
     ],
 )
 async def test_timeout_bounds(
@@ -76,7 +75,7 @@ async def test_timeout_bounds(
 
 
 @pytest.mark.asyncio
-async def test_flow_window_overrides_the_route(
+async def test_flow_window_does_not_extend_transport(
     db_session: Session, test_user: models.User, realtime_reads: None
 ) -> None:
     _route(db_session, test_user, 900)
@@ -94,21 +93,4 @@ async def test_flow_window_overrides_the_route(
 
     context = _context(test_user, flow_id=str(flow.id))
 
-    assert await mcp_tool_timeout.resolve_mcp_tool_timeout(context) == 7200
-
-
-@pytest.mark.asyncio
-async def test_failed_lookup_keeps_the_default(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    async def broken(_operation: Any) -> int:
-        raise RuntimeError("no database")
-
-    monkeypatch.setattr(mcp_tool_timeout, "run_db_async", broken)
-    with caplog.at_level(logging.WARNING):
-        value = await mcp_tool_timeout.resolve_mcp_tool_timeout(
-            {"account_id": str(uuid4())}
-        )
-
-    assert value == mcp_tool_timeout.DEFAULT_MCP_TOOL_TIMEOUT_SECONDS
-    assert "RuntimeError" in caplog.text
+    assert await mcp_tool_timeout.resolve_mcp_tool_timeout(context) == 600

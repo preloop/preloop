@@ -173,7 +173,21 @@ class TestEvaluatePermissionPrompt:
         db = AsyncMock()
         db.execute = AsyncMock(return_value=_scalars_result([approved]))
 
-        behavior = await self._run(db)
+        with (
+            patch(
+                "preloop.models.crud.approval_request.get_approval_request_for_update_async",
+                return_value=approved,
+            ),
+            patch(
+                "preloop.models.crud.tool_configuration.get_tool_config_by_id_async",
+                return_value=MagicMock(),
+            ),
+            patch(
+                "preloop.services.permission_prompt.apply_native_access_rules",
+                return_value=None,
+            ),
+        ):
+            behavior = await self._run(db)
 
         assert behavior == {
             "behavior": "allow",
@@ -182,6 +196,34 @@ class TestEvaluatePermissionPrompt:
         # The row is single-use: consumed flag set and committed.
         assert approved.tool_args[CONSUMED_KEY] is True
         db.commit.assert_awaited()
+
+    async def test_changed_rule_blocks_late_answer(self) -> None:
+        """A fingerprint match cannot bypass a policy edit."""
+        row = _approval_row(
+            status="approved",
+            fingerprint=permission_prompt_fingerprint("Bash", {"command": "ls"}),
+            resolved_seconds_ago=1,
+        )
+        row.rule_context = {"rule_id": "original"}
+        db = AsyncMock()
+        db.execute = AsyncMock(return_value=_scalars_result([row]))
+        with (
+            patch(
+                "preloop.models.crud.approval_request.get_approval_request_for_update_async",
+                return_value=row,
+            ),
+            patch(
+                "preloop.models.crud.tool_configuration.get_tool_config_by_id_async",
+                return_value=MagicMock(),
+            ),
+            patch(
+                "preloop.services.permission_prompt.apply_native_access_rules",
+                return_value=("require_approval", "", None, {"rule_id": "changed"}),
+            ),
+        ):
+            behavior = await self._run(db)
+        assert behavior["behavior"] == "deny"
+        assert "changed" in behavior["message"]
 
     async def test_consumed_and_stale_rows_are_skipped(self):
         fp = permission_prompt_fingerprint("Bash", {"command": "ls"})

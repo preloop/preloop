@@ -10,6 +10,7 @@ For Phase 1B: Add support for proxied tools from external MCP servers.
 
 from preloop.services.external_approval import agent_visible_comment
 
+import asyncio
 import logging
 import time
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
@@ -393,7 +394,7 @@ class DynamicMCPServer:
                     )
                     try:
                         # Wait for approval
-                        await self._request_and_wait_for_approval(
+                        pending = await self._request_and_wait_for_approval(
                             user_context,
                             name,
                             arguments or {},
@@ -403,6 +404,8 @@ class DynamicMCPServer:
                             # snapshot must read as "not recorded".
                             rule_context=getattr(policy_decision, "rule_context", None),
                         )
+                        if isinstance(pending, str):
+                            return [types.TextContent(type="text", text=pending)]
                         logger.info(f"Tool {name} approved - proceeding with execution")
                     except TimeoutError as e:
                         logger.warning(
@@ -690,7 +693,7 @@ class DynamicMCPServer:
         tool_args: dict,
         approval_workflow_id: Optional[str] = None,
         rule_context: Optional[dict] = None,
-    ):
+    ) -> Optional[str]:
         """Request approval and wait for user response.
 
         Args:
@@ -800,9 +803,11 @@ class DynamicMCPServer:
                     rule_context={
                         **(rule_context or {}),
                         "tool_source": self._tool_source(tool_name),
+                        "mcp_execution": "inline",
                     },
                 )
                 approval_request_id = approval_request.id
+                blocking_wait = getattr(policy, "blocking_wait_seconds", None)
             # The session closes HERE, before the wait: holding it across the
             # human decision (up to the workflow timeout) pins one pooled
             # connection per pending approval and exhausts the async pool
@@ -815,9 +820,35 @@ class DynamicMCPServer:
             )
 
             # Wait for approval with polling
-            final_request = await approval_service.wait_for_approval(
-                approval_request_id, poll_interval=2.0
-            )
+            from preloop.services.approval_window import agent_wait
+            from preloop.models.crud.approval_request import hand_off_pending_call
+
+            try:
+                async with asyncio.timeout(agent_wait(None, blocking_wait)):
+                    final_request = await approval_service.wait_for_approval(
+                        approval_request_id, poll_interval=2.0
+                    )
+            except TimeoutError:
+                async with get_async_db_session() as handoff_db:
+                    pending = await hand_off_pending_call(
+                        handoff_db, approval_request_id
+                    )
+                if pending:
+                    return (
+                        "Still waiting for a person. Continue with other work. "
+                        f"Check get_approval_status(request_id='{approval_request_id}')."
+                    )
+                # A decision may have won the row lock at the deadline.
+                async with get_async_db_session() as outcome_db:
+                    from preloop.models.crud.approval_request import (
+                        get_approval_request_async,
+                    )
+
+                    final_request = await get_approval_request_async(
+                        outcome_db, request_id=approval_request_id
+                    )
+                    if final_request is None or final_request.status == "expired":
+                        raise
             final_status = final_request.status
             final_comment = agent_visible_comment(final_request)
 

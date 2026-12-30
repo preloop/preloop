@@ -1,3 +1,4 @@
+import './answer-window';
 import { memberName } from '../utils/member-name';
 import { routeChoiceLabel } from '../utils/approval-route-choice';
 import { approvalRouteLabel } from '../utils/approval-route-label';
@@ -95,7 +96,8 @@ export interface ApprovalWorkflow {
   approver_user_ids?: string[];
   approver_team_ids?: string[];
   approvals_required?: number;
-  timeout_seconds?: number;
+  timeout_seconds?: number | null;
+  expired_unanswered_30d?: number;
   escalation_user_ids?: string[];
   escalation_team_ids?: string[];
   notification_channels?: string[];
@@ -164,7 +166,7 @@ export class ToolCard extends LitElement {
   private newPolicyApprovalsRequired = 1;
 
   @state()
-  private newPolicyTimeoutSeconds = 300;
+  private newPolicyTimeoutSeconds: number | null = null;
 
   @state()
   private newPolicyEscalationUserIds: string[] = [];
@@ -1042,7 +1044,7 @@ export class ToolCard extends LitElement {
     this.newPolicyApproverUserIds = policy.approver_user_ids || [];
     this.newPolicyApproverTeamIds = policy.approver_team_ids || [];
     this.newPolicyApprovalsRequired = policy.approvals_required || 1;
-    this.newPolicyTimeoutSeconds = policy.timeout_seconds || 300;
+    this.newPolicyTimeoutSeconds = policy.timeout_seconds ?? null;
     this.newPolicyEscalationUserIds = policy.escalation_user_ids || [];
     this.newPolicyEscalationTeamIds = policy.escalation_team_ids || [];
     // AI-driven fields
@@ -1068,7 +1070,7 @@ export class ToolCard extends LitElement {
       : [];
     this.newPolicyApproverTeamIds = [];
     this.newPolicyApprovalsRequired = 1;
-    this.newPolicyTimeoutSeconds = 300;
+    this.newPolicyTimeoutSeconds = null;
     this.newPolicyEscalationUserIds = [];
     this.newPolicyEscalationTeamIds = [];
     this.editingPolicyId = null;
@@ -2383,15 +2385,23 @@ DENY if:
                               <sl-input
                                 aria-label="Timeout in seconds"
                                 type="number"
-                                min="30"
-                                value=${this.newPolicyTimeoutSeconds}
+                                min="300"
+                                max="2592000"
+                                placeholder="Use account setting"
+                                .value=${String(this.newPolicyTimeoutSeconds ?? '')}
                                 @sl-input=${(e: any) => {
                                   e.stopPropagation();
                                   this.newPolicyTimeoutSeconds =
-                                    parseInt(e.target.value) || 300;
+                                    e.target.value === ''
+                                      ? null
+                                      : Number(e.target.value);
                                 }}
-                                help-text="Time to wait for approvals before timing out"
+                                help-text="Leave blank to inherit, or set 5 minutes to 30 days."
                               ></sl-input>
+                              <answer-window
+                                .seconds=${this.newPolicyTimeoutSeconds}
+                              ></answer-window>
+                              ${this.policies.filter((p) => p.id === this.editingPolicyId && p.expired_unanswered_30d != null).map((p) => html`<small>${p.expired_unanswered_30d} expired unanswered among requests made in the last 30 days.</small>`)}
                             </div>
 
                             ${

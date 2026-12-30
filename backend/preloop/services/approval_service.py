@@ -1014,9 +1014,8 @@ class ApprovalService:
             execution_id: Flow execution ID (if applicable)
             timeout_workflow: Server-selected workflow to snapshot for executable
                 calls that can use a timeout decision.
-            timeout_seconds: Requested decision window in seconds. Resolved
-                and capped by services/approval_window.py; None falls back to
-                the deployment default (300s).
+            timeout_seconds: Server-resolved decision window in seconds.
+                Omit to inherit from the route, account or built-in default.
             managed_agent_id: Managed agent that asked, when known.
             runtime_session_id: Runtime session the call came from, when known.
             managed_agent_name: Display name for the agent. Backfilled from
@@ -1096,10 +1095,7 @@ class ApprovalService:
         elif desktop_view_id is not None or desktop_requester_id is not None:
             raise HTTPException(403, "Desktop control provenance is server-owned")
 
-        # Calculate expiration time. The window is resolved in one place
-        # (services/approval_window.py) from the tool argument, the flow, the
-        # workflow and the deployment default, in that order, capped per
-        # account. A caller that already resolved it passes timeout_seconds.
+        # Set the final deadline before broadcasting or scheduling delivery.
         from preloop.services.approval_window import (
             asked_locally_on_expiry,
             can_approve_on_timeout,
@@ -1108,19 +1104,53 @@ class ApprovalService:
 
         account = None
         try:
-            from preloop.models.models.account import Account
+            from preloop.models.crud.approval_request import account_for_window
 
-            account = await self.db.get(Account, uuid.UUID(str(account_id)))
+            account = await account_for_window(self.db, account_id)
         except Exception:
             # The cap then falls back to the deployment ceiling, which is the
             # safe direction: a missing account row must not lift the limit.
             logger.debug(
                 "Could not load account %s for the approval window cap", account_id
             )
-        window = resolve_approval_window(
-            requested_seconds=timeout_seconds, account=account
+        from preloop.services.approval_window import (
+            MAX_BLOCKING_SECONDS,
+            account_window_cap,
         )
-        timeout = window.seconds
+
+        asking = is_asking_tool(tool_name, tool_args, rule_context)
+        window = resolve_approval_window(
+            account=account,
+            workflow=timeout_workflow,
+            tool_name=tool_name if asking else "",
+        )
+        # Only server-side callers supply an already resolved flow/route window.
+        timeout = (
+            min(timeout_seconds, account_window_cap(account))
+            if timeout_seconds and timeout_seconds > 0
+            else window.seconds
+        )
+        rule_context = dict(rule_context or {})
+        rule_context.setdefault("answer_window_source", window.source)
+        if rule_context.get("original_call_only") and not asking:
+            # Only the live process has these arguments or can release the result.
+            timeout = min(timeout, MAX_BLOCKING_SECONDS)
+            rule_context["answer_window_source"] = "live_call"
+            rule_context["answer_window_reason"] = (
+                "Only the live call holds the original data. It cannot run later."
+            )
+        if tool_name == DESKTOP_CONTROL_TOOL:
+            # The view token cannot grant control of a future desktop session.
+            remaining = (
+                view.expires_at.replace(tzinfo=None) - datetime.utcnow()
+            ).total_seconds()
+            if remaining <= timeout:
+                timeout = max(0, int(remaining))
+                rule_context["answer_window_source"] = "desktop"
+                rule_context["answer_window_reason"] = (
+                    "Control requires this desktop view to stay open."
+                )
+        rule_context["answer_window_seconds"] = timeout
         from preloop.models.crud import crud_account_halt
 
         await self.db.run_sync(
@@ -1173,6 +1203,20 @@ class ApprovalService:
 
         if stored_tool_args != tool_args:
             rule_context = {**(rule_context or {}), "tool_args_redacted": True}
+            if not asking and (
+                rule_context.get("mcp_execution")
+                or rule_context.get("tool_source") == "builtin"
+            ):
+                # The redacted copy cannot safely re-create the original call.
+                timeout = min(timeout, MAX_BLOCKING_SECONDS)
+                expires_at = datetime.utcnow() + timedelta(seconds=timeout)
+                rule_context.update(
+                    original_call_only=True,
+                    mcp_execution="inline",
+                    answer_window_source="live_call",
+                    answer_window_seconds=timeout,
+                    answer_window_reason="Only the live call has the unredacted input.",
+                )
 
         # Only the trusted hold path can supply an original.
         from preloop.services.sensitive_data.reference import (
@@ -1278,6 +1322,8 @@ class ApprovalService:
         requested_at = datetime.utcnow()
         auto_at_timeout = (
             can_approve_on_timeout(timeout_workflow, tool_name, timeout)
+            and not rule_context.get("short_wait_fail_closed")
+            and not rule_context.get("original_call_only")
             and not is_question_tool(tool_name, tool_args, rule_context)
             and not (
                 tool_args.get("input_schema")
@@ -1293,7 +1339,9 @@ class ApprovalService:
                 question_defaults.refusal(
                     timeout_workflow,
                     account=account,
-                    seconds=timeout,
+                    seconds=min(
+                        timeout, rule_context.get("default_wait_seconds", timeout)
+                    ),
                     source=(rule_context or {}).get("source"),
                 )
                 if is_question_tool(tool_name, tool_args, rule_context)
@@ -4231,7 +4279,7 @@ class ApprovalService:
             execution_id=execution_id,
             # An explicitly resolved window (flow setting or tool argument)
             # outranks the workflow default; see services/approval_window.py.
-            timeout_seconds=timeout_seconds or approval_workflow.timeout_seconds,
+            timeout_seconds=timeout_seconds,
             managed_agent_id=managed_agent_id,
             runtime_session_id=runtime_session_id,
             managed_agent_name=managed_agent_name,
@@ -4618,6 +4666,22 @@ class ApprovalService:
             return None
         if approval_request.status in self._TERMINAL_STATUSES:
             return approval_request
+        if reason == "hook_deadline":
+            # A host deadline disconnects the waiter. Only expires_at can
+            # settle the decision, including an explicit timeout policy.
+            resolved = await self.expire_if_overdue(approval_request)
+            if resolved is not None:
+                return resolved
+            if await self._approvals_frozen(
+                approval_request.account_id, approval_request.expires_at
+            ):
+                return approval_request
+            from preloop.models.crud.approval_request import mark_wait_ended
+
+            pending = await mark_wait_ended(self.db, request_id)
+            if pending is not None:
+                await self._broadcast_approval_update(pending, "updated", webhook=False)
+            return pending or approval_request
         if getattr(approval_request, "timeout_decision", None) == "approve":
             resolved = await self.expire_if_overdue(approval_request)
             if resolved is not None or reason == "approval_window":
@@ -6276,7 +6340,9 @@ class ApprovalService:
                         approval_request.escalation_triggered_at = datetime.utcnow()
 
                         # Extend the timeout - give escalation recipients the same amount of time
-                        original_timeout = approval_workflow.timeout_seconds or 300
+                        original_timeout = (
+                            approval_request.expires_at - approval_request.requested_at
+                        ).total_seconds()
                         new_expires_at = datetime.utcnow() + timedelta(
                             seconds=original_timeout
                         )

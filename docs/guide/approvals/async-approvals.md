@@ -13,7 +13,7 @@ After reading this page you can switch an approval route to non-blocking mode, s
 ## Overview
 
 A blocking MCP call waits up to the route’s `blocking_wait_seconds` (default
-100 seconds). While waiting, Preloop sends progress notifications to clients
+and maximum 100 seconds). While waiting, Preloop sends progress notifications to clients
 that supply a progress token. Clients decide whether progress extends their
 timeout. Set the blocking limit below your client’s timeout to allow time for
 the response to arrive.
@@ -23,7 +23,7 @@ same polling instructions as an async call. The approval keeps its original
 deadline. Gates that require the live original call, including held content,
 continue to require that caller. Managed flows can also park for a decision.
 
-With **async approval mode**, a replayable tool call returns immediately with a `pending_approval` status and a `request_id`. The agent then polls `get_approval_status(request_id)` until the human decides, at which point the tool executes and the result is returned in the poll response.
+With **async approval mode**, a replayable tool call returns immediately with a `pending_approval` status and a `request_id`. The agent can work on other tasks and call `get_approval_status(request_id)` later. After approval this check can execute the tool and return its result.
 
 ```
 Agent ──▶ call tool ──▶ Preloop returns {status: "pending_approval", request_id: "..."}
@@ -454,7 +454,7 @@ decision and never resume or start a session. See
 
 ## Best Practices
 
-- **Set reasonable timeouts.** 10 minutes (`timeout_seconds: 600`) works for most routes.
+- **Allow time to answer.** Leave the route timeout blank to inherit the account setting.
 - **Use with agentic flows.** Async approval is ideal for automated flow executions where the agent runs unattended.
 - **Combine with justification.** Require agents to explain *why* they need the tool: reviewers see the justification in the approval notification. See [Per-Tool Justification](justification.md).
 - **Monitor via WebSocket.** Subscribe to the `approvals` topic for real-time approval status updates in the UI.

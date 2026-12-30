@@ -54,8 +54,10 @@ def _request(status: str = "pending"):
 async def _session():
     session = MagicMock()
     executed = MagicMock()
-    executed.scalars.return_value = []
+    executed.scalars.return_value = MagicMock()
+    executed.scalars.return_value.first.return_value = None
     session.execute = AsyncMock(return_value=executed)
+    session.get = AsyncMock(return_value=None)
     session.run_sync = AsyncMock(return_value=set())
     session.commit = AsyncMock()
     session.close = AsyncMock()

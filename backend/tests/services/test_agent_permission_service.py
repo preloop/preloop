@@ -2299,7 +2299,8 @@ async def test_first_native_read_evaluates_scoped_rules() -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("warning", [None, "No mobile or chat destination"])
 @pytest.mark.parametrize(
-    "status,decision", [("approved", "allow"), ("declined", "deny")]
+    "status,decision",
+    [("approved", "allow"), ("declined", "deny"), ("pending", "pending")],
 )
 async def test_pending_native_approval_waits_for_console_decision(
     warning: str | None,
@@ -2307,7 +2308,9 @@ async def test_pending_native_approval_waits_for_console_decision(
     decision: str,
 ) -> None:
     """An inherited Enforce policy waits with and without a notification channel."""
-    workflow = models.ApprovalWorkflow(id=uuid.uuid4(), timeout_seconds=300)
+    workflow = models.ApprovalWorkflow(
+        id=uuid.uuid4(), timeout_seconds=None, blocking_wait_seconds=2
+    )
     config = MagicMock(id=uuid.uuid4(), is_enabled=True)
     approval = models.ApprovalRequest(id=uuid.uuid4(), status="pending")
     decided = models.ApprovalRequest(id=approval.id, status=status)
@@ -2347,10 +2350,17 @@ async def test_pending_native_approval_waits_for_console_decision(
     ):
         session.return_value.__aenter__.return_value = AsyncMock()
         service.return_value.create_and_notify = AsyncMock(return_value=approval)
+        service.return_value.get_approval_request_for_update = AsyncMock(
+            return_value=decided
+        )
+        service.return_value.expire_request = AsyncMock(return_value=decided)
         result = await request_agent_permission(
             **_permission_kwargs(tool_name="Agent", tool_input={})
         )
     assert result[0] == decision and result[2] == str(approval.id)
+    if status == "pending":
+        assert "Continue with other work" in result[1] and result[3] is False
+        assert "get_approval_status" in result[1]
     sleep.assert_awaited_once()
     poll.assert_awaited_once()
     args = service.return_value.create_and_notify.await_args.kwargs["server_args"]

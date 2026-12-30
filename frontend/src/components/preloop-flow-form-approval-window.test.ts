@@ -96,12 +96,12 @@ describe('PreloopFlowForm approval window', () => {
     expect(unitSelect(element).value).to.equal('days');
   });
 
-  it('offers the deployment default when no window is saved', async () => {
+  it('offers route inheritance when no window is saved', async () => {
     const element = await mount(null);
 
     expect(amountInput(element).value).to.equal('');
     expect(amountInput(element).getAttribute('placeholder')).to.contain(
-      '5 minutes'
+      'Inherit'
     );
   });
 

@@ -123,6 +123,7 @@ func TestClaudePromptDecisionSchema(t *testing.T) {
 	}{
 		{"person approved", `{"decision":"allow","reason":"","decided_by":"jane",` + outcomeJSON("approved", "jane", "") + `}`, allow},
 		{"person declined", `{"decision":"deny","reason":"not now","decided_by":"jane",` + outcomeJSON("declined", "jane", "") + `}`, map[string]interface{}{"behavior": "deny", "message": "not now"}},
+		{"still waiting", `{"decision":"deny","reason_code":"approval_pending","request_id":"r1","reason":"Still waiting for a person."}`, map[string]interface{}{"behavior": "deny", "message": "Still waiting for a person."}},
 		{"deny rule", `{"decision":"deny","reason":"No deletes"}`, map[string]interface{}{"behavior": "deny", "message": "No deletes"}},
 		{"allow rule", `{"decision":"allow","reason":"Allow shell"}`, nil},
 		{"remembered approval or approvals off", `{"decision":"allow","reason":"","request_id":"r1","decided_by":"policy"}`, nil},
@@ -501,8 +502,8 @@ func TestClaudePromptHookInstallLifecycle(t *testing.T) {
 	doc := readJSONDoc(t, settings)
 	entries := doc["hooks"].(map[string]interface{})["PermissionRequest"].([]interface{})
 	hook := entries[len(entries)-1].(map[string]interface{})["hooks"].([]interface{})[0].(map[string]interface{})
-	if hook["timeout"] != float64(30*24*60*60+30) {
-		t.Errorf("timeout=%v, want the longest approval window plus headroom", hook["timeout"])
+	if hook["timeout"] != float64(600) {
+		t.Errorf("timeout=%v, want the bounded hook wait plus headroom", hook["timeout"])
 	}
 
 	// The opt-out removes only this hook and survives a plain re-onboard.

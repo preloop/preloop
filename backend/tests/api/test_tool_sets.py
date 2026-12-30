@@ -755,6 +755,48 @@ async def test_unbound_builtin_enablement_rechecked_after_approval(
     monkeypatch.setattr(session, "get_async_db_session", db)
     name = "ask_user"
     assert await mcp._approval_replay_denial(caller.account_id, name, {}) is None
+    from preloop.services.dynamic_fastmcp import _approved_id_var
+
+    grant = MagicMock(
+        account_id=test_user.account_id,
+        tool_name="send_note",
+        status="approved",
+        rule_context={"rule_id": "original"},
+        approval_workflow_id=uuid4(),
+    )
+    decision = MagicMock(
+        action="require_approval",
+        approval_workflow_id=grant.approval_workflow_id,
+        rule_context={"rule_id": "changed"},
+    )
+    token = _approved_id_var.set(str(uuid4()))
+    try:
+        with (
+            patch.object(
+                tool_set_access, "builtin_enabled_for_replay", return_value=True
+            ),
+            patch(
+                "preloop.models.crud.approval_request.get_approval_request_async",
+                return_value=grant,
+            ),
+            patch(
+                "preloop.services.policy_evaluator.evaluate_policy_async",
+                return_value=decision,
+            ),
+        ):
+            denial = await mcp._approval_replay_denial(
+                caller.account_id, "send_note", {}
+            )
+            assert denial and "rule changed" in denial
+            decision.rule_context = grant.rule_context
+            assert (
+                await mcp._approval_replay_denial(caller.account_id, "send_note", {})
+                is None
+            )
+            decision.action = "deny"
+            assert await mcp._approval_replay_denial(caller.account_id, "send_note", {})
+    finally:
+        _approved_id_var.reset(token)
     assert tool_set_access.recheck_after_approval(caller, name, "builtin", None, None)
     caller.allowed_flow_tools = ["send_note", "export_policy"]
     assert tool_set_access.recheck_after_approval(

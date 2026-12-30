@@ -38,11 +38,11 @@ def _account(cap=None):
 
 
 class TestApprovalWindowResolution:
-    """Precedence, bounds, and the fact that 300 stays the default."""
+    """Precedence, bounds, and separation of the two timers."""
 
-    def test_default_is_still_five_minutes(self):
+    def test_default_is_one_day(self) -> None:
         window = resolve_approval_window()
-        assert window.seconds == 300
+        assert window.seconds == 86400
         assert window.source == "default"
         assert window.capped is False
 
@@ -61,13 +61,13 @@ class TestApprovalWindowResolution:
         )
         assert window == type(window)(seconds=7200, source="workflow", capped=False)
 
-    def test_tool_argument_wins(self):
+    def test_agent_cannot_cut_a_flow_short(self) -> None:
         window = resolve_approval_window(
             requested_seconds=3600,
             flow=SimpleNamespace(approval_window_seconds=259200),
         )
-        assert window.seconds == 3600
-        assert window.source == "tool_argument"
+        assert window.seconds == 259200
+        assert window.source == "flow"
 
     def test_three_days_is_expressible(self):
         """The founder's case: an approval that may take days."""
@@ -90,10 +90,59 @@ class TestApprovalWindowResolution:
         assert window.seconds == 2592000
         assert window.capped is True
 
-    def test_sub_minute_window_is_raised_to_the_floor(self):
-        window = resolve_approval_window(requested_seconds=5)
-        assert window.seconds == APPROVAL_WINDOW_MIN_SECONDS
-        assert window.capped is True
+    def test_short_agent_wait_does_not_change_the_default(self) -> None:
+        assert APPROVAL_WINDOW_MIN_SECONDS == 300
+        assert resolve_approval_window(requested_seconds=5).seconds == 86400
+
+    def test_question_and_route_windows(self) -> None:
+        for name in ("ask_user", "request_approval"):
+            assert resolve_approval_window(tool_name=name).seconds == 604800
+            route = SimpleNamespace(timeout_seconds=900)
+            assert (
+                resolve_approval_window(
+                    workflow=route, tool_name=name, requested_seconds=60
+                ).seconds
+                == 900
+            )
+            assert (
+                resolve_approval_window(
+                    workflow=route,
+                    tool_name=name,
+                    requested_seconds=7200,
+                    account=_account(cap=3600),
+                ).seconds
+                == 3600
+            )
+
+    def test_account_inheritance(self) -> None:
+        from preloop.services.subject_governance import set_account_governance_defaults
+        from preloop.models.schemas.tool_configuration import ApprovalWorkflowCreate
+        from preloop.schemas.subject_governance import AccountGovernanceDefaults
+        import pytest
+
+        defaults = AccountGovernanceDefaults(
+            approval_window_seconds=600, question_window_seconds=7200
+        )
+        account = SimpleNamespace(
+            meta_data=set_account_governance_defaults(
+                {}, defaults=defaults.model_dump()
+            )
+        )
+        route = ApprovalWorkflowCreate(name="Review")
+        assert route.timeout_seconds is None
+        assert resolve_approval_window(account=account, workflow=route).seconds == 600
+        question = resolve_approval_window(
+            account=account, workflow=route, tool_name="ask_user"
+        )
+        assert (question.seconds, question.source) == (7200, "account")
+        with pytest.raises(ValueError):
+            ApprovalWorkflowCreate(name="Review", timeout_seconds=299)
+        with pytest.raises(ValueError):
+            AccountGovernanceDefaults(question_window_seconds=60)
+
+    def test_preserve_existing_account_cap(self) -> None:
+        """A higher minimum for new overrides cannot relax a saved ceiling."""
+        assert resolve_approval_window(account=_account(cap=60)).seconds == 60
 
     def test_existing_short_workflow_timeout_is_not_lengthened(self):
         """A deployed workflow with a 1 second timeout keeps it. Raising it to
@@ -112,7 +161,7 @@ class TestApprovalWindowResolution:
             flow=SimpleNamespace(approval_window_seconds=-1),
             workflow=SimpleNamespace(timeout_seconds=None),
         )
-        assert window.seconds == 300
+        assert window.seconds == 86400
         assert window.source == "default"
 
     def test_describe_names_the_setting(self):

@@ -15,6 +15,7 @@ import {
   nothing,
   type TemplateResult,
 } from 'lit';
+import './answer-window';
 import { customElement, property, state } from 'lit/decorators.js';
 import { ref } from 'lit/directives/ref.js';
 import type SlTextarea from '@shoelace-style/shoelace/dist/components/textarea/textarea.js';
@@ -157,8 +158,8 @@ const PROJECT_TRACKER_ERROR =
 const PROJECT_CONFLICT_ERROR =
   'Enter the IDs to keep or clear the field to remove both filters.';
 
-/** Matches the API `approval_window_seconds` constraint `ge=60, le=2592000`. */
-export const APPROVAL_WINDOW_MIN_SECONDS = 60;
+/** Matches the API `approval_window_seconds` constraint `ge=300, le=2592000`. */
+export const APPROVAL_WINDOW_MIN_SECONDS = 300;
 export const APPROVAL_WINDOW_MAX_SECONDS = 2592000;
 
 /**
@@ -567,9 +568,14 @@ export class PreloopFlowForm extends LitElement {
       }
 
       /* Amount and unit are one setting, so they sit on one line. */
+      .approval-window-field,
+      answer-window {
+        grid-column: 1 / -1;
+      }
+
       .approval-window-field {
         display: grid;
-        grid-template-columns: 2fr 1fr;
+        grid-template-columns: minmax(0, 2fr) minmax(125px, 1fr);
         gap: var(--sl-spacing-small);
         align-items: end;
       }
@@ -3132,8 +3138,8 @@ export class PreloopFlowForm extends LitElement {
     ) {
       await this.failField(
         'sl-input[name="approval_window_amount"]',
-        'Approval window must be between 1 minute and 30 days, or blank for ' +
-          'the deployment default.'
+        'Approval window must be between 5 minutes and 30 days, or blank for ' +
+          'the route or account setting.'
       );
       return;
     }
@@ -8286,7 +8292,7 @@ export class PreloopFlowForm extends LitElement {
                 label="Approval window"
                 min="1"
                 step="1"
-                placeholder="Default (5 minutes)"
+                placeholder="Inherit"
                 .value=${
                   this.approvalWindowAmount == null
                     ? ''
@@ -8309,12 +8315,14 @@ export class PreloopFlowForm extends LitElement {
               </sl-select>
             </div>
             <p class="approval-window-help">
-              How long a human has to answer a question or approval this flow
-              raises (1 minute to 30 days). While the question is outstanding
-              the execution is parked: no container, no runner, and the
-              execution timeout above is paused. Leave blank for the deployment
-              default of 5 minutes.
+              Choose 5 minutes to 30 days. The execution timeout is paused while
+              the run is parked. Leave blank to use each request's route, then
+              the account setting.
             </p>
+            <answer-window
+              scope="flow"
+              .seconds=${this.composedApprovalWindowSeconds()}
+            ></answer-window>
 
             <sl-input
               type="number"

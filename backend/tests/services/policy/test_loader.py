@@ -549,7 +549,7 @@ tools:
         rule = next(row for row in document["approval_routes"] if row["name"] == name)
         assert rule["close_on_decline"] is expected
 
-    @pytest.mark.parametrize(("stored", "expected"), [(5, 30), (604800, 86400)])
+    @pytest.mark.parametrize(("stored", "expected"), [(5, 300), (2592001, 2592000)])
     def test_legacy_out_of_range_timeout_round_trips(
         self,
         db_session: Session,

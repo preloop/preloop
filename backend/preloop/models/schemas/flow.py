@@ -2342,13 +2342,13 @@ class FlowBase(BaseModel):
     )
     approval_window_seconds: Optional[int] = Field(
         default=None,
-        ge=60,
+        ge=300,
         le=2592000,
         description=(
             "How long a human has to answer an approval or question raised by "
-            "an execution of this flow, in seconds (60s to 30 days). Leave "
+            "an execution of this flow, in seconds (5 minutes to 30 days). Leave "
             "unset to use the approval route's timeout, then the "
-            "deployment default (300s). While the request is outstanding the "
+            "account setting. While the request is outstanding the "
             "execution is parked (WAITING_FOR_HUMAN): it holds no container "
             "and no runner, and the decision resumes it, so a window measured "
             "in days costs calendar time only."
@@ -2642,6 +2642,9 @@ class FlowCommitTriggerSkip(BaseModel):
 
 
 class FlowResponse(FlowBase):
+    # A legacy flow with a shorter override must remain readable and editable.
+    approval_window_seconds: Optional[int] = None
+
     @field_validator("git_clone_config", mode="before")
     @classmethod
     def primary_checkout_only(cls, value: Any) -> Any:

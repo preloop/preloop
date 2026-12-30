@@ -564,13 +564,13 @@ func TestPermissionCheckTimeoutFor(t *testing.T) {
 	t.Parallel()
 
 	got := permissionCheckTimeoutFor(permissionHookCredential{TimeoutSeconds: 600})
-	want := 600*time.Second + permissionCheckHTTPHeadroom
+	want := 570*time.Second + permissionCheckHTTPHeadroom
 	if got != want {
 		t.Fatalf("timeout = %v, want %v", got, want)
 	}
 
 	got = permissionCheckTimeoutFor(permissionHookCredential{})
-	want = time.Duration(maxApprovalWorkflowTimeoutSeconds)*time.Second + permissionCheckHTTPHeadroom
+	want = 570*time.Second + permissionCheckHTTPHeadroom
 	if got != want {
 		t.Fatalf("default timeout = %v, want %v", got, want)
 	}
@@ -1786,6 +1786,40 @@ func TestLegacyClaudeHookRegistrationFallback(t *testing.T) {
 			data, err := os.ReadFile(path)
 			if err != nil || string(data) != original {
 				t.Fatal("legacy settings changed")
+			}
+		})
+	}
+}
+
+func TestHookWaitIndependentOfPerson(t *testing.T) {
+	for _, source := range []string{permissionSourceClaudeCode, permissionSourceCodexCLI} {
+		if got := approvalHookWaitBudgetSeconds(source, 86400); got > 570 {
+			t.Errorf("%s holds the command for %d seconds", source, got)
+		}
+	}
+}
+
+func TestPermissionHookPendingStopsOnlyThisInvocation(t *testing.T) {
+	for _, source := range []string{permissionSourceCodexCLI, permissionSourceClaudeCode} {
+		t.Run(source, func(t *testing.T) {
+			home := t.TempDir()
+			testenv.SetHome(t, home)
+			const reason = "Still waiting for a person. Continue with other work."
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_ = json.NewEncoder(w).Encode(permissionCheckResponse{
+					Decision: "deny", Reason: reason, ReasonCode: "approval_pending", RequestID: "example",
+				})
+			}))
+			defer server.Close()
+			writeTestPermissionCredential(t, home, source, permissionHookCredential{
+				BaseURL: server.URL, Token: "agt_test", Source: source,
+			})
+			decision := resolvePermissionDecision(source, []byte(`{"tool_name":"Bash","tool_input":{"command":"ls"}}`), false)
+			if !decision.Pending || decision.Behavior != "deny" || decision.Reason != reason {
+				t.Fatalf("unexpected hook result: %+v", decision)
+			}
+			if renderHookDecision(source, decision)["systemMessage"] != reason {
+				t.Error("a pending request must not be presented as a rejection")
 			}
 		})
 	}

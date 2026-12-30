@@ -834,7 +834,7 @@ class AgentPermissionCheckRequest(BaseModel):
         None,
         description=(
             "Id the hook proposes for an approval this call may create, so it "
-            "can expire that approval through POST /approvals/{id}/expire when "
+            "can end its wait through POST /approvals/{id}/expire when "
             "its own deadline passes. Ignored when the id is taken."
         ),
     )
@@ -1587,8 +1587,9 @@ async def _agent_permission_check(
         elif updated_input is not None:
             reason = changes_note or reason
             payload = payload.model_copy(update={"tool_input": updated_input})
+    pending = decision == "pending"
     parked = decision == "park"
-    if parked:
+    if parked or pending:
         decision = "deny"
     # No approval workflow exists: the host agent's own prompt decides.
     released = decision == "release"
@@ -1663,7 +1664,7 @@ async def _agent_permission_check(
             )
         )
     outcome, decided_by = None, None
-    if request_id and not parked:
+    if request_id and not parked and not pending:
         outcome, decided_by = await run_db_off_loop(
             lambda: _native_approval_details(identity, request_id)
         )
@@ -1673,7 +1674,7 @@ async def _agent_permission_check(
             or (outcome.status == "expired") != timed_out
         ):
             outcome, decided_by = None, None
-    reason_code = None
+    reason_code = "approval_pending" if pending else None
     if released and reason == CLAUDE_CODE_PROMPTS_RELEASE_REASON:
         reason_code = "claude_code_prompts_terminal"
     elif released and reason == CLAUDE_CODE_PROMPTS_OLD_CLI_REASON:
@@ -1885,12 +1886,12 @@ async def expire_approval_by_hook(
     payload: ApprovalExpireRequest,
     authorization: Optional[str] = Header(None),
 ) -> ApprovalExpireResponse:
-    """Expire an approval whose permission hook stopped waiting.
+    """Release a permission hook while leaving the approval open.
 
     The hook proposes the approval id on permission-check, so it can name the
     request even while that call is still held. Only the agent (or key) that
-    raised the approval may expire it. A pending request becomes ``expired``
-    and is broadcast, so no surface keeps offering Approve or Deny.
+    raised the approval may report the end of its wait. The returned status
+    stays pending until the person decides or their own deadline passes.
     """
     if not authorization or not authorization.lower().startswith("bearer "):
         raise HTTPException(
@@ -1918,8 +1919,11 @@ async def expire_approval_by_hook(
         updated = await service.expire_request(
             approval_id, reason=payload.reason, detail=detail
         )
-        # Read while the session is open: a decision that landed first leaves
-        # the row expired, and nothing can load it afterwards.
+        # A retry and a hook reporting its deadline can observe the same
+        # approval. Only one can take the native grant.
+        from preloop.services import session_grant
+
+        session_call = session_grant.is_session_call(updated)
         comment = agent_visible_comment(updated) if updated is not None else None
         final_status = updated.status if updated is not None else None
     if final_status is None:
@@ -1931,6 +1935,20 @@ async def expire_approval_by_hook(
         lambda: _native_approval_details(identity, str(approval_id))
     )
     updated_input, changes_note = None, None
+    if (
+        final_status == "approved"
+        and session_call
+        and not await run_db_off_loop(
+            lambda: session_grant.taken_by_waiting_call(
+                account_id=identity.account_id, request_id=approval_id
+            )
+        )
+    ):
+        final_status, comment, outcome = (
+            "cancelled",
+            "Approval already used or unavailable.",
+            None,
+        )
     if final_status == "approved":
         refusal, updated_input, changes_note = await _changed_call(
             identity,

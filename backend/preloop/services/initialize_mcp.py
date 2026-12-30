@@ -882,6 +882,7 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                     payload = None
                 if isinstance(payload, dict) and payload.get("status") in (
                     "pending_approval",
+                    "question_open",
                     # The execution is being parked: this is not a denial, and
                     # the payload tells the agent to stop rather than poll.
                     "parked_for_human",

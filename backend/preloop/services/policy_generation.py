@@ -124,7 +124,7 @@ sensitive_data:
 UNSEEN_TOOLS_APPROVAL_EXAMPLE = """\
 approval_routes:
   - name: unseen-tool-review
-    timeout_seconds: 300
+    timeout_seconds: null
 sensitive_data:
   rules:
     - id: <mcp-server-name>-unseen-tools
@@ -1494,7 +1494,7 @@ No markdown fences, no explanation.
   `approver_users` / `approver_teams`.
 - If the user describes async behaviour, set `async_approval: true`.
 - If the user mentions justification, set `justification: required`.
-- Fill in sensible `timeout_seconds` (default 300).
+- Leave `timeout_seconds` null to inherit the account setting.
 - `defaults.unknown_tools` governs unmatched MCP calls: allow (the
   backward-compatible default), deny, or require_approval. For require_approval,
   set `defaults.default_approval_route` to a defined route name.
