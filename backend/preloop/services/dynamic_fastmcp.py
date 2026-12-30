@@ -1009,6 +1009,12 @@ async def _prepare_grant_dispatch(
                 "owner_kind": "server",
                 "owner_id": str(server.id),
             }
+            version = None
+            per_member = getattr(server, "connection_mode", "shared") == "per_member"
+            if per_member:
+                auth, identity, version = select_connection(db, server, caller)
+            if check_justification and caller is not None:
+                _check_proxy_justification(db, caller, tool_name, server)
             local = {}
             if server.transport == "runner":
                 machine = runner_mcp.target(db, server, caller)
@@ -1017,12 +1023,6 @@ async def _prepare_grant_dispatch(
                 identity["runner_session"] = hashlib.sha256(
                     (machine.connection or "offline").encode()
                 ).hexdigest()
-            version = None
-            per_member = getattr(server, "connection_mode", "shared") == "per_member"
-            if per_member:
-                auth, identity, version = select_connection(db, server, caller)
-            if check_justification and caller is not None:
-                _check_proxy_justification(db, caller, tool_name, server)
             if not per_member:
                 auth = deepcopy(server.auth_config)
             auth_type = server.auth_type
