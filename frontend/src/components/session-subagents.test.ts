@@ -184,6 +184,23 @@ describe('session-subagents', () => {
     expect(old.textContent).not.to.include('Another member or unassigned');
   });
 
+  it('names the local owner when only the parent has a takeover', async () => {
+    const child = row('child', 'Inspect', {
+      source: 'codex',
+      owner_name: 'You',
+      same_owner_as_parent: true,
+      same_controller_as_parent: false,
+      parent: { id: 'root', title: 'Review' },
+    });
+    child.control.controller = 'local';
+    const details = await fixture(
+      html`<div>${sessionFacts(child, undefined, false)}</div>`
+    );
+    expect(details.textContent).not.to.include('Owner');
+    expect(details.textContent).to.include('In control');
+    expect(details.textContent).to.include('You');
+  });
+
   it('folds subagents inside the parent row and links a lone one back', async () => {
     const table = await fixture<SessionTable>(
       html`<session-table

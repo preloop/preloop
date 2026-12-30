@@ -1466,6 +1466,15 @@ describe('session-case-view', () => {
     expect(facts.join(' · ')).not.to.contain('4729h');
     expect(facts).to.include('197 days');
     expect(facts.join(' · ')).not.to.contain('Control unknown');
+    expect(facts).not.to.include('You');
+    expect(
+      sessionFacts(
+        row({
+          conversation_id: ID,
+          control: { ...row().control, controller: 'unknown' },
+        })
+      )
+    ).to.include('You');
     expect(caseDuration(26 * 3600 + 120)).to.equal('1d 2h');
     expect(caseDuration(3700)).to.equal('1h 1m');
     expect(retentionText(undefined)).not.to.equal('Retention unavailable');

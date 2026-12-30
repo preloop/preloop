@@ -6,7 +6,7 @@ import type {
   SessionSearchSnippet,
 } from '../types';
 import type { SessionRow } from '../session-reader-api';
-import { sessionOwner } from '../utils/session-labels';
+import { sessionController, sessionOwner } from '../utils/session-labels';
 import { sessionTitle } from '../utils/session-title';
 import {
   sessionCaseHref,
@@ -25,6 +25,8 @@ export function sessionFacts(
   costs: boolean
 ): TemplateResult {
   const c = row.control;
+  const owner = row.same_owner_as_parent ? null : sessionOwner(row);
+  const controller = sessionController(row);
   const more = extra?.items.find((s) => s.id === row.runtime_session_id);
   const related = extra?.related_sessions ?? [];
   const tokens = more?.token_usage;
@@ -44,13 +46,8 @@ export function sessionFacts(
     ['Last exchange', formatAbsoluteTime(row.last_exchange_at) || 'Unreported'],
     ['Requests', row.request_count],
     ['Cost', permitted ? sessionPrice(row) : null],
-    ['Owner', row.same_owner_as_parent ? null : sessionOwner(row)],
-    [
-      'In control',
-      row.same_controller_as_parent || row.controller_name === sessionOwner(row)
-        ? null
-        : row.controller_name,
-    ],
+    ['Owner', owner],
+    ['In control', controller === owner ? null : controller],
     [
       row.conversation_id || row.source === 'flow_execution'
         ? 'Runner'
