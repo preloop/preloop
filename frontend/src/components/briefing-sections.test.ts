@@ -198,6 +198,31 @@ describe('Home Briefing sections', () => {
     invalidateApiCaches();
   });
 
+  it('shows request-only Activity without adding traffic to Connections', async () => {
+    answers.activity = () =>
+      json(section('activity', { visible: false, details: {} }));
+    const el = await mount();
+    const root = el.shadowRoot!;
+    expect(
+      root.querySelector('[data-section=activity] .figure')?.textContent
+    ).to.contain('3 requests');
+    expect(
+      root.querySelector('[data-section=gateway] .name')?.textContent
+    ).to.equal('Connections');
+    expect(
+      root.querySelector('[data-section=gateway] .figure')?.textContent
+    ).to.contain('1 active key');
+    expect(root.querySelector('[data-section=gateway] svg.trend')).not.to.exist;
+  });
+
+  it('keeps gateway results out of Activity after a scope change', async () => {
+    answers.gateway = () => json(section('gateway', { scope: 'x'.repeat(64) }));
+    const el = await mount();
+    expect(el.shadowRoot!.querySelector('briefing-activity')?.gateway).to.equal(
+      undefined
+    );
+  });
+
   it('marks a row that needs a person, keeps the order and acts in place', async () => {
     answers.usage = () =>
       json(
@@ -291,10 +316,13 @@ describe('Home Briefing sections', () => {
     expect(Boolean(button('compliance'))).to.equal(false);
     expect(Boolean(row('compliance').querySelector('.mark'))).to.equal(false);
     // See cause opens the row where it stands, for this visit only.
-    button('gateway')!.click();
+    expect(button('gateway')).not.to.exist;
+    button('activity')!.click();
     await waitUntil(
       () =>
-        row('gateway').querySelector('briefing-gateway')?.shadowRoot
+        row('activity')
+          .querySelector('briefing-activity')
+          ?.shadowRoot?.querySelector('briefing-gateway')?.shadowRoot
           ?.activeElement?.id === 'causes'
     );
     expect(patches).to.deep.equal([]);
@@ -504,7 +532,7 @@ describe('Home Briefing sections', () => {
     await waitUntil(() =>
       el
         .shadowRoot!.querySelector('.notice')
-        ?.textContent?.includes('Could not remember Gateway')
+        ?.textContent?.includes('Could not remember Connections')
     );
     expect(
       el

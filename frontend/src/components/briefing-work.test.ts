@@ -172,6 +172,55 @@ describe('Home Activity and Delivery bodies', () => {
       ...extra,
     }) as unknown as BriefingSection;
 
+  it('aligns rolling account requests with calls and visible sessions for keyboard inspection', async () => {
+    const gateway = {
+      ...base,
+      buckets: [new Date(Date.parse(at) - 1).toISOString(), at],
+      details: {
+        planes: {
+          model: {
+            requests: 120,
+            failed: 1,
+            requests_series: [60, 60],
+            failed_series: [1, 0],
+          },
+        },
+      },
+    };
+    const data = activity([], {
+      details: {
+        counts: { calls: 10, errors: 1, work: 0 },
+        histogram: {
+          calls: [2, 8],
+          errors: [1, 0],
+          work: [0, 0],
+          sessions: [null, 0],
+        },
+      },
+    });
+    const el = await fixture<BriefingActivity>(
+      html`<briefing-activity
+        .data=${data}
+        .gateway=${gateway}
+      ></briefing-activity>`
+    );
+    const root = el.shadowRoot!;
+    const slider = root.querySelector('input[type=range]') as HTMLInputElement;
+    expect(root.querySelectorAll('svg.danger')).to.have.length(2);
+    expect(slider.getAttribute('aria-valuetext')).to.include('Sessions 0');
+    slider.focus();
+    slider.value = '0';
+    slider.dispatchEvent(new Event('input'));
+    const reading = slider.getAttribute('aria-valuetext')!;
+    expect(reading).to.include('Model requests 60 · Failed 1');
+    expect(reading).to.include('Tool call failure rate 50%');
+    expect(reading).to.include('Sessions Not measured');
+    expect(root.querySelector('output')!.textContent).to.equal(reading);
+    expect(
+      root.querySelector('rect')!.getBoundingClientRect().width
+    ).to.be.at.most(21.1);
+  });
+
   const leanActivity = () =>
     activity([item({})], {
       details: {
@@ -209,7 +258,7 @@ describe('Home Activity and Delivery bodies', () => {
     const root = el.shadowRoot!;
     expect(root.textContent).to.contain('14 calls');
     expect(root.textContent).not.to.contain('0 sessions');
-    expect(root.querySelector('pulse-histogram')).to.exist;
+    expect(root.querySelector('figure.series')).to.exist;
     expect(fetch.called).to.be.false;
     totalsButton(root).click();
     totalsButton(root).click();
@@ -443,7 +492,7 @@ describe('Home Activity and Delivery bodies', () => {
         a.textContent!.trim()
       )
     ).to.deep.equal(['Open audit log']);
-    expect(root.querySelector('pulse-histogram')).to.exist;
+    expect(root.querySelector('figure.series')).to.exist;
     // The failed run is marked and keeps its estimated cost.
     expect(root.querySelector('.what.failed')!.textContent).to.contain(
       'Nightly check run failed'
@@ -576,11 +625,14 @@ describe('Home Activity and Delivery bodies', () => {
     )!;
     show.value = 'errors';
     show.dispatchEvent(new Event('change'));
-    await waitUntil(() => root.querySelector('pulse-histogram'));
-    const chart = root.querySelector('pulse-histogram') as HTMLElement & {
-      series: { values: (number | null)[] }[];
-    };
-    expect(chart.series[0].values).to.deep.equal([5, 15]);
+    await waitUntil(() =>
+      root
+        .querySelector('figure.series title')
+        ?.textContent?.includes('Errors 5')
+    );
+    expect(
+      root.querySelectorAll('figure.series title')[1].textContent
+    ).to.contain('Errors 15');
   });
 
   it('offers Clear filters when nothing matches', async () => {
@@ -841,7 +893,7 @@ describe('Home Activity and Delivery bodies', () => {
     kind.value = 'session';
     kind.dispatchEvent(new Event('change'));
     await waitUntil(() => root.querySelector('[role=alert]'));
-    expect(root.querySelectorAll('pulse-histogram')).to.have.length(0);
+    expect(root.querySelectorAll('figure.series')).to.have.length(0);
     expect(root.textContent).not.to.contain('14 calls');
   });
   it('keeps the open evidence in place until the reader accepts a prepend', async () => {

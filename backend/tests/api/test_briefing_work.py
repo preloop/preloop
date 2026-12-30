@@ -99,6 +99,7 @@ def test_activity(
         "calls",
         "errors",
         "failed_runs",
+        "sessions",
     }
     assert lean["items"] == data["items"][:1]
     # The presentation option does not change membership or invalidate cursors.
@@ -746,6 +747,7 @@ def test_activity_held_call_resolution(
         db_session, test_user, "scope", None, {"audit"}, InboxAccess(), "24h", now
     )
     result = activity(read, "tool", None, "all")
+    assert "sessions" not in result.details["histogram"]
     assert result.headline == 4
     assert result.details["counts"]["errors"] == 1
     assert {row["subject"]: row["status"] for row in result.items} == {
@@ -795,6 +797,13 @@ def test_activity_session_ancestry(
     assert data["details"]["counts"]["sessions"] == 1
     assert sum(value or 0 for value in data["details"]["histogram"]["total"]) == 1
     assert [item["id"] for item in data["items"]] == [str(visible.id)]
+    _audit(db_session, account, "tool_call", "executed", now, {}, "example")
+    db_session.flush()
+    lean = client.get(
+        ROOT + "activity?range=30d", headers={"X-Preloop-Lean-Activity": "1"}
+    ).json()
+    assert lean["details"]["totals_deferred"]
+    assert sum(n or 0 for n in lean["details"]["histogram"]["sessions"]) == 1
 
 
 def test_activity_preview_keeps_ties_and_full_counts(

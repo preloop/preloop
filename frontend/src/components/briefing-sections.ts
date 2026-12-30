@@ -36,6 +36,7 @@ import {
   deliveryText,
   gatewayText,
   inventoryText,
+  plural,
   RANGE_LABEL,
   trendLabel,
   usageText,
@@ -84,7 +85,7 @@ const NAMES: Record<BriefingSectionId, string> = {
   activity: 'Activity',
   delivery: 'Delivery',
   compliance: 'Compliance',
-  gateway: 'Gateway',
+  gateway: 'Connections',
   inventory: 'Inventory',
 };
 
@@ -103,7 +104,7 @@ const MEASURE: Record<BriefingSectionId, string> = {
   activity: 'Tool calls',
   delivery: 'Outputs',
   compliance: 'Checks with findings',
-  gateway: 'Requests',
+  gateway: 'Active keys',
   inventory: 'Count',
 };
 
@@ -161,7 +162,7 @@ export interface BriefingUpdate {
 }
 
 /**
- * Home's six operator sections on one surface with hairlines. Each closed
+ * Home's closed sections share a surface. Each open section stands alone. Each closed
  * row is one disclosure button: icon and name, one tabular headline, a
  * static trend line and one sentence. Opening a row leaves its header in
  * place and shows the body under it. Each section reads independently,
@@ -239,11 +240,38 @@ export class BriefingSections extends LitElement {
         list-style: none;
         margin: 0;
         padding: 0;
+      }
+      ul.rows > li {
         background: var(--console-surface);
+      }
+      ul.rows > li:first-child,
+      ul.rows > li:has(.line.open),
+      ul.rows > li:has(.line.open) + li {
+        border-start-start-radius: var(--sl-border-radius-large);
+        border-start-end-radius: var(--sl-border-radius-large);
+      }
+      ul.rows > li:last-child,
+      ul.rows > li:has(+ li .line.open) {
+        border-end-start-radius: var(--sl-border-radius-large);
+        border-end-end-radius: var(--sl-border-radius-large);
+      }
+      ul.rows > li:has(.line.open) {
+        margin-block: var(--sl-spacing-medium);
         border-radius: var(--sl-border-radius-large);
       }
       ul.rows > li + li {
         border-top: 1px solid var(--console-hairline);
+      }
+      ul.rows > li:has(.line.open),
+      ul.rows > li:has(.line.open) + li {
+        border-top: none;
+      }
+      .line.open {
+        border-bottom: 1px solid var(--sl-color-neutral-300);
+        margin-bottom: var(--sl-spacing-small);
+      }
+      .line.open .name {
+        color: var(--console-link-color);
       }
       button.head,
       .manage .cells {
@@ -543,6 +571,7 @@ export class BriefingSections extends LitElement {
     this.notice = '';
     const requested = this.pinned?.tab;
     if (
+      requested === 'gateway' ||
       requested === 'activity' ||
       requested === 'delivery' ||
       requested === 'inventory'
@@ -770,10 +799,7 @@ export class BriefingSections extends LitElement {
       .map((r) => r?.as_of)
       .filter((v): v is string => !!v)
       .sort();
-    const manage = this.manageDelivery;
-    const shown = permitted.filter((id) =>
-      rowShown(id, this.reads[id], this.status[id], manage)
-    ).length;
+    const shown = permitted.filter((id) => this.shown(id)).length;
     this.hidden = settled && shown === 0;
     this.dispatchEvent(
       new CustomEvent<BriefingUpdate>('briefing-updated', {
@@ -784,6 +810,15 @@ export class BriefingSections extends LitElement {
     );
   }
 
+  private get traffic(): BriefingSection<GatewayDetails> | undefined {
+    const gateway = this.reads.gateway;
+    return gateway?.visible &&
+      gateway.scope === this.reads.activity?.scope &&
+      gateway.range === this.range
+      ? (gateway as BriefingSection<GatewayDetails>)
+      : undefined;
+  }
+
   private text(id: BriefingSectionId, read: AnyRead): RowText {
     switch (id) {
       case 'usage':
@@ -792,10 +827,29 @@ export class BriefingSections extends LitElement {
           this.unit,
           this.rights(read as BriefingSection<UsageDetails>)
         );
-      case 'activity':
-        return activityText(
+      case 'activity': {
+        const feed = activityText(
           read as unknown as BriefingSection<ActivityDetails, ActivityItem>
         );
+        const traffic = this.traffic;
+        const model = traffic?.details.planes?.model;
+        if (!traffic || !model?.requests) return feed;
+        const summary = gatewayText(traffic);
+        return {
+          headline: read.visible
+            ? feed.headline
+            : plural(model.requests, 'request'),
+          sentence: [
+            feed.action ? feed.sentence : '',
+            model.failed
+              ? summary.sentence
+              : plural(model.requests, 'model request') + '.',
+          ]
+            .join(' ')
+            .trim(),
+          action: summary.action ?? feed.action,
+        };
+      }
       case 'delivery':
         return deliveryText(
           read as unknown as BriefingSection<DeliveryDetails, DeliveryItem>
@@ -805,8 +859,23 @@ export class BriefingSections extends LitElement {
           read as unknown as BriefingSection<ComplianceDetails, ComplianceItem>,
           (item) => this.checkFix(item, read)
         );
-      case 'gateway':
-        return gatewayText(read as BriefingSection<GatewayDetails>);
+      case 'gateway': {
+        const { active_keys, planes } = (
+          read as BriefingSection<GatewayDetails>
+        ).details;
+        return {
+          headline:
+            active_keys == null
+              ? ''
+              : active_keys + ' active ' + (active_keys === 1 ? 'key' : 'keys'),
+          sentence: [
+            planes?.model ? 'Model gateway' : '',
+            planes?.tool ? 'Tool firewall' : '',
+          ]
+            .filter(Boolean)
+            .join(' · '),
+        };
+      }
       default:
         return inventoryText(read as BriefingSection<InventoryDetails>);
     }
@@ -865,7 +934,10 @@ export class BriefingSections extends LitElement {
         ?.showFailures();
     else
       await this.renderRoot
-        .querySelector<BriefingGateway>('briefing-gateway')
+        .querySelector('briefing-activity')
+        ?.shadowRoot?.querySelector<BriefingGateway>(
+          'briefing-gateway[traffic]'
+        )
         ?.showCauses();
   }
 
@@ -910,6 +982,7 @@ export class BriefingSections extends LitElement {
         ></briefing-usage>`;
       case 'activity':
         return html`<briefing-activity
+          .gateway=${this.traffic}
           .selection=${this.pinned?.tab === id ? this.pinned.filters.options : undefined}
           .agentCount=${(this.reads.inventory?.details as InventoryDetails | undefined)?.counts?.agents ?? 0}
           @feed-summary=${(e: CustomEvent<AnyRead>) => (this.filtered = { ...this.filtered, activity: e.detail })}
@@ -947,10 +1020,17 @@ export class BriefingSections extends LitElement {
     }
   }
 
+  private shown(id: BriefingSectionId): boolean {
+    return (
+      (id === 'activity' && !!this.traffic?.details.planes?.model?.requests) ||
+      rowShown(id, this.reads[id], this.status[id], this.manageDelivery)
+    );
+  }
+
   private row(id: BriefingSectionId) {
     const status = this.status[id];
     const read = this.reads[id];
-    if (!rowShown(id, read, status, this.manageDelivery)) return nothing;
+    if (!this.shown(id)) return nothing;
     if (status === 'error' && !read?.visible)
       return html`<li data-section=${id}>
         <div class="row-error" role="alert">
@@ -986,16 +1066,20 @@ export class BriefingSections extends LitElement {
     };
     const body = `briefing-body-${id}`;
     const series =
-      id === 'usage'
-        ? usageSeries(read as BriefingSection<UsageDetails>, this.unit)
-        : summary.series;
+      id === 'gateway'
+        ? undefined
+        : id === 'activity' && !read.visible
+          ? this.traffic?.series
+          : id === 'usage'
+            ? usageSeries(read as BriefingSection<UsageDetails>, this.unit)
+            : summary.series;
     const measure =
       id === 'usage' && this.unit === 'tokens'
         ? 'Tokens'
-        : id === 'activity' && summary.unit === 'cases'
-          ? 'Cases'
-          : id === 'gateway' && read.unit === 'calls'
-            ? 'Tool calls'
+        : id === 'activity' && !read.visible
+          ? 'Model requests'
+          : id === 'activity' && summary.unit === 'cases'
+            ? 'Cases'
             : MEASURE[id];
     if (
       id === 'delivery' &&
@@ -1037,7 +1121,7 @@ export class BriefingSections extends LitElement {
               text.sub ? html`<span class="sub">${text.sub}</span>` : nothing
             }</span
           >
-          ${renderTrend(series, id === 'usage' ? usageChartLabel(read as BriefingSection<UsageDetails>, this.unit) : trendLabel(measure, series, read.range))}
+          ${id === 'gateway' ? html`<span aria-hidden="true"></span>` : renderTrend(series, id === 'usage' ? usageChartLabel(read as BriefingSection<UsageDetails>, this.unit) : trendLabel(measure, series, read.range))}
           <span class="sentence" id=${`say-${id}`}
             >${text.action ? html`<span class="mark" role="img" aria-label="Needs attention"></span>` : nothing}${text.sentence}</span
           >
