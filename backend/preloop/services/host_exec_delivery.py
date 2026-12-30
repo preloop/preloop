@@ -26,7 +26,8 @@ from __future__ import annotations
 
 import logging
 import posixpath
-from typing import Any, Dict, List, Optional
+from functools import partial
+from typing import Any, Dict, List, NamedTuple, Optional
 from uuid import UUID
 
 from sqlalchemy.orm import Session
@@ -300,26 +301,35 @@ def build_host_exec_publication(
     return plan
 
 
-async def hydrate_host_exec_job(db: Session, job: Dict[str, Any]) -> Dict[str, Any]:
-    """Add transient MCP and checkout inputs to a host-exec lease copy.
+class _HostLease(NamedTuple):
+    """What the database step of a host lease hands to the checkout step."""
+
+    execution: Any
+    flow: Any
+    hydrated: Dict[str, Any]
+    publishes: bool
+    continuation: bool
+    read_only: bool
+
+
+def _prepare_host_lease(db: Session, job: Dict[str, Any]) -> _HostLease:
+    """Validate a host lease and mint its MCP token.
+
+    Blocking: minting waits for the account row lock, so an event loop must
+    never run this directly.
 
     Args:
         db: Database session.
         job: Persisted host-exec lease (never modified).
 
     Returns:
-        A copy of ``job`` with ``host_exec_mcp`` and ``host_exec_checkout``
-        when the flow uses them.
+        The rows and the lease copy, before its checkout is added.
 
     Raises:
-        HostExecDeliveryError: When the execution or flow is gone, the flow
-            now asks for something a host cannot run, or a required input
-            cannot be prepared.
+        HostExecDeliveryError: When the lease cannot run on a host.
     """
-    from preloop.services.flow_orchestrator import FlowExecutionOrchestrator
     from preloop.services.flow_runtime_token import create_flow_runtime_token
     from preloop.services.host_exec import host_exec_unavailable_reason
-    from preloop.services.repository_binding import RepositoryBindingError
 
     try:
         execution_id = UUID(str(job.get("execution_id")))
@@ -407,6 +417,34 @@ async def hydrate_host_exec_job(db: Session, job: Dict[str, Any]) -> Dict[str, A
                 "Could not mint the flow's MCP token for the host runner"
             )
         hydrated["host_exec_mcp"] = {"token": token}
+    return _HostLease(execution, flow, hydrated, publishes, continuation, read_only)
+
+
+async def hydrate_host_exec_job(db: Session, job: Dict[str, Any]) -> Dict[str, Any]:
+    """Add transient MCP and checkout inputs to a host-exec lease copy.
+
+    Args:
+        db: Database session.
+        job: Persisted host-exec lease (never modified).
+
+    Returns:
+        A copy of ``job`` with ``host_exec_mcp`` and ``host_exec_checkout``
+        when the flow uses them.
+
+    Raises:
+        HostExecDeliveryError: When the execution or flow is gone, the flow
+            now asks for something a host cannot run, or a required input
+            cannot be prepared.
+    """
+    from preloop.api.loop_safety import run_db_off_loop
+    from preloop.services.flow_orchestrator import FlowExecutionOrchestrator
+    from preloop.services.host_exec_publication import HOST_PUBLICATION_LEASE_KEY
+    from preloop.services.read_only_review import HOST_READ_ONLY_LEASE_KEY
+    from preloop.services.repository_binding import RepositoryBindingError
+
+    execution, flow, hydrated, publishes, continuation, read_only = (
+        await run_db_off_loop(partial(_prepare_host_lease, db, job), session=db)
+    )
 
     clone = flow.git_clone_config
     if isinstance(clone, dict) and clone.get("enabled"):
@@ -450,9 +488,14 @@ async def hydrate_host_exec_job(db: Session, job: Dict[str, Any]) -> Dict[str, A
     from preloop.models.crud.execution_credentials import register
     from preloop.utils.execution_credentials import credential_values
 
-    crud_flow_execution.record_configuration(db, execution.id, flow, "runner_delivery")
-    register(db, execution.id, credential_values(hydrated))
-    db.commit()
+    def record() -> None:
+        crud_flow_execution.record_configuration(
+            db, execution.id, flow, "runner_delivery"
+        )
+        register(db, execution.id, credential_values(hydrated))
+        db.commit()
+
+    await run_db_off_loop(record, session=db)
     return hydrated
 
 
