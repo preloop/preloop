@@ -1,3 +1,5 @@
+import './notification-policy';
+import type { NotificationPolicy } from '../types';
 import '@shoelace-style/shoelace/dist/components/switch/switch.js';
 import { LitElement, css, html, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
@@ -15,6 +17,7 @@ import { getConsoleReaderIdentity } from '../utils/console-auth-identity';
 export class QuestionDefaultsSetting extends LitElement {
   /** False for a reader who may see the setting but not change it. */
   @property({ type: Boolean }) editable = true;
+  @state() private alerts: NotificationPolicy | null = null;
   @state() private allowed?: boolean;
   @state() private saving = false;
   @state() private message = '';
@@ -53,8 +56,10 @@ export class QuestionDefaultsSetting extends LitElement {
       if (
         generation === this.generation &&
         reader === getConsoleReaderIdentity()
-      )
+      ) {
         this.allowed = defaults.question_defaults_on_timeout === true;
+        this.alerts = defaults.notification_policy ?? null;
+      }
     } catch {
       if (generation === this.generation)
         this.message = 'Could not load the account setting for questions.';
@@ -88,12 +93,42 @@ export class QuestionDefaultsSetting extends LitElement {
     }
   }
 
+  private async savePolicy(event: CustomEvent<NotificationPolicy>) {
+    const generation = this.generation;
+    if (this.saving || !this.editable) return;
+    this.saving = true;
+    try {
+      const { defaults } = await updateAccountGovernanceDefaults({
+        notification_policy: event.detail,
+      });
+      if (generation !== this.generation) return;
+      this.alerts = defaults.notification_policy ?? null;
+      this.message = 'Saved for the account.';
+    } catch {
+      if (generation === this.generation) {
+        (
+          event.target as import('./notification-policy').NotificationPolicyEditor
+        ).value = this.alerts;
+        this.message = 'Could not save notification settings.';
+      }
+    } finally {
+      if (generation === this.generation) this.saving = false;
+    }
+  }
+
   render(): unknown {
     if (this.allowed === undefined)
       return this.message
         ? html`<small role="status">${this.message}</small>`
         : nothing;
-    return html`<sl-switch
+    return html`<h4>Account defaults</h4>
+      <notification-policy
+        scope="account"
+        .value=${this.alerts}
+        ?disabled=${this.saving || !this.editable}
+        @policy-change=${this.savePolicy}
+      ></notification-policy>
+      <sl-switch
         size="small"
         ?checked=${this.allowed}
         ?disabled=${this.saving || !this.editable}

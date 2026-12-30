@@ -291,6 +291,24 @@ def deliver_due(db: Session, now: datetime) -> bool:
         outcomes,
         next_occurrence(draft, now),
     )
+    from preloop.services.notification_dispatch import record_subscription
+    from preloop.models.crud import notification_preferences
+
+    def finish(receipt: Any, status: str, attempts: int = 1) -> None:
+        """Persist the same result with the weekly report and the Inbox."""
+        record_subscription(
+            db,
+            row.account_id,
+            receipt.recipient_id,
+            f"report:{receipt.id}",
+            "report",
+            "email",
+            "initial",
+            status,
+            attempts,
+        )
+        ledger.finish_email(db, receipt, status)
+
     for receipt in receipts:
         if receipt.email != "pending":
             continue
@@ -302,34 +320,46 @@ def deliver_due(db: Session, now: datetime) -> bool:
             or target.id != row.project_id
             or not can_receive(db, members[0], target)
         ):
-            ledger.finish_email(db, receipt, "access_lost")
+            finish(receipt, "access_lost", 0)
             continue
         person = members[0]
         if str(person.id) in (
             policy.get_overrides(db, account_id=row.account_id) or {}
         ).get("opted_out_user_ids", []):
-            ledger.finish_email(db, receipt, "off")
+            finish(receipt, "off", 0)
+            continue
+        prefs = notification_preferences.get_by_user(db, person.id)
+        if prefs and not prefs.enable_email:
+            finish(receipt, "off", 0)
             continue
         sent = False
+        attempts = 0
         if person.email and person.email_verified:
             link = report_url(receipt.execution_id)
             stop = opt_out_url(
                 user_id=person.id, account_id=row.account_id, email=person.email
             )
             line = cost_line(report or {}) if permitted(db, person, "view_cost") else ""
-            try:
-                sent = send_email(
-                    person.email,
-                    "Your weekly delivery report",
-                    (line + "\n" if line else "")
-                    + f"Open the report in your account\n{link}\n\nStop these emails\n{stop}",
-                    timeout=15,
-                )
-            except EmailError:
-                logger.warning(
-                    "Weekly report email failed", extra={"receipt": str(receipt.id)}
-                )
-        ledger.finish_email(db, receipt, "sent" if sent else "failed")
+            for attempts in (1, 2):
+                try:
+                    sent = send_email(
+                        person.email,
+                        "Your weekly delivery report",
+                        (line + "\n" if line else "")
+                        + f"Open the report in your account\n{link}\n\nStop these emails\n{stop}",
+                        timeout=15,
+                    )
+                    break
+                except EmailError:
+                    logger.warning(
+                        "Weekly report email failed",
+                        extra={"receipt": str(receipt.id), "attempt": attempts},
+                    )
+        finish(
+            receipt,
+            ("sent" if sent else "failed") if attempts else "disconnected",
+            attempts,
+        )
     return True
 
 

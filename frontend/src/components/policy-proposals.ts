@@ -1,3 +1,4 @@
+import { notificationReceipts } from './notification-receipts';
 import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { keyed } from 'lit/directives/keyed.js';
@@ -969,6 +970,7 @@ export class PolicyProposals extends LitElement {
         <div class="meta">${people(row)}</div>
         ${notice}
       </summary>
+      ${notificationReceipts(row)}
       <div class="headline">
         <strong>${sentence(row)}</strong>
         <div>

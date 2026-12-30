@@ -1257,6 +1257,9 @@ class CRUDChat:
         """Wake pending copies in the transaction recording votes or expiry."""
         if not request_ids:
             return
+        from .notification_delivery import wake
+
+        wake(db, account_id, request_ids)
         work = models.ChatWork
         ids = [str(item) for item in request_ids]
         db.query(work).filter(
@@ -1293,25 +1296,45 @@ class CRUDChat:
 
     def claim(self, db: Session) -> models.ChatWork | None:
         now = datetime.utcnow()
-        # A crashed effectful POST/delivery is ambiguous. Do not replay it.
-        db.query(models.ChatWork).filter(
-            models.ChatWork.status.in_(["acting", "sending"]),
-            models.ChatWork.lease_until < now,
-        ).update(
-            {
-                "status": "uncertain",
-                "last_error": "Worker stopped during an effectful operation",
-            },
-            synchronize_session=False,
+        from .notification_delivery import chat_outcome
+
+        # A crashed post is ambiguous. Settle the receipt and advance the
+        # remaining channels in the same transaction, without replaying it.
+        work = models.ChatWork
+        expired = db.scalars(
+            select(work)
+            .where(
+                work.lease_until < now,
+                or_(
+                    work.status.in_(("acting", "sending")),
+                    and_(
+                        work.status == "processing",
+                        or_(
+                            work.attempts >= 3,
+                            and_(
+                                work.attempts >= 2,
+                                work.payload["delivery_channel"]
+                                .as_string()
+                                .is_not(None),
+                            ),
+                        ),
+                    ),
+                ),
+            )
+            .order_by(work.lease_until, work.id)
+            .limit(32)
+            .with_for_update(skip_locked=True)
+            .execution_options(populate_existing=True)
         )
-        db.query(models.ChatWork).filter(
-            models.ChatWork.status == "processing",
-            models.ChatWork.lease_until < now,
-            models.ChatWork.attempts >= 3,
-        ).update(
-            {"status": "failed", "last_error": "Processing retry limit reached"},
-            synchronize_session=False,
-        )
+        for stale in expired:
+            if stale.status == "processing":
+                stale.status = "failed"
+                stale.last_error = "Processing retry limit reached"
+            else:
+                stale.status = "uncertain"
+                stale.last_error = "Worker stopped during an effectful operation"
+            chat_outcome(db, stale, stale.status, False)
+        db.flush()
         row = (
             db.query(models.ChatWork)
             .filter(
@@ -1325,6 +1348,11 @@ class CRUDChat:
                         ),
                     ),
                     and_(
+                        work.attempts < 3,
+                        or_(
+                            work.attempts < 2,
+                            work.payload["delivery_channel"].as_string().is_(None),
+                        ),
                         models.ChatWork.status == "processing",
                         models.ChatWork.lease_until < now,
                     ),
@@ -1366,6 +1394,25 @@ class CRUDChat:
     ) -> bool:
         if status == "cancelled" and not values.get("last_error"):
             raise ValueError("A cancelled chat job requires a reason")
+        # A provider refusal is safe to retry. An ambiguous post or an
+        # operation that already has a message id must never be replayed.
+        retrying = False
+        if (
+            row.payload.get("delivery_channel")
+            and not row.provider_message_id
+            and not values.get("provider_message_id")
+            and (
+                status == "failed" or (status == "pending" and values.get("last_error"))
+            )
+        ):
+            now = datetime.utcnow()
+            retry_at = values.get("next_attempt_at", now + timedelta(seconds=3))
+            deadline = row.payload.get("delivery_deadline")
+            retrying = row.attempts < 2 and (
+                not deadline or retry_at < datetime.fromisoformat(deadline)
+            )
+            status = "pending" if retrying else "failed"
+            values.update(lease_until=None, next_attempt_at=retry_at)
         updated = (
             db.query(models.ChatWork)
             .filter_by(
@@ -1378,6 +1425,16 @@ class CRUDChat:
                 synchronize_session=False,
             )
         )
+        if updated and row.payload.get("delivery_channel"):
+            from .notification_delivery import chat_outcome
+
+            chat_outcome(
+                db,
+                row,
+                "retrying" if retrying else status,
+                bool(values.get("provider_message_id")),
+                values.get("last_error"),
+            )
         db.commit()
         if not updated:
             raise ChatLeaseLostError("Chat job lease expired or was reclaimed")
