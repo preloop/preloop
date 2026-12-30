@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Hosted flows check out git submodules.** After the clone, every submodule
+  is checked out at the recorded commit, nested ones included, so a review can
+  read a change that moves one. `.gitmodules` is not trusted: only repositories
+  in the flow's list, or connected projects on the same tracker for a flow that
+  clones what triggered it, are fetched, each with its own credential. A
+  read-only review also requires that the base branch already uses the
+  submodule. Others stay empty, and the run log says which, why and what to
+  do. See [Submodules](docs/guide/flows/creating-flows.md#submodules).
+
 - Sessions show who has control and which machine or runner the session uses.
 
 - **An unanswered question can end with a default.** An agent can pass

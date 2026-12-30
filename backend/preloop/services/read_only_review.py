@@ -14,6 +14,8 @@ from sqlalchemy.orm import Session
 from preloop.models import crud, models
 from preloop.services.publication_credentials import mint_repository_lease
 from preloop.services.review_context import require_primary_only
+from preloop.services.submodule_access import CONTEXT_KEY as SUBMODULE_ACCESS_KEY
+from preloop.services.submodule_access import lease_review_submodules
 from preloop.services.trusted_publisher import PublicationLease
 
 logger = logging.getLogger(__name__)
@@ -537,6 +539,10 @@ async def prepare_read_only_review(
             flow,
             {"head_sha": binding.head_sha, "base_sha": context["read_only_base_sha"]},
         )
+        + "The checked-out source of a submodule is at its path. When the change "
+        "moves a submodule, its base commit is normally there too: compare them with "
+        "`git -C <path> diff <old> <new>`. An empty submodule directory means "
+        "that its source was not fetched. Say so, and review the rest.\n"
         + 'Before answering, read `git diff "$PRELOOP_REVIEW_BASE_SHA"...'
         '"$PRELOOP_REVIEW_HEAD_SHA"` and the changed files. '
         "Return an evidence-based review with actionable findings, or a clear "
@@ -566,13 +572,22 @@ async def prepare_read_only_review(
         await ensure_event_review_admission(db, execution=execution)
     async with httpx.AsyncClient() as client:
         lease = await mint_repository_lease(tracker, url, write=False, client=client)
-    if (
-        not isinstance(lease.token, str)
-        or not lease.token
-        or lease.repository_url != url
-        or lease.expires_at.tzinfo is None
-        or lease.expires_at <= datetime.now(timezone.utc)
-    ):
+        valid = (
+            isinstance(lease.token, str)
+            and bool(lease.token)
+            and lease.repository_url == url
+            and lease.expires_at.tzinfo is not None
+            and lease.expires_at > datetime.now(timezone.utc)
+        )
+        submodules: list[PublicationLease] = []
+        advice = "read_only"
+        # A private runner receives exactly one lease and one repository. A
+        # pinned context review has its own separately approved sources.
+        if valid and not pinned and not read_only_private_runner(flow):
+            submodules, advice = await lease_review_submodules(
+                db, flow, binding, lease, client
+            )
+    if not valid:
         raise ValueError("Read-only review lease is invalid or expired")
     context["git_clone_config"] = config
     context["read_only_review"] = True
@@ -583,6 +598,18 @@ async def prepare_read_only_review(
             "permission": "read",
             "username": "x-access-token",
         }
+    }
+    context["_submodule_leases"] = submodules
+    context[SUBMODULE_ACCESS_KEY] = {
+        "advice": advice,
+        "repositories": [
+            {
+                "url": item.repository_url,
+                "username": "x-access-token",
+                "token": item.token,
+            }
+            for item in submodules
+        ],
     }
     return lease
 

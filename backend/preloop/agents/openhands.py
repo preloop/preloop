@@ -409,6 +409,7 @@ class OpenHandsAgent(ContainerAgentExecutor):
                     return ""
 
             clone_commands = []
+            cloned: list[Dict[str, Any]] = []
             credentials: Dict[int, GitCredential] = {}
             trigger_data = execution_context.get("trigger_event_data", {})
             trigger_project_id = execution_context.get("trigger_project_id")
@@ -464,6 +465,7 @@ class OpenHandsAgent(ContainerAgentExecutor):
                     f"{shlex.quote(repo_url)} {shlex.quote(full_path)}"
                 )
                 clone_commands.append(git_cmd)
+                cloned.append({"index": idx, "path": full_path, "url": repo_url})
 
                 self.logger.info(f"Prepared git clone command for {full_path}")
 
@@ -471,6 +473,9 @@ class OpenHandsAgent(ContainerAgentExecutor):
                 return ""
 
             self._register_git_credentials(execution_context, credentials)
+            clone_commands.append(
+                self._build_submodule_shell(cloned, credentials, execution_context)
+            )
 
             # Create workspace directory, install the credential helper, then
             # clone all repos.
