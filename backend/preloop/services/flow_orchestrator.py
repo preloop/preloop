@@ -4571,6 +4571,7 @@ class FlowExecutionOrchestrator:
                 self._read_only_review_leases = [
                     *getattr(self, "_read_only_review_leases", []),
                     lease,
+                    *execution_context.pop("_submodule_leases", []),
                 ]
             fetch_ref = execution_context.get("read_only_fetch_ref")
             if isinstance(fetch_ref, str) and fetch_ref:
@@ -4618,6 +4619,96 @@ class FlowExecutionOrchestrator:
         # reach the code host.
         if getattr(self, "_repository_binding", None) is None:
             await self._attach_trigger_tracker_credentials(execution_context)
+            await self._attach_submodule_access(execution_context)
+
+    async def _attach_submodule_access(self, execution_context: Dict[str, Any]) -> None:
+        """List repositories the run may fetch as submodules.
+
+        The repositories the run clones are always allowed. This adds the rest
+        of the flow's own list, from which a triggered run clones only one
+        entry, or, for a flow that lists none and clones what triggered it, the
+        account's active projects on the triggering tracker. A change from a
+        fork gets neither: its author chose ``.gitmodules`` and need not have
+        access to those repositories.
+
+        Args:
+            execution_context: Context to extend in place, never failed.
+        """
+        from preloop.models.crud import crud_project
+        from preloop.services.submodule_access import (
+            CONTEXT_KEY,
+            MAX_CONNECTED_PROJECTS,
+            is_fork_change,
+        )
+        from preloop.utils.repo_urls import tracker_clone_url
+
+        access: Dict[str, Any] = {"advice": "list", "repositories": []}
+        execution_context[CONTEXT_KEY] = access
+        if is_fork_change(self.trigger_event_data):
+            access["advice"] = "fork"
+            return
+        account_id = self._flow_account_id()
+        config = self._effective_git_clone_config()
+        if account_id is None or not isinstance(config, dict):
+            return
+        credentials = dict(execution_context.get("git_credentials_map") or {})
+
+        async def allow(url: Optional[str], tracker_id: Any) -> None:
+            if not url or not tracker_id:
+                return
+            key = str(tracker_id)
+            if key not in credentials:
+                credentials[key] = await self._get_tracker_credentials_by_id(key) or {}
+            credential = self._build_clone_credential(url, credentials[key])
+            access["repositories"].append(
+                {
+                    "url": strip_url_credentials(url),
+                    "username": credential.username if credential else "",
+                    "token": credential.token if credential else "",
+                }
+            )
+
+        try:
+            listed = [
+                repo
+                for repo in config.get("repositories") or []
+                if isinstance(repo, dict)
+                and (repo.get("project_id") or repo.get("repository_url"))
+            ]
+            for repo in listed:
+                url, tracker_id = repo.get("repository_url"), repo.get("tracker_id")
+                if not url:
+                    project = crud_project.get(
+                        self.db, id=str(repo["project_id"]), account_id=account_id
+                    )
+                    if project is None or not project.slug:
+                        continue
+                    tracker = project.organization.tracker
+                    url, tracker_id = (
+                        tracker_clone_url(tracker, project.slug),
+                        (tracker.id),
+                    )
+                await allow(url, tracker_id)
+            tracker_id = execution_context.get("trigger_tracker_id")
+            if listed or not tracker_id:
+                return
+            projects = crud_project.list_active_for_tracker(
+                self.db,
+                tracker_id=str(tracker_id),
+                account_id=account_id,
+                limit=MAX_CONNECTED_PROJECTS + 1,
+            )
+            if len(projects) > MAX_CONNECTED_PROJECTS:
+                access["advice"] = "many"
+                return
+            for project in projects:
+                if project.slug:
+                    tracker = project.organization.tracker
+                    await allow(tracker_clone_url(tracker, project.slug), tracker.id)
+        except Exception as exc:  # noqa: BLE001 - submodules never fail a run
+            logger.warning(
+                "Could not list repositories for submodules: %s", type(exc).__name__
+            )
 
     async def prepare_host_exec_checkout_context(self) -> Optional[Dict[str, Any]]:
         """Build the clone inputs a host-exec runner needs, with credentials.

@@ -260,7 +260,10 @@ def _git_bytes(repo: Path, *args: str) -> bytes | None:
 
 def _porcelain_paths(repo: Path) -> list[str] | None:
     """Paths from ``git status --porcelain``, or None when status cannot be read."""
-    data = _git_bytes(repo, "status", "--porcelain=v1", "-z", "-uall")
+    # A repository can tell git to ignore its submodules; their work counts too.
+    data = _git_bytes(
+        repo, "status", "--porcelain=v1", "-z", "-uall", "--ignore-submodules=none"
+    )
     if data is None:
         return None
     paths: list[str] = []
@@ -304,7 +307,11 @@ def _status_path_is_recoverable(repo: Path, root: Path, relative: str) -> bool:
 
 
 def _permitted_untracked(repo: Path, root: Path, tracked: set[str]) -> bool:
-    """True when a file the snapshot would pack is not in the commit."""
+    """True when a file the snapshot would pack is not in the commit.
+
+    A checked-out submodule is one tracked entry of its parent. Its files are
+    compared with its own commit, and commits only it has count as well.
+    """
     for directory, subdirs, names in os.walk(repo):
         parent = Path(directory)
         subdirs[:] = [
@@ -312,6 +319,21 @@ def _permitted_untracked(repo: Path, root: Path, tracked: set[str]) -> bool:
             for name in subdirs
             if name != ".git" and permitted(parent / name, root)
         ]
+        for name in list(subdirs):
+            nested = parent / name
+            if (
+                nested.relative_to(repo).as_posix() not in tracked
+                or not (nested / ".git").is_file()
+            ):
+                continue
+            subdirs.remove(name)
+            files = _tracked_paths(nested)
+            if (
+                files is None
+                or _local_only_git_state(nested) is not False
+                or _permitted_untracked(nested, root, files | {".git"})
+            ):
+                return True
         for name in names:
             path = parent / name
             if not permitted(path, root) or not path.is_file():

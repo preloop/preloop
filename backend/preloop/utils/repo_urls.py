@@ -63,3 +63,36 @@ def repo_url_log_location(repo_url: str) -> str:
     if parsed.port is not None:
         return f"{hostname}:{parsed.port}{path}"
     return f"{hostname}{path}"
+
+
+def tracker_clone_url(tracker: Any, slug: str) -> Optional[str]:
+    """Build the credential-free clone URL of a synced project.
+
+    Args:
+        tracker: Tracker row that owns the project.
+        slug: The project's repository path.
+
+    Returns:
+        The HTTP(S) clone URL, or None when the tracker type cannot be cloned
+        or the tracker or slug lacks what its URL needs.
+    """
+    tracker_type = str(tracker.tracker_type or "").lower()
+    path = slug if slug.endswith(".git") else f"{slug}.git"
+    if tracker_type == "gitlab":
+        if not tracker.url:
+            return None
+        # Keep the instance's scheme and port. No scheme means HTTPS.
+        parsed = urlparse(
+            tracker.url if "://" in tracker.url else f"https://{tracker.url}"
+        )
+        return f"{parsed.scheme}://{parsed.netloc}/{path}"
+    if tracker_type == "github":
+        return f"https://github.com/{path}"
+    if tracker_type == "bitbucket":
+        return f"https://bitbucket.org/{path}"
+    if tracker_type == "azure_devops":
+        from preloop.utils.azure_devops import clone_url
+
+        parts = slug.split("/")
+        return clone_url(*parts) if len(parts) == 3 and all(parts) else None
+    return None

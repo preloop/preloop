@@ -72,7 +72,10 @@ from preloop.agents.verification import (
 )
 from preloop.services.managed_credentials import MANAGED_AUTH_TYPE
 from preloop.services.tracker_git_token import APP_AUTH_TYPES
+from preloop.services.submodule_access import access_env, checkout_shell
+from preloop.services.submodule_checkout import ACCESS_ENV as SUBMODULE_ACCESS_ENV
 from preloop.utils.git_credentials import (
+    GIT_CREDENTIALS_FILE,
     GitCredential,
     build_credential_env,
     build_credential_setup_shell,
@@ -94,7 +97,11 @@ from preloop.utils.execve_limits import (
     chunked_env,
     prompt_transport_env,
 )
-from preloop.utils.repo_urls import repo_url_log_location, tracker_host_kind
+from preloop.utils.repo_urls import (
+    repo_url_log_location,
+    tracker_clone_url,
+    tracker_host_kind,
+)
 from preloop.utils.repository_setup import (
     SETUP_CONTEXT_KEY,
     SETUP_DIRECTORY,
@@ -5166,6 +5173,7 @@ class ContainerAgentExecutor(AgentExecutor):
     # this class; nothing outside the agent layer should read them.
     GIT_CREDENTIALS_CONTEXT_KEY = "_git_credentials"
     GIT_API_TOKENS_CONTEXT_KEY = "_git_api_tokens"
+    SUBMODULE_ENV_CONTEXT_KEY = "_submodule_env"
 
     def _register_git_credentials(
         self,
@@ -5208,6 +5216,8 @@ class ContainerAgentExecutor(AgentExecutor):
         env.update(
             build_credential_env(credentials[index] for index in sorted(credentials))
         )
+
+        env.update(execution_context.get(self.SUBMODULE_ENV_CONTEXT_KEY) or {})
 
         api_tokens: Dict[int, str] = (
             execution_context.get(self.GIT_API_TOKENS_CONTEXT_KEY) or {}
@@ -5656,7 +5666,11 @@ class ContainerAgentExecutor(AgentExecutor):
             f'echo "Restored workspace found at {repo_path}, skipping git clone"',
             *_git_identity_commands(git_user_name, git_user_email),
             build_credential_setup_shell(),
+            f"unset {SUBMODULE_ACCESS_ENV}",
             f"cd {shlex.quote(repo_path)}",
+            # The snapshot keeps submodule files but no git configuration, so
+            # a fetch must not descend into them.
+            "git config fetch.recurseSubmodules false",
         ]
         direct_restore = bool(
             (execution_context.get("checkpoint_env") or {}).get(
@@ -6901,12 +6915,14 @@ true
         trigger_data: Dict[str, Any],
         credentials: Optional[Dict[int, GitCredential]] = None,
         only_repository: bool = False,
+        cloned: Optional[list[Dict[str, Any]]] = None,
     ) -> Optional[list[str]]:
         """Build shell command blocks for one repository.
 
         Any resolved credential is recorded in ``credentials`` rather than
         written into the clone URL, so the remote stored in ``.git/config``
-        never contains a secret (issue #173).
+        never contains a secret (issue #173). The checkout itself is recorded
+        in ``cloned`` for the submodule step.
         """
 
         repo_url = self._resolve_repository_clone_url(
@@ -6929,6 +6945,8 @@ true
         # The URL that reaches `git clone` is always credential-free.
         repo_url = strip_url_credentials(repo_url)
         full_path = self._resolve_repository_clone_path(repo_config, repo_index)
+        if cloned is not None:
+            cloned.append({"index": repo_index, "path": full_path, "url": repo_url})
         explicit = execution_context.get("_git_explicit_source_branch", source_branch)
         repo_source = self._repository_source_branch(
             repo_config,
@@ -7020,6 +7038,43 @@ true
             )
         return commands
 
+    def _build_submodule_shell(
+        self,
+        cloned: list[Dict[str, Any]],
+        credentials: Dict[int, GitCredential],
+        execution_context: Dict[str, Any],
+    ) -> str:
+        """Build the submodule step and register its credentials.
+
+        Args:
+            cloned: ``index``, ``path`` and ``url`` of every cloned repository.
+            credentials: Resolved credentials by repository index.
+            execution_context: Execution context, extended in place.
+
+        Returns:
+            Shell that runs after every clone, rebase and base fetch.
+        """
+        base = execution_context.get("read_only_base_sha")
+        if not base:
+            target = _validated_git_ref(
+                self._extract_target_branch_from_trigger(
+                    execution_context.get("trigger_event_data") or {}
+                )
+            )
+            base = f"refs/remotes/origin/{target}" if target else None
+        execution_context[self.SUBMODULE_ENV_CONTEXT_KEY] = access_env(
+            [(item["url"], credentials.get(item["index"])) for item in cloned],
+            execution_context,
+        )
+        return checkout_shell(
+            [
+                {"path": item["path"], "url": item["url"], "base": base}
+                for item in cloned
+            ],
+            execution_context,
+            store=GIT_CREDENTIALS_FILE,
+        )
+
     def _evidence_exclude_commands(self, execution_context: Dict[str, Any]) -> list:
         """Evidence exclude for every checkout the clone step produced."""
         git_config = execution_context.get("git_clone_config") or {}
@@ -7109,6 +7164,7 @@ true
             )
 
             clone_commands: list[str] = []
+            cloned: list[Dict[str, Any]] = []
             credentials: Dict[int, GitCredential] = {}
             configured_repos_count = 0
             for idx, repo_config in enumerate(repositories):
@@ -7122,6 +7178,7 @@ true
                     trigger_data=trigger_data,
                     credentials=credentials,
                     only_repository=len(repositories) == 1,
+                    cloned=cloned,
                 )
                 if command_block is None:
                     continue
@@ -7144,6 +7201,10 @@ true
                 self.logger.error(error_msg)
                 return f'echo "{error_msg}" && exit 1'
 
+            clone_commands.append(
+                self._build_submodule_shell(cloned, credentials, execution_context)
+            )
+
             # Stash the credentials on the context so the agent can pass them
             # to the container as environment variables. They must never be
             # rendered into the script itself, which is echoed by some images
@@ -7163,7 +7224,6 @@ true
                 "report_kind"
             ) == "delivery_report":
                 from preloop.utils.git_credentials import (
-                    GIT_CREDENTIALS_FILE,
                     build_credentials_file_content,
                 )
 
@@ -8432,79 +8492,16 @@ trap _preloop_publication_cleanup EXIT
                     )
                     return None
 
-                # Construct the clone URL based on tracker type
-                tracker_type = tracker.tracker_type.lower()
-                slug = project.slug
-
-                if tracker_type == "gitlab":
-                    # Preserve the instance's HTTP(S) scheme and custom port.
-                    if not tracker.url:
-                        self.logger.warning(
-                            f"GitLab tracker {tracker.id} has no URL configured"
-                        )
-                        return None
-
-                    # Parse the host from tracker URL
-                    # A scheme-less tracker URL defaults to HTTPS.
-                    from urllib.parse import urlparse
-
-                    parsed = urlparse(
-                        tracker.url
-                        if "://" in tracker.url
-                        else f"https://{tracker.url}"
-                    )
-                    host = parsed.netloc
-                    scheme = parsed.scheme
-
-                    # Ensure slug ends with .git
-                    if not slug.endswith(".git"):
-                        slug = f"{slug}.git"
-
-                    clone_url = f"{scheme}://{host}/{slug}"
-                    self.logger.info(
-                        f"Constructed GitLab clone URL for {slug} on {host}"
-                    )
-                    return clone_url
-
-                elif tracker_type == "github":
-                    # GitHub format: https://github.com/{slug}.git (no credentials)
-                    # Ensure slug ends with .git
-                    if not slug.endswith(".git"):
-                        slug = f"{slug}.git"
-
-                    clone_url = f"https://github.com/{slug}"
-                    self.logger.info(f"Constructed GitHub clone URL for {slug}")
-                    return clone_url
-
-                elif tracker_type == "bitbucket":
-                    # Bitbucket Cloud: https://bitbucket.org/{workspace}/{repo}.git
-                    if not slug.endswith(".git"):
-                        slug = f"{slug}.git"
-
-                    clone_url = f"https://bitbucket.org/{slug}"
-                    self.logger.info(f"Constructed Bitbucket clone URL for {slug}")
-                    return clone_url
-
-                elif tracker_type == "azure_devops":
-                    # Azure Repos: https://dev.azure.com/{org}/{project}/_git/{repo}
-                    from preloop.utils.azure_devops import clone_url as azure_url
-
-                    parts = (slug or "").split("/")
-                    if len(parts) != 3 or not all(parts):
-                        self.logger.warning(
-                            f"Azure DevOps project {project_id} has no "
-                            "org/project/repo slug"
-                        )
-                        return None
-                    clone_url = azure_url(*parts)
-                    self.logger.info(f"Constructed Azure Repos clone URL for {slug}")
-                    return clone_url
-
-                else:
+                clone_url = tracker_clone_url(tracker, project.slug)
+                if clone_url is None:
                     self.logger.warning(
-                        f"Tracker type '{tracker_type}' not supported for git clone"
+                        "Cannot construct a clone URL for project %s on a "
+                        "%s tracker: the tracker type, its URL or the project "
+                        "slug is not usable",
+                        project_id,
+                        tracker.tracker_type,
                     )
-                    return None
+                return clone_url
 
             finally:
                 db.close()
