@@ -13,7 +13,7 @@ from preloop.models.crud import crud_flow_runner
 from preloop.plugins import base
 from preloop.services.runner_service import hash_runner_token
 from tests.endpoints import test_claude_org_bootstrap as bootstrap
-from tests.endpoints import test_claude_org_devices as devices
+from tests.endpoints import claude_org_device_support as devices
 from tests.endpoints import test_claude_org_plugin_reports as reports
 from tests.flow_fixtures import flow_run
 

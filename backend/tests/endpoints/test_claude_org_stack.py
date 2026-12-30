@@ -11,9 +11,9 @@ import pytest
 import uvicorn
 from fastapi.testclient import TestClient
 
-from tests.endpoints import test_claude_org_devices as devices
+from tests.endpoints import claude_org_device_support as devices
 
-# Reuse the claim suite's admin setup and device authentication fixtures.
+# Use the shared admin setup and real bearer authentication fixtures.
 account_admin = devices.account_admin
 org = devices.org
 real_client = devices.real_client

@@ -1,4 +1,4 @@
-# ruff: noqa: F811 (fixtures shared from test_claude_org_devices)
+# ruff: noqa: F811 (fixtures shared from claude_org_device_support)
 """One Claude organization, two Preloop accounts.
 
 An admin must confirm when adding a connection for an organization already
@@ -24,7 +24,7 @@ from preloop.models.crud import (
     crud_user,
 )
 from preloop.services import claude_org_devices as devices_service
-from tests.endpoints.test_claude_org_devices import (  # noqa: F401
+from tests.endpoints.claude_org_device_support import (  # noqa: F401
     API,
     ORG,
     _claim,
