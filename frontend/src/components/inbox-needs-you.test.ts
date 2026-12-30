@@ -22,6 +22,8 @@ import {
   readInboxCounts,
   resetInboxCountForTest,
   setHomeInboxForTest,
+  beginHomeInbox,
+  renewInboxCounts,
   type InboxRow,
 } from '../console-inbox-item';
 import { ConsoleReadCache } from '../console-read-cache';
@@ -3400,6 +3402,19 @@ describe('Needs you: Home in one request', () => {
     setHomeInboxForTest(true);
     sinon.restore();
     localStorage.clear();
+  });
+
+  it('shares the opening read with a header that refreshes before mount', async () => {
+    const held = Promise.withResolvers<Response>();
+    answers['/home'] = () => held.promise;
+    beginHomeInbox(cache, new AbortController().signal);
+    const header = renewInboxCounts({}, undefined, cache);
+    await waitUntil(() => reads().includes('/home'));
+    held.resolve(json(home()));
+    expect((await header).waiting).to.equal(2);
+    const el = await mount();
+    await waitUntil(() => shown(el) === 2);
+    expect(reads()).to.deep.equal(['/home']);
   });
 
   it('prioritises the shared Home read', async () => {

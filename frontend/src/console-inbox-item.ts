@@ -671,7 +671,12 @@ export async function renewInboxCounts(
 ): Promise<InboxCounts> {
   return (
     cache?.fresh<InboxCounts>(inboxCountKey(filters), 30_000) ??
-    readInboxCounts(filters, signal, cache)
+    readInboxCounts(filters, signal, cache, async (request) => {
+      // The header can reach its wait limit before the Home strip mounts.
+      if (inboxCountKey(filters).filters.params) return null;
+      const home = await cache?.joinBegun<HomeInbox | null>(homeQuery, request);
+      return home?.counts ?? null;
+    })
   );
 }
 
