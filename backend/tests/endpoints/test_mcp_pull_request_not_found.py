@@ -56,9 +56,16 @@ async def test_other_providers_answer_404_too() -> None:
         raise TrackerResponseError("Not Found", status_code=404)
 
     with pytest.raises(HTTPException) as raised:
-        await mcp._run_bitbucket("update pull request 42", missing())
+        await mcp._run_bitbucket("update pull request 42", missing(), repository="w/r")
 
     assert raised.value.status_code == 404
+    assert "pull request 42 in w/r on Bitbucket" in raised.value.detail
+
+    # Comments and creation keep their provider error.
+    with pytest.raises(HTTPException) as raised:
+        await mcp._run_bitbucket("add comment to 42", missing())
+
+    assert raised.value.status_code == 502
 
 
 @pytest.mark.asyncio

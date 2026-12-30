@@ -827,11 +827,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **A pull or merge request the tracker cannot find is answered as not found.**
-  Reading or updating one returned a server error and reported a product error.
-  The tools now return 404 with the repository and number, and say that it may
-  not exist or the connected account may not have access to it.
-
 - **The classic Agents page stays fast with hundreds of agents (#3749).** Each
   **Load more agents** click froze the list and cards for longer than the last,
   about 6 seconds at 1,000 agents. The list and cards now draw only the agents
@@ -848,6 +843,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   route or a rule that requires approval on `ask_user` or `request_approval`
   first asked whether the agent may ask, then asked. The person now gets only
   the question. Deny rules still refuse it.
+
+- **A pull or merge request the tracker cannot find is answered as not found.**
+  Reading or updating one returned a server error and reported a product error.
+  The tools now return 404 with the repository and number, and say that it may
+  not exist or the connected account may not have access to it.
 
 - **Flow lifecycle stream: no silent gaps after a burst.** When a burst of large
   updates fills the buffer of `/api/v1/ws/flows/{flow_id}/lifecycle`, the viewer

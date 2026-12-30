@@ -918,7 +918,7 @@ def _tracker_not_found(
     Args:
         error: The failure of the provider call.
         action: What was attempted, for the log and the error detail.
-        target: The repository and number acted on.
+        target: The repository acted on, and the number if ``action`` has none.
 
     Returns:
         A 404 to raise, or None when the provider did not answer 404.
@@ -939,19 +939,27 @@ def _tracker_not_found(
 
 
 async def _run_bitbucket(
-    action: str, call: Awaitable[_ToolResult], provider: str = "Bitbucket"
+    action: str,
+    call: Awaitable[_ToolResult],
+    provider: str = "Bitbucket",
+    *,
+    repository: Optional[str] = None,
 ) -> _ToolResult:
     """Await a Bitbucket MCP handler and map provider errors to HTTP errors.
 
     Args:
         action: Short description used in logs and error details.
         call: The handler coroutine.
+        provider: Name of the provider for logs and error details.
+        repository: Repository of the pull request the call reads or updates.
+            A provider 404 is then answered as not found.
 
     Returns:
         The handler result.
 
     Raises:
-        HTTPException: Re-raised as is, or 502 for provider failures.
+        HTTPException: Re-raised as is, 404 for a pull request the provider
+            cannot find, or 502 for other provider failures.
     """
     try:
         return await call
@@ -960,7 +968,9 @@ async def _run_bitbucket(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     except Exception as e:
-        if refusal := _tracker_not_found(e, action, f"on {provider}"):
+        if repository and (
+            refusal := _tracker_not_found(e, action, f"in {repository} on {provider}")
+        ):
             raise refusal from e
         logger.error(f"{provider}: failed to {action}: {type(e).__name__}")
         raise HTTPException(
@@ -3122,6 +3132,7 @@ async def get_pull_request(
                 include_diff=include_diff,
             ),
             "Azure DevOps",
+            repository=project_path,
         )
     if (tracker_client.tracker_type or "").lower() == "bitbucket":
         return await _run_bitbucket(
@@ -3132,6 +3143,7 @@ async def get_pull_request(
                 include_comments=include_comments,
                 include_diff=include_diff,
             ),
+            repository=project_path,
         )
 
     # Determine platform from tracker if not yet known
@@ -3371,6 +3383,7 @@ async def update_pull_request(
             f"read pull request {pr_number}",
             tracker_client.get_pull_request(pr_number),
             "Azure DevOps" if provider == "azure_devops" else "Bitbucket",
+            repository=project_path,
         )
         if title == current.get("title"):
             title = None
@@ -3437,6 +3450,7 @@ async def update_pull_request(
                 remove_reaction=remove_reaction,
             ),
             "Azure DevOps",
+            repository=project_path,
         )
         if (review_action or "").lower() in REVIEW_RECEIPT_ACTIONS:
             posted_id = getattr(azure_result, "pull_request_id", None)
@@ -3466,6 +3480,7 @@ async def update_pull_request(
                 add_reaction=add_reaction,
                 remove_reaction=remove_reaction,
             ),
+            repository=project_path,
         )
         if (review_action or "").lower() in REVIEW_RECEIPT_ACTIONS:
             # ``pull_request_id`` carries the summary comment id when one was
