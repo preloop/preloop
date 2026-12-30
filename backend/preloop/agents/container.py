@@ -7308,6 +7308,7 @@ true
         safe_target: str,
         safe_source: str,
         repo_config: Optional[Dict[str, Any]] = None,
+        repo_index: int = 0,
     ) -> str:
         """Build post-push PR/MR creation. JSON is encoded by python in-container."""
 
@@ -7495,6 +7496,7 @@ true
             return ""
         encoded_path = quote(repo_path, safe="")
         self.logger.info("Creating GitLab MR (create_pr=%s)", True)
+        rejected = f"{EVIDENCE_DIR_PATH}/mr-rejected-{repo_index}"
         curl_cmd = f"""
     echo "Creating Merge Request on {gitlab_host}..."
     MR_CREATE_HTTP=000
@@ -7505,7 +7507,7 @@ true
       for delay in 0 1 2; do
         if [ "$delay" -gt 0 ]; then
           echo "GitLab cannot see the pushed source branch yet, retrying in ${{delay}}s"
-          mv {PR_RESPONSE_FILE} {EVIDENCE_DIR_PATH}/mr-rejected-$delay.json
+          mv {PR_RESPONSE_FILE} {rejected}-$delay.json
           sleep "$delay"
         fi
         MR_CREATE_HTTP=$(curl -sS -o {PR_RESPONSE_FILE} -w "%{{http_code}}" \\
@@ -7537,6 +7539,7 @@ PRELOOP_MR_RETRY
         expected_url = execution_context.get("feedback_pr_url") or ""
         return (
             prepare
+            + f"\n    rm -f {rejected}-1.json {rejected}-2.json\n"
             + ("" if expected_url else curl_cmd)
             + build_gitlab_mr_capture_shell(
                 token_ref=token_ref,
@@ -8323,6 +8326,7 @@ export GIT_TERMINAL_PROMPT=0"""
                         safe_target=safe_target,
                         safe_source=publication_base,
                         repo_config=repo_config,
+                        repo_index=idx,
                     )
                     if pr_create_cmd:
                         if refresh_auth:

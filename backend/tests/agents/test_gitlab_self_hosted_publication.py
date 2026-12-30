@@ -109,6 +109,8 @@ def test_gitlab_publication_preserves_instance_url(
 @pytest.mark.parametrize(
     "scenario,attempts,success",
     [
+        ("feedback", 0, True),
+        ("wrong_iid", 0, False),
         ("lag", 2, True),
         ("missing", 3, False),
         ("invalid", 1, False),
@@ -132,6 +134,11 @@ def test_gitlab_push_and_publish(
     (evidence / "pr-lookup.json").write_text(
         '[{"web_url":"https://example.com/merge_requests/9"}]'
     )
+    # Repository zero already published. Repository one is being rerun.
+    previous = evidence / "mr-rejected-0-1.json"
+    previous.write_text("previous repository")
+    for attempt in (1, 2):
+        (evidence / f"mr-rejected-1-{attempt}.json").write_text("stale")
     env = dict(
         os.environ,
         HOME=str(tmp_path),
@@ -190,21 +197,31 @@ else:
         mr["target_branch"] = "release"
     if scenario == "timeout":
         sys.exit(28)
-    rows = [mr] if scenario in ("duplicate", "wrong", "fork", "other_base") else []
+    if scenario == "wrong_iid":
+        mr["iid"] = 8
+    rows = [mr] if scenario in (
+        "duplicate", "wrong", "fork", "other_base", "feedback", "wrong_iid"
+    ) else []
     out.write_text(json.dumps([mr, mr] if scenario == "ambiguous" else rows))
 """)
     curl.chmod(0o755)
     executor = ContainerAgentExecutor("codex", {}, "test-image")
     script = executor._build_git_push_shell(branch, resume_rebase=False)
     script += "\nCOMMIT_COUNT=1\nsleep() { :; }\n"
+    context = {}
+    if not attempts:
+        context["feedback_pr_url"] = (
+            "https://gitlab.example.com/group/app/-/merge_requests/7"
+        )
     script += executor._build_pr_or_mr_create_shell(
-        execution_context={},
+        execution_context=context,
         git_config={},
         token_ref="${TOKEN}",
         tracker_type="gitlab",
         host_kind=None,
         repo_url="https://gitlab.example.com/group/app.git",
         safe_target=branch,
+        repo_index=1,
         safe_source="main",
     )
     script += provenance_failure_exit_shell()
@@ -221,12 +238,18 @@ else:
     assert git("ls-remote", "origin", f"refs/heads/{branch}").split()[0] == git(
         "rev-parse", "HEAD"
     )
-    posts = (repo / "posts").read_bytes().splitlines()
+    posts_file = repo / "posts"
+    posts = posts_file.read_bytes().splitlines() if posts_file.exists() else []
     assert posts == [(evidence / "pr-payload.json").read_bytes()] * attempts
+    assert previous.read_text() == "previous repository"
+    for attempt in range(max(attempts, 1), 3):
+        assert not (evidence / f"mr-rejected-1-{attempt}.json").exists()
     for attempt in range(1, attempts):
-        rejection = json.loads((evidence / f"mr-rejected-{attempt}.json").read_bytes())
+        rejection = json.loads(
+            (evidence / f"mr-rejected-1-{attempt}.json").read_bytes()
+        )
         assert rejection == {"message": {"source_branch": ["does not exist"]}}
-    payload = json.loads(posts[0])
+    payload = json.loads((evidence / "pr-payload.json").read_bytes())
     assert payload["source_branch"] == branch
     assert payload["target_branch"] == "main"
     assert payload["title"] == "Implement change"
