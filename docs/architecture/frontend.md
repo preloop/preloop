@@ -413,14 +413,15 @@ width and sets `--console-main-offset` to 0; the page keeps its maximum width an
 stays centred. The width moves only after a click, with the console motion
 tokens.
 
-### New console frame (opt-in, `src/views/authed/console-shell.ts`, `src/utils/console-preferences.ts`)
+### New console frame (`src/views/authed/console-shell.ts`, `src/utils/console-preferences.ts`)
 
-Each person can switch to the new console frame from the person menu
-(`console-frame-switch`). The choice is stored per person, never per browser,
-and the old frame stays the default. The router and shell share one in-memory
-read of the choice, profile and features. Only a verified member who opted
-in starts the navigation and account label reads. The opening page can reuse
-a matching account response once.
+New identities start in New on every installation, including Cloud. The
+server saves that preference when creating the person. Joining an account
+keeps the existing preference, including an unset choice that opens Classic.
+People can switch either way from the person menu (`console-frame-switch`).
+The router and shell share one in-memory read of the choice, profile and
+features. Only a verified member using New starts the navigation and account
+label reads. The opening page can reuse a matching account response once.
 
 After the server confirms the new console, the browser keeps a small hint for
 that person and account (`preloop.console.frame`). The next visit opens the

@@ -26,7 +26,7 @@ from preloop.api.app import create_app
 from preloop.api.auth import get_current_active_user
 from preloop.api.auth.ci import get_current_actor
 from preloop.api.auth.observation import AuthObservation
-from preloop.models.crud import crud_account, crud_user
+from preloop.models.crud import console_preference, crud_account, crud_user
 from preloop.models.db.session import get_db_session as get_db
 from preloop.models.models.user import User
 
@@ -372,6 +372,13 @@ def test_user(db_session: Session) -> User:
         "user_source": "local",
     }
     user = crud_user.create(db_session, obj_in=user_data)
+    db_session.flush()
+
+    # This shared owner represents an existing installation with no frame
+    # choice. Registration and invitation tests create fresh people separately.
+    frame = console_preference.get(db_session, user).frame
+    assert frame is not None
+    db_session.delete(frame)
     db_session.flush()
 
     # Assign owner role to test user (has all permissions)

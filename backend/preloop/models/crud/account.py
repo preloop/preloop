@@ -386,6 +386,9 @@ class CRUDAccount(CRUDBase[Account]):
             if tbl == target:
                 # A row's reference to itself (none today) is not use.
                 where += " AND id <> ALL(:ids)"
+            if (tbl, col) == ("console_preference", "person_id"):
+                # Only the untouched registration default is not evidence of use.
+                where += " AND (revision <> 0 OR new_console IS NOT TRUE)"
             if tbl == "audit_log":
                 where += " AND status <> 'failure'"
             # Identifiers come from the catalog, never from input.

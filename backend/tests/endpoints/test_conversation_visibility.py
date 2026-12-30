@@ -184,6 +184,7 @@ def test_classic_pages_survive_switch_back(
     foreign = _flow(db_session, test_viewer_user)
     other = _thread(db_session, test_viewer_user, foreign)
     peer = _colleague(db_session, test_user.account_id, role_name="admin")
+    _switch(db_session, peer, False)
     expected = sorted(
         (str(_thread(db_session, test_user, shared, age=2).id) for _ in range(size)),
         reverse=True,

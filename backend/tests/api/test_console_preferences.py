@@ -173,6 +173,22 @@ def test_defaults_and_sparse_writes(
     assert client.get(ME).json() == saved
 
 
+def test_fresh_person_can_switch_back_despite_stale_tab(
+    client: TestClient, app: FastAPI, db_session: Session, test_user: models.User
+) -> None:
+    """A first visit needs no PATCH and a late tab cannot undo Classic."""
+    member = _member(db_session, test_user.account_id)
+    app.dependency_overrides[get_current_active_user] = lambda: member
+    initial = client.get(ME).json()
+    assert initial["new_console"] is True
+    assert crud.get(db_session, member).account is None
+    assert _save(client, new_console=False)["new_console"] is False
+    stale = {"revision": initial["revision"], "new_console": True}
+    assert client.patch(ME, json=stale).status_code == 409
+    assert client.get(ME).json()["new_console"] is False
+    assert _save(client, new_console=True)["new_console"] is True
+
+
 def test_two_tabs_pin_and_retry(client: TestClient) -> None:
     """A stale first write rebases the original intent without losing the winner."""
     stale = client.get(ME).json()["revision"]
@@ -216,7 +232,7 @@ def test_identity_boundaries(
     grant_permission(db_session, other, "view_flows")
     saved = _save(client, new_console=True, revealed=["agents"], show_everything=True)
     app.dependency_overrides[get_current_active_user] = lambda: peer
-    assert client.get(ME).json()["new_console"] is None
+    assert client.get(ME).json()["new_console"] is True
     assert client.get(ME).json()["revealed"] == []
     app.dependency_overrides[get_current_active_user] = lambda: other
     initial = client.get(ME).json()

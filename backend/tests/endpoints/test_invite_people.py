@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from preloop.models import models
 from preloop.models.crud import (
+    console_preference,
     crud_account,
     crud_account_sso_connection,
     crud_account_verified_domain,
@@ -112,6 +113,8 @@ def test_invite_sso(
         member = crud_user.get(db_session, id=UUID(response.json()["user_id"]))
         assert member and member.hashed_password is None
         assert member.user_source == "sso"
+        frame = console_preference.get(db_session, member).frame
+        assert frame and frame.new_console is True
         assert member.email == EMAIL
         assert [
             r.name for r in crud_user_role.get_user_roles(db_session, user_id=member.id)
@@ -172,7 +175,11 @@ def test_invite_people_browser(
             "features": {"rbac": True, "user_management": True},
             "plugins": [],
         },
-        "/api/v1/auth/users/me": {"permissions": ["view_users", "invite_users"]},
+        "/api/v1/auth/users/me": {
+            "id": str(test_user.id),
+            "account_id": str(test_user.account_id),
+            "permissions": ["view_users", "invite_users", "view_teams"],
+        },
         "/api/v1/roles": {
             "roles": [
                 {
@@ -264,13 +271,18 @@ def test_invite_people_browser(
                 page.locator("#accept-sso").click()
             page.get_by_text("Identity provider").wait_for()
         else:
+            # Successful sign-in immediately replaces the invitation page.
+            page.route(
+                origin + "/console",
+                lambda route: route.fulfill(content_type="text/html", body=""),
+            )
             page.locator("#username").fill("new_member")
             password = uuid4().hex
             page.locator("#password").fill(password)
             page.locator("#password_confirm").fill(password)
             with page.expect_response("**/api/v1/invitations/accept") as accepted:
                 page.locator("#accept-button").click()
-            page.locator("#success").wait_for()
+            page.wait_for_url(origin + "/console")
         assert accepted.value.status == 201
         browser.close()
 
@@ -278,6 +290,8 @@ def test_invite_people_browser(
         db_session, email=EMAIL, account_id=test_user.account_id
     )
     assert member and member.email == EMAIL
+    frame = console_preference.get(db_session, member).frame
+    assert frame and frame.new_console is True
     if not sso:
         assert member.username == "new_member" and member.hashed_password
     assert [
@@ -339,10 +353,23 @@ def test_invitation_plan_refusal(
     delivery.assert_not_called()
 
 
+@pytest.mark.parametrize("choice", [None, False, True])
 def test_existing_person_join(
-    client: TestClient, db_session: Session, test_user: models.User, delivery: MagicMock
+    choice: bool | None,
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    delivery: MagicMock,
 ) -> None:
     """Only the invited verified identity may redeem a link without credentials."""
+    if choice is not None:
+        console_preference.update(
+            db_session,
+            test_user,
+            revision=console_preference.get(db_session, test_user).revision,
+            changes={"new_console": choice},
+        )
+    before = console_preference.get(db_session, test_user).revision
     other = crud_account.create(db_session, obj_in={"organization_name": "Example"})
     invitation = crud_user_invitation.create(
         db_session,
@@ -370,6 +397,9 @@ def test_existing_person_join(
         assert response.json()["account_id"] == str(other.id)
         member = crud_user.get(db_session, id=UUID(response.json()["user_id"]))
         assert member and member.person_id == test_user.person_id
+        assert console_preference.get(db_session, test_user).revision == before
+        saved = console_preference.get(db_session, member).frame
+        assert (saved.new_console if saved else None) is choice
         assert member.hashed_password is None
         assert member.account_id == other.id
         assert client.post(url, json=payload).status_code == 400
