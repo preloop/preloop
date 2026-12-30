@@ -647,19 +647,26 @@ describe('ApprovalView in the new console', () => {
       expect(said).not.to.include('stopped waiting');
     });
 
+    async function dismissConfirmation(): Promise<void> {
+      // Shoelace removes the toast itself after the hide animation.
+      const confirmation = () =>
+        [...document.querySelectorAll('sl-alert')].find(
+          (alert) => alert.open && alert.textContent!.includes(NOT_YET)
+        );
+      await waitUntil(confirmation);
+      await confirmation()!.hide();
+    }
+
     it('says so in the confirmation of the approval', async () => {
       stubFetch(request(), caseOf());
       const { view } = await mount();
-      fetchStub.callsFake(async () =>
-        json(request({ status: 'approved', awaiting_poll: true }))
-      );
+      fetchStub
+        .withArgs(sinon.match(/\/req-1\/approve$/))
+        .callsFake(async () =>
+          json(request({ status: 'approved', awaiting_poll: true }))
+        );
       await view['handleApprove']();
-      await waitUntil(() =>
-        [...document.querySelectorAll('sl-alert')].some((alert) =>
-          alert.textContent!.includes(NOT_YET)
-        )
-      );
-      document.querySelectorAll('sl-alert').forEach((alert) => alert.remove());
+      await dismissConfirmation();
     });
 
     it('says so when somebody else approves', async () => {
@@ -672,12 +679,7 @@ describe('ApprovalView in the new console', () => {
         awaiting_poll: true,
         rule_context: POLL,
       });
-      await waitUntil(() =>
-        [...document.querySelectorAll('sl-alert')].some((alert) =>
-          alert.textContent!.includes(NOT_YET)
-        )
-      );
-      document.querySelectorAll('sl-alert').forEach((alert) => alert.remove());
+      await dismissConfirmation();
     });
 
     it('changes by itself when the call starts and when it has run', async () => {
@@ -951,6 +953,94 @@ describe('ApprovalView in the new console', () => {
   });
 
   /** The open confirmation, and a press of one of its buttons. */
+  const question = (overrides: Record<string, unknown>) =>
+    request({
+      tool_name: 'ask_user',
+      is_question: true,
+      question: 'Which region?',
+      question_options: ['eu-west-1', 'us-east-1'],
+      timeout_decision: 'approve',
+      ...overrides,
+    });
+
+  it('says before the deadline what the agent does without an answer', async () => {
+    const deadline = new Date(Date.now() + 170_000);
+    stubFetch(
+      question({
+        expires_at: deadline.toISOString(),
+        timeout_approval_notice:
+          'If you do not answer by 03:14 UTC, the agent goes ahead with: eu-west-1',
+      }),
+      caseOf()
+    );
+    const { view } = await mount();
+    const at = deadline.toLocaleTimeString([], {
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+    const notices = [
+      ...view.shadowRoot!.querySelectorAll('[data-testid=timeout-notice]'),
+    ];
+    expect(notices.length).to.equal(1);
+    expect(notices[0].closest('details')).to.equal(null);
+    expect(notices[0].textContent).to.contain('goes ahead with: eu-west-1');
+    expect(notices[0].textContent).to.contain(at);
+    const shown = view.shadowRoot!.textContent!;
+    expect(shown).to.contain('default applies in');
+    expect(shown).not.to.contain('auto-approves');
+    expect(shown).not.to.contain('approved on timeout');
+  });
+
+  it('lets a person replace a default that was applied', async () => {
+    const applied = question({
+      status: 'approved',
+      auto_approved_reason: 'question_default',
+      answered_via: 'default',
+      approver_comment: 'eu-west-1',
+      defaulted_at: new Date(Date.now() - 60_000).toISOString(),
+      resolved_at: new Date(Date.now() - 60_000).toISOString(),
+    });
+    stubFetch(applied, caseOf({ status: 'approved' }));
+    const { view } = await mount();
+    const shown = view.shadowRoot!.textContent!;
+    expect(shown).to.contain('No answer, default applied');
+    expect(shown).to.contain('what the agent already did stays done');
+    const panel = view.shadowRoot!.querySelector('question-answer-panel')!;
+    panel.dispatchEvent(
+      new CustomEvent('question-answer', {
+        detail: { selectedOption: 'us-east-1' },
+      })
+    );
+    await waitUntil(() => decisions.length);
+    expect(decisions).to.deep.equal(['approve']);
+  });
+
+  it('offers no other answer after a week or to a reader', async () => {
+    const at = (days: number) =>
+      new Date(Date.now() - days * 86_400_000).toISOString();
+    for (const [days, can_decide] of [
+      [8, true],
+      [1, false],
+    ] as const) {
+      fetchStub?.restore();
+      stubFetch(
+        question({
+          status: 'approved',
+          auto_approved_reason: 'question_default',
+          approver_comment: 'eu-west-1',
+          defaulted_at: at(days),
+          resolved_at: at(days),
+        }),
+        caseOf({ status: 'approved', can_decide })
+      );
+      invalidateApiCaches();
+      const { view } = await mount();
+      expect(view.shadowRoot!.querySelector('question-answer-panel')).to.equal(
+        null
+      );
+    }
+  });
+
   async function confirmation(press: 'confirm' | 'cancel'): Promise<string> {
     const root = () => document.querySelector('confirm-dialog')?.shadowRoot;
     await waitUntil(
@@ -1057,6 +1147,164 @@ describe('ApprovalView in the new console', () => {
     await diff.updateComplete;
     expect(text(diff.shadowRoot)).to.include('retries = 0');
     expect(diff.getBoundingClientRect().height).to.be.greaterThan(0);
+  });
+
+  async function refundBatch(
+    classic: boolean,
+    width: number,
+    queue: string,
+    hidden?: 'memo' | 'item' | 'amount' | 'placeholder'
+  ): Promise<HTMLElement | null> {
+    const height = width === 390 ? 844 : 900;
+    await setViewport({ width, height });
+    setNewConsoleForTest(!classic);
+    const tool_name = 'billing_create_refund';
+    const items = Array.from({ length: 8 }, (_, i) => ({
+      order: 'uxr2-' + i,
+      action: i === 7 ? 'full refund' : 'credit',
+      amount: i !== 7 ? 45 : hidden === 'amount' ? '[REDACTED:number]' : 4200,
+      ...(hidden === 'item' && i === 7 ? { email: '[REDACTED:email]' } : {}),
+    }));
+    const memo =
+      queue === 'priority'
+        ? 'uxr2 ' + 'Adjustment '.repeat(250)
+        : 'uxr2 adjustment '.repeat(30);
+    const tool_args = {
+      body: {
+        memo: hidden === 'memo' ? memo + '[REDACTED:email]' : memo,
+        items,
+      },
+      queue,
+      region: 'north',
+      reference: queue === 'priority' ? 'uxr2-batch' : 'uxr2-r1',
+      ...(hidden === 'placeholder'
+        ? { email: '[email_00000000000000000000000000000000]' }
+        : {}),
+    };
+    const rule_context =
+      hidden === 'placeholder'
+        ? { restorations: ['email'], approver_view: 'redacted' }
+        : hidden
+          ? { tool_args_redacted: true }
+          : undefined;
+    stubFetch(
+      request({ tool_name, tool_args, rule_context }),
+      caseOf({ tool_name })
+    );
+    const view = classic
+      ? await fixture<ApprovalView>(
+          html`<approval-view requestId="req-1"></approval-view>`
+        )
+      : (await mount()).view;
+    const root = view.shadowRoot!;
+    await waitUntil(() =>
+      root.querySelector(classic ? '.decision-buttons' : 'sl-button.approve')
+    );
+    view.parentElement!.style.cssText = `padding:16px;box-sizing:border-box;overflow-y:auto;height:${height}px`;
+    return root.querySelector<HTMLElement>('[data-material]');
+  }
+
+  for (const classic of [false, true]) {
+    const mode = classic ? 'Classic' : 'New';
+    for (const queue of ['priority', 'retail']) {
+      it(`exposes the nested ${queue} refund in ${mode}`, async () => {
+        const summary = await refundBatch(classic, 390, queue);
+        expect(text(summary))
+          .to.include('8 items')
+          .and.include('4200')
+          .and.include('7 × amount 45');
+        expect(text(summary)).not.to.match(/USD|EUR|\$|hidden|unreadable/);
+        const item = summary!.querySelector<HTMLElement>('summary')!;
+        expect(text(item)).to.include('Item 8');
+        expect(item.getBoundingClientRect().right).to.be.at.most(390);
+        item.click();
+        await waitUntil(() => summary!.querySelector('details[open]'));
+        expect(text(summary)).to.include('uxr2-7').and.include('full refund');
+        expect(decisions).to.be.empty;
+        await setViewport({ width: 1440, height: 900 });
+      });
+    }
+    for (const width of [390, 1440]) {
+      for (const hidden of ['memo', 'item', 'amount', 'placeholder'] as const) {
+        it(`summarises visible refunds with a hidden ${hidden} in ${mode} at ${width}px`, async () => {
+          const summary = await refundBatch(classic, width, 'priority', hidden);
+          const words = text(summary);
+          expect(words)
+            .to.include('8 items')
+            .and.include('7 × amount 45')
+            .and.include('Some values are hidden');
+          const item = summary!.querySelector('summary')!;
+          expect(item.getBoundingClientRect().right).to.be.at.most(width);
+          if (hidden === 'amount') {
+            expect(words)
+              .to.include('1 item has no readable amount')
+              .and.not.to.include('4200');
+            expect(text(item)).to.include('Item 1');
+          } else {
+            expect(words).not.to.include('no readable amount');
+            expect(text(item)).to.include('Item 8').and.include('4200');
+            if (hidden === 'item') expect(words).to.include('[REDACTED:email]');
+          }
+          await setViewport({ width: 1440, height: 900 });
+        });
+      }
+    }
+  }
+
+  it('counts unreadable items once even when no amount is readable', async () => {
+    stubFetch(
+      request({
+        tool_args: {
+          body: {
+            items: [
+              { amount: '[REDACTED:number]', price: null },
+              {},
+              { amount: 'unknown' },
+            ],
+          },
+        },
+      }),
+      caseOf()
+    );
+    const { view } = await mount();
+    const summary = view.shadowRoot!.querySelector('[data-material]');
+    expect(text(summary)).to.include('3 items have no readable amount');
+    expect(summary!.querySelector('details')).to.be.null;
+  });
+
+  it('does not count reference metadata as a batch', async () => {
+    stubFetch(
+      request({
+        tool_args: { matches: [{ amount: 99 }] },
+        rule_context: { reference_only: true, tool_args_redacted: true },
+      }),
+      caseOf()
+    );
+    const { view } = await mount();
+    expect(view.shadowRoot!.querySelector('[data-material]')).to.be.null;
+  });
+
+  it('keeps supplied units with nested amounts', async () => {
+    stubFetch(
+      request({
+        tool_args: {
+          body: {
+            unit: 'points',
+            items: [
+              { amount: '45.00' },
+              { amount: 4200, currency: 'GBP' },
+              { amount_minor: 123, unit: 'cents' },
+            ],
+          },
+        },
+      }),
+      caseOf()
+    );
+    const { view } = await mount();
+    expect(text(view.shadowRoot!.querySelector('[data-material]')))
+      .to.include('45.00 points')
+      .and.include('4200 GBP')
+      .and.include('123 cents');
   });
 
   it('keeps the tool and large amounts beside a one-tap decision', async () => {

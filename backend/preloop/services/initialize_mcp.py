@@ -940,7 +940,22 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
         input_schema: dict[str, Any] | None = None,
         approval_workflow: Annotated[str | None, Field(deprecated=True)] = None,
         approval_route: str | None = None,
-        timeout_seconds: int | None = None,
+        timeout_seconds: Annotated[
+            int | None,
+            Field(
+                description=ASK_USER_TOOL["schema"]["properties"]["timeout_seconds"][
+                    "description"
+                ]
+            ),
+        ] = None,
+        default_option: Annotated[
+            str | None,
+            Field(
+                description=ASK_USER_TOOL["schema"]["properties"]["default_option"][
+                    "description"
+                ]
+            ),
+        ] = None,
         ctx: Optional[Context] = None,
     ) -> str | ToolResult:
         """Ask the human a question and wait for their answer.
@@ -1022,6 +1037,23 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
             except human_items.HumanItemError as item_error:
                 return f"Error: {item_error}"
 
+        default = (default_option or "").strip() or None
+        if default is not None:
+            problem = None
+            if input_schema:
+                problem = "default_option cannot fill a form; leave out input_schema"
+            elif normalized_options and default not in normalized_options:
+                problem = "default_option must be one of the options"
+            elif item_spec is not None and item_spec.kind != "decide":
+                problem = "default_option is only for decide items"
+            elif item_spec is not None and not item_spec.waiting:
+                problem = (
+                    "nobody waits for this item, so it has no window: give "
+                    "default_option a due date and apply_default_at_due"
+                )
+            if problem:
+                return f"Error: {problem}"
+
         # A form the console cannot draw is refused here, while the agent can
         # still fix it, rather than delivered to a human as a blank page.
         from preloop.services.question_schema import (
@@ -1058,9 +1090,12 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
             arguments["dropped_item_keys"] = sorted(dropped_item_keys)
 
         item_kwargs: dict[str, Any] = {}
+        if default is not None:
+            arguments["default_option"] = default
+            item_kwargs = {"question_default": True}
         if item_spec is not None:
             arguments.update(item_spec.tool_args)
-            item_kwargs = human_items.require_approval_item_kwargs(item_spec)
+            item_kwargs |= human_items.require_approval_item_kwargs(item_spec)
 
         answered, answer = await require_approval(
             tool_name=ASK_USER_TOOL["name"],
@@ -1092,7 +1127,9 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
             if not approval_meta:
                 return text
             parts = [f"approval_id: {approval_meta.get('request_id')}"]
-            if approval_meta.get("responded_by"):
+            if approval_meta.get("defaulted_at"):
+                parts.append("answered_by: nobody (default applied)")
+            elif approval_meta.get("responded_by"):
                 parts.append(f"answered_by: {approval_meta['responded_by']}")
             if approval_meta.get("resolved_at"):
                 parts.append(f"answered_at: {approval_meta['resolved_at']}")
@@ -1158,6 +1195,29 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
             }
             text = _json.dumps(response)
             return ToolResult(content=text, structured_content=response)
+
+        defaulted_at = (approval_meta or {}).get("defaulted_at")
+        if defaulted_at is not None:
+            from preloop.services import question_defaults
+
+            until = question_defaults.overrulable_until(defaulted_at)
+            text = _with_audit_trailer(
+                "Nobody answered in time, so your default_option was applied: "
+                f"{answer}\nNo person approved this. A person can overrule it "
+                f"until {until}."
+            )
+            return ToolResult(
+                content=f"{text}\nRoute used: {route_name}",
+                structured_content={
+                    "status": "default_applied",
+                    "answer_text": answer or "",
+                    "answered_by": None,
+                    "defaulted_at": f"{defaulted_at:%Y-%m-%dT%H:%M:%S}Z",
+                    "overrulable_until": until,
+                    "route": route_name,
+                    "route_id": workflow_id,
+                },
+            )
 
         text = _with_audit_trailer(
             f"User answered: {answer}"
@@ -2684,6 +2744,13 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                     expired = await service.expire_if_overdue(approval_request)
                     if expired is not None:
                         approval_request = expired
+                    if approval_request.status == "approved":
+                        # The commit released the lock and what was loaded.
+                        approval_request = await get_replay_request_async(
+                            db,
+                            request_id=request_id,
+                            account_id=user_context.account_id,
+                        )
 
                 from preloop.models.crud.approval_request import get_replay_events_async
 
@@ -2775,6 +2842,27 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                     )
 
                     response["message"] = EXPIRED_APPROVAL_MESSAGE
+                from preloop.services import question_defaults
+
+                response.update(question_defaults.default_state(approval_request))
+                if approval_request.status == "pending" and (
+                    question_defaults.has_timeout_default(approval_request)
+                ):
+                    response["message"] = question_defaults.agent_notice(
+                        approval_request
+                    )
+                elif approval_request.status in ("pending", "expired") and (
+                    refused := question_defaults.refused(approval_request)
+                ):
+                    response["message"] = " ".join(
+                        filter(
+                            None,
+                            (
+                                response.get("message"),
+                                question_defaults.refusal_text(refused),
+                            ),
+                        )
+                    )
                 if is_dismissed(approval_request):
                     # Before every other word on the call: do not try it again.
                     response["message"] = DISMISSED_MESSAGE
@@ -2895,6 +2983,13 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                         # Same for a form answer: the data, plus the id it was
                         # decided under, so the replayed tool can return both.
                         approver_answer = approval_request.structured_answer
+                        applied_default_at = (
+                            approval_request.defaulted_at
+                            if getattr(approval_request, "answered_via", None)
+                            == "default"
+                            and question_defaults.has_timeout_default(approval_request)
+                            else None
+                        )
                         approval_request.tool_result = {"_executing": True}
                         await db.commit()
                         await _announce_replay(req_id, "running")
@@ -2928,6 +3023,7 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                             from preloop.services.dynamic_fastmcp import (
                                 _approved_answer_var,
                                 _approved_comment_var,
+                                _approved_defaulted_at_var,
                                 _approved_id_var,
                                 _bypass_approval_var,
                                 _grant_binding_var,
@@ -2947,6 +3043,7 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                             _approved_comment_var.set(approver_comment)
                             _approved_answer_var.set(approver_answer)
                             _approved_id_var.set(str(req_id))
+                            _approved_defaulted_at_var.set(applied_default_at)
                             scope_token = scope_replay.set(
                                 {
                                     **scope_context,
@@ -2982,6 +3079,7 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                                 _approved_comment_var.set(None)
                                 _approved_answer_var.set(None)
                                 _approved_id_var.set(None)
+                                _approved_defaulted_at_var.set(None)
 
                             if is_scope_approval and getattr(
                                 tool_result, "is_error", False
@@ -3045,7 +3143,20 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
 
                         async with get_async_db_session() as db2:
                             ar = await get_approval_request_async(db2, req_id)
-                            if ar:
+                            if (
+                                ar
+                                and applied_default_at is not None
+                                and ar.answered_via != "default"
+                            ):
+                                # Overruled while the default was being read:
+                                # the next poll reads the person's answer.
+                                result_data = {
+                                    "text": "A person overruled the default. "
+                                    "Read the status again."
+                                }
+                                ar.tool_result = None
+                                await db2.commit()
+                            elif ar:
                                 from preloop.models.crud import crud_approval_request
 
                                 await db2.run_sync(

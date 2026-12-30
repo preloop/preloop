@@ -23,6 +23,7 @@ from preloop.config import settings
 from preloop.models import models
 from preloop.models.schemas.approval_request import utc_isoformat
 from preloop.models.crud.approval_request import NoteApprovalLimitError
+from preloop.services import question_defaults
 from preloop.services.approval_attribution import CallerAttribution, call_digest
 from preloop.services.approval_outcome import (
     ApprovalOutcome,
@@ -58,12 +59,14 @@ def _set_last_approval_meta(
     resolved_at: Any = None,
     responded_by: Optional[str] = None,
     answer: Optional[Dict[str, Any]] = None,
+    defaulted_at: Any = None,
 ) -> None:
     """Record the approval audit metadata for the current task.
 
     ``answer`` is the validated form answer when the request carried an
     ``input_schema``; it rides here rather than in the returned comment
     because the comment is a sentence and the answer is data.
+    ``defaulted_at`` is set when nobody answered and the default was applied.
     """
     _last_approval_meta_var.set(
         {
@@ -76,6 +79,7 @@ def _set_last_approval_meta(
             ),
             "responded_by": responded_by,
             "answer": answer,
+            **({"defaulted_at": defaulted_at} if defaulted_at is not None else {}),
         }
     )
 
@@ -462,13 +466,16 @@ def _question_digest(
     ).hexdigest()
 
 
-def _still_open(request_id: Any, open_until: Any, base_url: str) -> str:
+def _still_open(
+    request_id: Any, open_until: Any, base_url: str, *, note: Optional[str] = None
+) -> str:
     """What ``ask_user`` returns when its wait ends before anybody answered.
 
     Args:
         request_id: The open question.
         open_until: When it expires if nobody answers.
         base_url: Base URL of this instance.
+        note: Why the default the agent named was not applied, if it named one.
 
     Returns:
         JSON that says the question is open and how the answer arrives.
@@ -489,6 +496,7 @@ def _still_open(request_id: Any, open_until: Any, base_url: str) -> str:
                 "person answers, the answer is delivered to this session, or "
                 "to the session that continues this work. You can also read "
                 f"it with get_approval_status(request_id='{request_id}')."
+                + (f" {note}" if note else "")
             ),
             "approval_console_url": approval_console_url(base_url, request_id),
         }
@@ -532,6 +540,7 @@ async def require_approval(
     held_content: Optional[dict] = None,
     caller_attribution: Optional[CallerAttribution] = None,
     original_call_only: bool = False,
+    question_default: bool = False,
 ) -> Tuple[bool, str]:
     """Check if tool requires approval and wait for decision with streaming.
 
@@ -571,6 +580,9 @@ async def require_approval(
         held_content: Original policy-held content for authenticated pending review.
         caller_attribution: Authenticated gateway caller, when outside MCP.
         original_call_only: The caller retains arguments omitted from the record.
+        question_default: ``ask_user`` named the option to take when nobody
+                      answers in time. Whether it applies is a person's setting
+                      (services/question_defaults.py).
         file_only: Return as soon as the request exists, with
                       ``{"status": "filed", "request_id": ...}`` as the
                       message, instead of waiting for a decision. Used for
@@ -664,6 +676,7 @@ async def require_approval(
         from preloop.services.dynamic_fastmcp import (
             _approved_answer_var,
             _approved_comment_var,
+            _approved_defaulted_at_var,
             _approved_id_var,
             _builtin_approval_var,
             _bypass_approval_var,
@@ -694,7 +707,12 @@ async def require_approval(
             replay_answer = _approved_answer_var.get(None)
             replay_id = _approved_id_var.get(None)
             if replay_id:
-                _set_last_approval_meta(replay_id, "approved", answer=replay_answer)
+                _set_last_approval_meta(
+                    replay_id,
+                    "approved",
+                    answer=replay_answer,
+                    defaulted_at=_approved_defaulted_at_var.get(None),
+                )
             if return_comment_on_approve:
                 # ask_user consumes the approver comment as the human's
                 # answer; during replay the original decision's comment is
@@ -1237,6 +1255,11 @@ async def require_approval(
                         # its agent asks again. A filed item runs nothing.
                         rule_context = {**(rule_context or {}), "mcp_execution": "poll"}
                     reasked = None
+                    if question_default:
+                        rule_context = {
+                            **(rule_context or {}),
+                            question_defaults.WANTED_KEY: True,
+                        }
                     if question_digest is not None:
                         from preloop.models.crud.approval_request import (
                             QUESTION_DIGEST,
@@ -1372,6 +1395,17 @@ async def require_approval(
                     if timeout_approval
                     else None
                 )
+                default_pending = (
+                    question_default
+                    and question_defaults.has_timeout_default(approval_request)
+                )
+                if default_pending:
+                    timeout_notice = question_defaults.agent_notice(approval_request)
+                elif question_default:
+                    # Asked all the same, and it ends as if no default was named.
+                    timeout_notice = question_defaults.refusal_text(
+                        question_defaults.refused(approval_request)
+                    )
                 from preloop.services.sensitive_data.reference import (
                     is_reference_record,
                 )
@@ -1401,7 +1435,9 @@ async def require_approval(
                 # workflow default: they are the same number unless the flow
                 # or the tool asked for a longer one.
                 workflow_timeout_seconds = window.seconds
-                if rejoined and approval_request_expires_at is not None:
+                if (
+                    rejoined or (default_pending and reasked is not None)
+                ) and approval_request_expires_at is not None:
                     # The deadline a person sees does not move with a retry.
                     workflow_timeout_seconds = max(
                         1,
@@ -1744,6 +1780,13 @@ async def require_approval(
                         current_resolved_at = (
                             current_request.resolved_at if current_request else None
                         )
+                        current_defaulted_at = (
+                            current_request.defaulted_at
+                            if question_default
+                            and current_request is not None
+                            and current_request.answered_via == "default"
+                            else None
+                        )
                         corrected = approval_edit.is_edited(current_request)
                         dismissed = is_dismissed(current_request)
                         outcome = None
@@ -1800,6 +1843,7 @@ async def require_approval(
                             if isinstance(outcome, ApprovalOutcome)
                             else None,
                             answer=current_answer,
+                            defaulted_at=current_defaulted_at,
                         )
                         break
 
@@ -1813,7 +1857,8 @@ async def require_approval(
                                 handoff_db, approval_request_id, digest=retry_digest
                             )
                             if transferred:
-                                timeout_notice = transferred.timeout_approval_notice
+                                if not question_default:
+                                    timeout_notice = transferred.timeout_approval_notice
                                 # From here on an approval runs the call only
                                 # when the agent asks again: open pages say so.
                                 await ApprovalService(
@@ -1852,6 +1897,7 @@ async def require_approval(
                                 approval_request_id,
                                 approval_request_expires_at,
                                 base_url,
+                                note=timeout_notice if question_default else None,
                             )
                         # A decision came first. Read it on the next pass.
                         continue
@@ -2048,6 +2094,8 @@ async def require_approval(
                     comment = f": {final_comment}" if final_comment else ""
                     return (False, f"Tool execution declined{comment}")
                 elif final_status == "expired":
+                    if question_default and timeout_notice and not default_pending:
+                        return False, f"{EXPIRED_APPROVAL_MESSAGE} {timeout_notice}"
                     return False, EXPIRED_APPROVAL_MESSAGE
                 elif final_status == "cancelled":
                     logger.warning(f"Tool {tool_name} execution cancelled")
@@ -2120,7 +2168,7 @@ async def require_approval(
                                 await service._broadcast_approval_update(
                                     stopped, "updated", webhook=False
                                 )
-                elif question_outlives or resumed_waits:
+                elif question_outlives or resumed_waits or question_default:
                     import anyio
                     from preloop.models.crud.approval_request import mark_wait_ended
 

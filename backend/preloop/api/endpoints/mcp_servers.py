@@ -854,14 +854,8 @@ def _check_read_preset(
     }
     if discovered.keys() - disabled != expected.keys():
         raise ValueError("The enabled tools changed. Review the preset again.")
-    if not any(
-        isinstance(discovered[name].annotations, dict)
-        and isinstance(discovered[name].annotations.get("readOnlyHint"), bool)
-        for name in expected
-    ):
-        raise ValueError(
-            "The server's read-only hints changed. Review the preset again."
-        )
+    # save_rules rechecks each action against its current hint. With no
+    # positive hints, only a complete set of approval rules can pass.
     if any(rule and rule.action == "deny" for rule in expected.values()) or any(
         row.tool_name in expected
         and expected[row.tool_name] is None

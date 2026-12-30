@@ -949,4 +949,8 @@ def test_authenticated_routes_never_use_discovery(
             assert sum(method == "tools/call" for method, _, _ in peer.calls) == prior
     finally:
         with Session(db_engine) as db:
+            # Purging the account detaches the committed MCP receipts.
+            crud.crud_api_usage.delete_where_in(
+                db, column="account_id", values=[account_id]
+            )
             crud.crud_account.purge(db, account_id=str(account_id))

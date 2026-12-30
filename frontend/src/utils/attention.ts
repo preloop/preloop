@@ -336,6 +336,7 @@ export interface AttentionApproval {
   answered_by?: string | null;
   picked_up_at?: string | null;
   defaulted_at?: string | null;
+  timeout_decision?: string | null;
   held_at?: string | null;
   /** The answer was not collected in time; the row can be dismissed. */
   delivery_stale?: boolean | null;
@@ -756,7 +757,8 @@ export function answerProvenance(approval: AttentionApproval): string {
   if (approval.answered_via === 'default') {
     const at = approval.defaulted_at || approval.resolved_at;
     // The date only: the row is about which answer, not when to the second.
-    return at ? `default applied ${at.slice(0, 10)}` : 'default applied';
+    const said = 'no answer, default applied';
+    return at ? `${said} ${at.slice(0, 10)}` : said;
   }
   if (approval.answered_via === 'terminal') {
     return 'answered in terminal, unverified';
@@ -769,8 +771,8 @@ export function answerProvenance(approval: AttentionApproval): string {
 
 /**
  * Whether the backend delivers this answer to a later session, mirroring
- * `answer_is_owed` in the backend: a `resume` item, every applied default
- * (and a correction to one), and a `waiting` item whose caller is gone or
+ * `answer_is_owed` in the backend: a `resume` item, every default applied at
+ * a due date and every correction to a default, and a `waiting` item whose caller is gone or
  * that the CLI bridge showed in a dialog. A `record` item is only recorded.
  */
 export function answerIsOwed(
@@ -780,7 +782,15 @@ export function answerIsOwed(
   if (approval.status !== 'approved' && approval.status !== 'declined') {
     return false;
   }
-  if (approval.defaulted_at) return true;
+  // A default at the end of the call's window was read by its caller.
+  if (
+    approval.defaulted_at &&
+    !(
+      approval.answered_via === 'default' &&
+      approval.timeout_decision === 'approve'
+    )
+  )
+    return true;
   if (human.continuationMode === 'resume') return true;
   if (human.continuationMode !== 'waiting') return false;
   const ruleContext = recordOf(approval.rule_context);

@@ -8,6 +8,7 @@ import { sessionReporter } from './scripts/ci-browser-tests.mjs';
 import { describeFailedValues } from './scripts/failed-check-values.mjs';
 import { reportFlake } from './scripts/ci-flake-report.mjs';
 import { testConcurrency } from './scripts/test-concurrency.mjs';
+import { testWaitLimitPlugin } from './scripts/test-wait-limit.mjs';
 import { desktopMockServerPlugin } from './scripts/desktop-mock-server.mjs';
 import { createModuleRequestDiagnostics } from './scripts/module-request-diagnostics.mjs';
 import { MODULE_RELAY_ENV, relayOrigin, relayTestModules } from './scripts/module-relay.mjs';
@@ -102,6 +103,7 @@ export default {
   reporters: [defaultReporter(), ...reports],
   plugins: [
     ...(dynamicPort ? [dynamicPortPlugin] : []),
+    testWaitLimitPlugin(),
     cssInlinePlugin,
     // Vite bundles CommonJS dependencies. Serve that same browser entry to
     // tests so they exercise the real grammars and string decoder.
@@ -146,23 +148,25 @@ export default {
       retries: retryTests ? 1 : 0,
     },
   },
-  // Invalidate short-TTL API caches between tests (features/profile caches
-  // otherwise leak stubbed edition flags across cases).
+  // Load setup and the framework in one module graph. A separate setup script
+  // can arrive after the framework has already started running the tests.
   testRunnerHtml: (testFramework) => `
 <!DOCTYPE html>
 <html>
   <body>
-    ${retryTests ? `<script type="module">
+    <script type="module">
       import ${JSON.stringify(testFramework)};
+      import '/src/test-setup.ts';
+      ${retryTests ? `
       window.mocha.suite.afterEach(function () {
         const test = this.currentTest;
         if (test.state === 'passed' && test.currentRetry() > 0) {
           console.log('PRELOOP_CI_FLAKE', test.fullTitle());
         }
       });
-    </script>` : `<script type="module" src="${testFramework}"></script>`}
+      ` : ''}
+    </script>
     <script type="module">(${describeFailedValues})(window.Mocha);</script>
-    <script type="module" src="/src/test-setup.ts"></script>
   </body>
 </html>
 `,

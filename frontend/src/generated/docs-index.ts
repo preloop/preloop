@@ -857,6 +857,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Before you choose',
       'Votes before the deadline',
       'Where automatic approval is available',
+      'Questions with a default answer',
       'Native tool hooks',
       'MCP client timeouts',
       'Policy as code',

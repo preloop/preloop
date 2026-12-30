@@ -3934,6 +3934,20 @@ defaults:
                   }
                 </p>
                 ${
+                  this._diffResult.warnings?.length
+                    ? html`<sl-alert
+                        variant="warning"
+                        open
+                        style="margin-bottom: var(--sl-spacing-medium);"
+                      >
+                        <strong>Policy warnings</strong>
+                        <ul>
+                          ${this._diffResult.warnings.map((message) => html`<li>${message}</li>`)}
+                        </ul>
+                      </sl-alert>`
+                    : nothing
+                }
+                ${
                   this._diffResult.has_changes
                     ? html`
                         <div class="diff-container">

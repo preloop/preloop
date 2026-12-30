@@ -84,6 +84,12 @@ export class ResourceActions extends LitElement {
   @state() private containerWidth = 0;
   /** True below 640px, where a separated button has no room beside the rest. */
   @state() private narrowViewport = false;
+  /**
+   * Whether somebody has reached for the menu yet. A list draws this element
+   * once per row, and every `sl-menu-item` forces a style recalculation when
+   * it renders, so building the closed menus froze long lists (#3749).
+   */
+  @state() private menuReached = false;
   private resizeObserver!: ResizeObserver;
   private narrowViewportSubscription?: NarrowViewportSubscription;
 
@@ -159,9 +165,24 @@ export class ResourceActions extends LitElement {
   protected firstUpdated() {
     if (this.container) {
       this.resizeObserver.observe(this.container);
-      this.containerWidth = this.container.getBoundingClientRect().width;
+      // Measuring here forces a layout per row. A menu of several actions
+      // looks the same at any width, so it can wait for the observer.
+      if (this.widthMatters)
+        this.containerWidth = this.container.getBoundingClientRect().width;
     }
   }
+
+  /** Everything folds into a menu unless a single action fits beside it. */
+  private get widthMatters(): boolean {
+    return (
+      !this.menuOnly ||
+      this.getEffectiveActions().filter((action) => !action.render).length === 1
+    );
+  }
+
+  private readonly reachMenu = (): void => {
+    this.menuReached = true;
+  };
 
   disconnectedCallback() {
     super.disconnectedCallback();
@@ -261,9 +282,14 @@ export class ResourceActions extends LitElement {
 
   private renderOverflow(actions: ResourceAction[], trailing: boolean) {
     return html`
-      <sl-dropdown placement=${trailing ? 'bottom-end' : 'bottom-start'}>
+      <sl-dropdown
+        placement=${trailing ? 'bottom-end' : 'bottom-start'}
+        @sl-show=${this.reachMenu}
+      >
         <sl-button
           slot="trigger"
+          @pointerenter=${this.reachMenu}
+          @focusin=${this.reachMenu}
           size=${this.size}
           variant="default"
           ?caret=${!this.menuOnly || !!this.menuLabel}
@@ -278,7 +304,11 @@ export class ResourceActions extends LitElement {
           }
         </sl-button>
         <sl-menu>
-          ${actions.map((action) => this.renderMenuItem(action))}
+          ${
+            this.menuReached
+              ? actions.map((action) => this.renderMenuItem(action))
+              : nothing
+          }
         </sl-menu>
       </sl-dropdown>
     `;

@@ -16,6 +16,10 @@ import {
   partitionApprovalRequests,
   historyDetail,
   requestsHoldingAgentUp,
+  approvalOutcomeLabel,
+  canOverruleDefault,
+  DEFAULT_APPLIED_LABEL,
+  timeoutNotice,
 } from './approvals';
 import type { ApprovalRequest } from '../types';
 
@@ -68,6 +72,42 @@ describe('approval normalisation', () => {
     });
     expect(outcome.label).to.equal('Approved at timeout');
     expect(outcome.decider).to.equal('Preloop');
+  });
+
+  it('names an applied default and who can replace it', () => {
+    const applied = request({
+      status: 'approved',
+      auto_approved_reason: 'question_default',
+      defaulted_at: '2026-09-05T11:00:00Z',
+    });
+    expect(approvalOutcomeLabel(applied)).to.equal(DEFAULT_APPLIED_LABEL);
+    expect(approvalDecisionCause(applied).description).to.contain(
+      'No person approved it'
+    );
+    expect(canOverruleDefault(applied, NOW)).to.be.true;
+    expect(canOverruleDefault(applied, NOW + 8 * 86_400_000)).to.be.false;
+    expect(canOverruleDefault({ ...applied, auto_approved_reason: null }, NOW))
+      .to.be.false;
+  });
+
+  it('shows the deadline of a default in local time', () => {
+    const at = '2026-09-05T16:20:00Z';
+    const local = new Date(at).toLocaleTimeString([], {
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+    for (const utc of ['16:20', '2026-09-05 16:20'])
+      expect(
+        timeoutNotice(
+          `If you do not answer by ${utc} UTC, the agent goes ahead with: A, B`,
+          at,
+          Date.parse(at)
+        )
+      ).to.equal(
+        `If you do not answer by ${local}, the agent goes ahead with: A, B`
+      );
+    expect(timeoutNotice('Something else', at)).to.equal('Something else');
+    expect(timeoutNotice(null, at)).to.equal('');
   });
 
   it('keeps a pending request without an expiry live', () => {

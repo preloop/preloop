@@ -1,12 +1,12 @@
-"""Org enrollment key and device identity (issue #2864), through the real app.
+"""Org enrollment key and device identity (issue #2864), through production routers.
 
 Every test names its card: ``protects`` (the observable), ``fails_when`` (the
 wrong result it rejects) and ``no_claim`` (what green does not prove).
 
-Device routes authenticate their own bearer, so the ``client`` fixture's
-override of the console user does not reach them; admin routes run as the
-test user, who is the account's primary user. :func:`real_client` drops every
-auth override for the confinement checks.
+Most cases mount only the connection and device routers. Device routes
+authenticate their own bearer. Admin routes run as the account's primary
+user. Full application checks cover middleware and route registration with
+``full_client`` and bearer confinement without auth overrides with ``real_client``.
 """
 
 from __future__ import annotations
@@ -25,6 +25,8 @@ from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
 from preloop.api.app import create_app
+from preloop.api.auth import get_current_active_user
+from preloop.api.endpoints import claude_org_connections, claude_org_devices
 from preloop.models import models
 from preloop.models.crud import (
     crud_account,
@@ -74,9 +76,35 @@ def _enable(client: TestClient, connection_id: str) -> str:
     return key
 
 
+@pytest.fixture(name="client")
+def device_client(db_session: Session, test_user: models.User) -> Iterator[TestClient]:
+    """Exercise both routers with real device auth and a fresh admin session."""
+    routes = FastAPI()
+    routes.include_router(claude_org_connections.router, prefix="/api/v1")
+    routes.include_router(claude_org_devices.router, prefix="/api/v1")
+    routes.dependency_overrides[get_db_session] = lambda: db_session
+    user_id = test_user.id
+    routes.dependency_overrides[get_current_active_user] = lambda: crud_user.get(
+        db_session, id=user_id
+    )
+    with TestClient(routes) as http:
+        yield http
+
+
+@pytest.fixture
+def full_client(app: FastAPI) -> Iterator[TestClient]:
+    """Keep representative admin and device requests on the full application."""
+    with TestClient(app) as http:
+        yield http
+
+
 @pytest.fixture
 def org(client: TestClient) -> dict[str, Any]:
-    """A connection with discovery on and its enrollment key."""
+    """Use the requesting module's client, including in sibling suites."""
+    return _create_org(client)
+
+
+def _create_org(client: TestClient) -> dict[str, Any]:
     connection = _connect(client)
     return {"id": connection["id"], "key": _enable(client, connection["id"])}
 
@@ -134,11 +162,13 @@ def real_client(db_session: Session) -> Iterator[TestClient]:
 
 
 def test_claim_returns_device_token_and_one_row(
-    client: TestClient, db_session: Session, test_user: models.User, org: dict
+    full_client: TestClient, db_session: Session, test_user: models.User
 ) -> None:
     """protects=a valid claim yields a cod_ token, a claimed row and an audit row;
     fails_when=the token lacks the prefix, the row is verified at claim, or no
     audit row is written; no_claim=the plugin's own derivation of the refs."""
+    client = full_client
+    org = _create_org(client)
     response = _claim(client, org["key"], _claim_body(org["id"]))
     assert response.status_code == 200, response.text
     body = response.json()
@@ -276,10 +306,12 @@ def test_claim_refused_for_rejected_device(
 
 
 def test_claim_body_rejects_bad_refs_and_unknown_fields(
-    client: TestClient, org: dict
+    full_client: TestClient,
 ) -> None:
     """protects=the claim body is strict; fails_when=a non-hex ref, an unknown
     field or a malformed email is accepted; no_claim=none beyond protects."""
+    client = full_client
+    org = _create_org(client)
     for override in (
         {"plugin_device_ref": "not-hex"},
         {"user_ref": "A" * 64},
@@ -290,10 +322,12 @@ def test_claim_body_rejects_bad_refs_and_unknown_fields(
         assert response.status_code == 422, override
 
 
-def test_invalid_enrollment_key_is_401(client: TestClient, org: dict) -> None:
+def test_invalid_enrollment_key_is_401(full_client: TestClient) -> None:
     """protects=an unknown key is refused as unauthenticated;
     fails_when=it is accepted or answered with a reason code that leaks state;
     no_claim=none beyond protects."""
+    client = full_client
+    org = _create_org(client)
     response = _claim(client, "enro_not-a-real-key", _claim_body(org["id"]))
     assert response.status_code == 401
 
@@ -528,11 +562,13 @@ def test_offboarded_claim_needs_capacity(
 
 
 def test_claim_rate_limited_per_address(
-    client: TestClient, org: dict, monkeypatch: pytest.MonkeyPatch
+    full_client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """protects=claims are rate limited per client address (10/min by default);
     fails_when=the eleventh claim from one address is served;
     no_claim=the per-key budget (same enforce call, different identity)."""
+    client = full_client
+    org = _create_org(client)
     monkeypatch.setattr(rate_limit, "_enabled", lambda: True)
     codes = [
         _claim(
@@ -759,12 +795,14 @@ def test_member_deactivated_after_claim_gets_403(
 
 
 def test_offboard_then_device_confirms(
-    client: TestClient, db_session: Session, org: dict
+    full_client: TestClient, db_session: Session
 ) -> None:
     """protects=criterion 9: offboard sets offboarding, a status post meanwhile
     does not undo it, and the device's offboarded status completes it and its
     token stops working; fails_when=the state does not move or the token
     survives; no_claim=runner removal (issue #2866)."""
+    client = full_client
+    org = _create_org(client)
     claimed = _claim(client, org["key"], _claim_body(org["id"])).json()
     response = client.post(f"{API}/{org['id']}/devices/{claimed['device_id']}/offboard")
     assert response.status_code == 200
@@ -861,12 +899,14 @@ def test_admin_list_verify_and_filters(
 
 
 def test_admin_routes_need_account_admin(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch, org: dict
+    full_client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """protects=every device admin route goes through require_account_admin;
     fails_when=a route is reachable by a caller who is not an account admin;
     no_claim=who counts as an admin (require_account_admin's own suite; the
     check is replaced with a refusal here because tests run with RBAC off)."""
+    client = full_client
+    org = _create_org(client)
     monkeypatch.setattr(
         "preloop.api.auth.router._is_account_admin", lambda db, user: False
     )

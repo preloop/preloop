@@ -1,3 +1,4 @@
+import { approvalBatches } from '../../utils/approval-batches';
 import { visibleLine, visibleText } from '../../utils/visible-text';
 import { saveGovernanceChange } from '../../utils/governance-change';
 import { approvalRouteLabel } from '../../utils/approval-route-label';
@@ -106,6 +107,9 @@ import {
   isUnexpiredPendingRequest,
   millisUntilExpiry,
   normalizeApprovalRequest,
+  canOverruleDefault,
+  defaultApplied,
+  timeoutNotice,
 } from '../../utils/approvals';
 import { isDecidableRequest } from '../../actions/approval-actions';
 import { confirmDialog, showToast } from '../../components/confirm-dialog';
@@ -412,6 +416,16 @@ export class ApprovalView extends AuthedElement {
         overflow: auto;
         overflow-wrap: anywhere;
         font-size: var(--console-text-meta);
+      }
+      [data-material] summary {
+        color: var(--console-link-color);
+        cursor: pointer;
+        padding-block: 0.5rem;
+      }
+      [data-material] pre {
+        margin: 0;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
       }
       [data-material] button {
         min-height: 44px;
@@ -1146,9 +1160,11 @@ export class ApprovalView extends AuthedElement {
         awaiting_poll: message.awaiting_poll,
         timeout_decision: message.timeout_decision,
         timeout_approval_notice: message.timeout_approval_notice,
+        // Null after a person replaced an applied default.
         auto_approved_reason:
-          message.auto_approved_reason ??
-          this.approvalRequest.auto_approved_reason,
+          'auto_approved_reason' in message
+            ? message.auto_approved_reason
+            : this.approvalRequest.auto_approved_reason,
         rule_context: message.rule_context ?? this.approvalRequest.rule_context,
         resolved_at: message.resolved_at || this.approvalRequest.resolved_at,
       };
@@ -1409,10 +1425,21 @@ export class ApprovalView extends AuthedElement {
     );
   }
 
+  /** Nobody answered, the default was applied, and it can be replaced. */
+  private get canOverrule(): boolean {
+    return (
+      this.isQuestion &&
+      !this.publicOnly &&
+      !!this.approvalRequest &&
+      canOverruleDefault(this.approvalRequest, this.nowMs)
+    );
+  }
+
   private isPendingQuestionOrCall(): boolean {
     return this.isQuestion
       ? !!this.approvalRequest &&
-          isUnexpiredPendingRequest(this.approvalRequest, this.nowMs)
+          (isUnexpiredPendingRequest(this.approvalRequest, this.nowMs) ||
+            this.canOverrule)
       : this.canDecide;
   }
 
@@ -2042,7 +2069,9 @@ export class ApprovalView extends AuthedElement {
     const prefix = asks
       ? `${asks} in`
       : request.timeout_decision === 'approve'
-        ? 'auto-approves in'
+        ? request.is_question
+          ? 'default applies in'
+          : 'auto-approves in'
         : 'expires in';
     if (totalSeconds < 60) return `${prefix} ${totalSeconds}s`;
     const minutes = Math.floor(totalSeconds / 60);
@@ -2341,7 +2370,9 @@ export class ApprovalView extends AuthedElement {
       : request.status === 'approved' &&
           request.auto_approved_reason === 'timeout'
         ? 'Approved at timeout'
-        : request.status === 'approved' && request.auto_approved_reason
+        : request.status === 'approved' &&
+            request.auto_approved_reason &&
+            !defaultApplied(request)
           ? 'Auto-approved'
           : isNewConsole() && approvedButDidNotRun(request)
             ? 'Approved, did not run'
@@ -2495,14 +2526,32 @@ export class ApprovalView extends AuthedElement {
               </div>
             `
           : argsSection;
+    const overruling = this.canOverrule;
+    const deadlineNotice = request.timeout_approval_notice
+      ? html`<p role="status" data-testid="timeout-notice">
+          ${timeoutNotice(request.timeout_approval_notice, request.expires_at, this.nowMs)}
+        </p>`
+      : nothing;
     const questionPanel = html`
       ${
         isQuestion &&
-        isPending &&
+        (isPending || overruling) &&
         this.caseAllowsDecision &&
         !hasExternalDecision(request)
           ? html`
               <div class="content-section">
+                ${
+                  overruling
+                    ? html`<p data-testid="overrule-default">
+                        Nobody answered in time, so the agent went ahead with:
+                        <strong
+                          >${visibleLine(request.approver_comment ?? '')}</strong
+                        >. You can still give another answer. It reaches the
+                        agent, but what the agent already did stays done.
+                      </p>`
+                    : nothing
+                }
+                ${isPending ? deadlineNotice : nothing}
                 <question-answer-panel
                   .question=${this.questionText}
                   .options=${request.question_options ?? []}
@@ -2577,7 +2626,7 @@ export class ApprovalView extends AuthedElement {
     const inCase = isNewConsole() && !this.publicOnly;
     const callOpen = inCase && !isQuestion;
     const answeredQuestion =
-      !inCase && isQuestion && !isPending
+      !inCase && isQuestion && !isPending && !overruling
         ? html`
             <div class="content-section">
               <h2>Question</h2>
@@ -2588,11 +2637,7 @@ export class ApprovalView extends AuthedElement {
         : nothing;
     const cardBody = html`
       ${inCase ? nothing : questionPanel}
-      ${
-        isPending && request.timeout_approval_notice
-          ? html`<p role="status">${request.timeout_approval_notice}</p>`
-          : ''
-      }
+      ${isPending && !isQuestion ? deadlineNotice : ''}
       ${
         request.execution_notice && !isPending
           ? html`<p role="status">${request.execution_notice}</p>`
@@ -2773,12 +2818,13 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
     if (inCase)
       return this.renderCase(request, {
         cardBody,
+        argumentsToShow,
         call: isQuestion
           ? nothing
           : html`${requestSummary}${runnerContext}${this.renderPublicationDestinations(request)}${argsBlock}`,
         question: !isQuestion
           ? nothing
-          : isPending
+          : isPending || overruling
             ? questionPanel
             : html` <h2>Question</h2>
                 <div class="reasoning-text">${this.questionText}</div>
@@ -2839,7 +2885,9 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
             request.status === 'pending' && request.my_decision === 'declined'
               ? pendingDeclineMessage(request)
               : isQuestion
-                ? `${requester} is waiting on your answer before it continues`
+                ? defaultApplied(request)
+                  ? `Nobody answered in time, so ${requester} went ahead with its default`
+                  : `${requester} is waiting on your answer before it continues`
                 : runnerFlow
                   ? isPending
                     ? 'Decide whether this flow may run on your runner'
@@ -2925,7 +2973,12 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
               >
             </div>`
           : this.canDecide
-            ? this.renderDecisionBar(request, countdown, expiringSoon)
+            ? this.renderDecisionBar(
+                request,
+                countdown,
+                expiringSoon,
+                argumentsToShow
+              )
             : ''
       }
     `;
@@ -3120,7 +3173,9 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
     const timeout =
       asksNext(request) ??
       (request.timeout_decision === 'approve'
-        ? 'it is approved on timeout'
+        ? request.is_question
+          ? 'the agent goes ahead with its default'
+          : 'it is approved on timeout'
         : 'the request expires');
     const approval =
       request.status === 'pending'
@@ -3315,60 +3370,50 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
     </div>`;
   }
 
-  /** Keep original units and show the largest amount even in a long batch. */
-  private batchSummary(request: ApprovalRequest, inCase: boolean): unknown {
+  /** Summarise only arguments the approver can already read on this page. */
+  private batchSummary(
+    request: ApprovalRequest,
+    args: Record<string, unknown> | undefined,
+    inCase: boolean
+  ): unknown {
+    const target = approvalTarget(request);
+    const context = request.rule_context;
     if (
+      !args ||
       this.publicOnly ||
       request.is_question ||
-      approvalTarget(request) ||
-      request.rule_context?.reference_only ||
-      request.rule_context?.runner_flow
+      (target && target !== 'tool.args') ||
+      context?.runner_flow
     )
       return nothing;
-    const args = visibleApprovalArguments(request.tool_args);
-    const batches = Object.entries(args).filter(
-      ([, v]) => Array.isArray(v) && v.length
-    );
+    const hidden =
+      context?.tool_args_redacted ||
+      context?.restorations?.length ||
+      context?.approver_view === 'redacted';
+    const batches = approvalBatches(visibleApprovalArguments(args));
     if (!batches.length) return nothing;
     return html`<div data-material slot=${inCase ? 'actions' : nothing}>
       <strong>${callLabel(request)}</strong>
-      ${batches.map(([field, entries]) => {
-        const items = entries as unknown[];
-        const amounts = new Map<string, { count: number; magnitude: number }>();
-        for (const item of items) {
-          if (!item || typeof item !== 'object') continue;
-          const values = item as Record<string, unknown>;
-          for (const name of [
-            'amount',
-            'amount_minor',
-            'total',
-            'price',
-            'refund_amount',
-          ]) {
-            const value = values[name];
-            if (
-              typeof value !== 'number' &&
-              !(typeof value === 'string' && /^-?\d+(?:\.\d+)?$/.test(value))
-            )
-              continue;
-            const currency = values.currency ?? args.currency;
-            const label =
-              name +
-              ' ' +
-              value +
-              (typeof currency === 'string' ? ' ' + visibleLine(currency) : '');
-            amounts.set(label, {
-              count: (amounts.get(label)?.count ?? 0) + 1,
-              magnitude: Math.abs(Number(value)),
-            });
-          }
-        }
-        const groups = [...amounts].sort(
-          ([, a], [, b]) => b.magnitude - a.magnitude
-        );
+      ${hidden ? html`<strong> · Some values are hidden.</strong>` : nothing}
+      ${batches.map(({ path, items, amounts, unreadable }) => {
+        const first = amounts[0];
         return html`<div>
-          ${items.length}
-          ${visibleLine(field)}${groups.slice(0, 3).map(([v, { count: n }]) => ` · ${n > 1 ? n + ' × ' : ''}${v}`)}${groups.length > 3 ? ' · More amounts in arguments' : ''}
+          <strong
+            >${items.length} ${items.length === 1 ? 'item' : 'items'}</strong
+          >
+          · ${path}
+          ${unreadable ? html`<strong> · ${unreadable} ${unreadable === 1 ? 'item has' : 'items have'} no readable amount</strong>${amounts.length ? ' · Visible amounts' : ''}` : nothing}
+          ${amounts.slice(0, 3).map(({ label, count }) => ' · ' + (count > 1 ? count + ' × ' : '') + label)}
+          ${amounts.length > 3 ? ' · More amounts in arguments' : ''}
+          ${
+            first
+              ? html`<details>
+                  <summary>Item ${first.index + 1} · ${first.label}</summary>
+                  <pre>
+${visibleText(JSON.stringify(items[first.index], null, 2))}</pre>
+                </details>`
+              : nothing
+          }
         </div>`;
       })}
       ${!inCase || !this.hiddenCallLines ? html`<button type="button" @click=${this.showWholeCall}>Review arguments</button>` : nothing}
@@ -3398,6 +3443,7 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
     request: ApprovalRequest,
     parts: {
       cardBody: unknown;
+      argumentsToShow: Record<string, unknown> | undefined;
       /** What the agent asked to run, open and bounded once. */
       call: unknown;
       question: unknown;
@@ -3467,7 +3513,7 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
             label: draft.blank ? RULE_FOR_TOOL : 'Create a rule from this call',
           };
     const primary = decidable
-      ? html`${this.batchSummary(request, true)}${
+      ? html`${this.batchSummary(request, parts.argumentsToShow, true)}${
           command || (this.hiddenCallLines && !isQuestion)
             ? html`<span
                 slot="actions"
@@ -4032,7 +4078,8 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
   private renderResolvedHeader(request: ApprovalRequest) {
     const label = approvalOutcomeLabel(request);
     // Nobody decided a closed request. The label names who put it away.
-    const decider = request.closed_reason ? null : this.decider();
+    const decider =
+      request.closed_reason || defaultApplied(request) ? null : this.decider();
     const elapsed = this.decisionElapsed(request);
     const parts: string[] = [
       decider ? `${label} by ${decider}` : label,
@@ -4047,7 +4094,11 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
         ${
           request.approver_comment
             ? html`
-                <p><strong>Comment</strong></p>
+                <p>
+                  <strong
+                    >${defaultApplied(request) ? 'Default' : 'Comment'}</strong
+                  >
+                </p>
                 <div class="code-block">${request.approver_comment}</div>
               `
             : ''
@@ -4103,7 +4154,8 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
   private renderDecisionBar(
     request: ApprovalRequest,
     countdown: string | null,
-    expiringSoon: boolean
+    expiringSoon: boolean,
+    argumentsToShow: Record<string, unknown> | undefined
   ) {
     const requester = approvalRequesterName(
       request,
@@ -4111,7 +4163,7 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
     );
     return html`
       <div class="decision-bar">
-        ${this.batchSummary(request, false)}
+        ${this.batchSummary(request, argumentsToShow, false)}
         <div class="decision-summary">
           <div class="decision-title" title=${this.decisionSummary(request)}>
             ${

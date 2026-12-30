@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **An unanswered question can end with a default.** An agent can pass
+  `default_option` to `ask_user`: the option it goes ahead with when nobody
+  answers within `timeout_seconds`. The console, email, push and chat messages
+  show it with the deadline, the history says "No answer, default applied", and
+  a person can still give another answer for 7 days. It is off until a person
+  allows it for the approval route or the account
+  (`question_defaults_on_timeout`); a route that already approves on timeout
+  allows it. Quorum, AI and external routes and answer forms still need a person.
+  See [Questions with a default answer](docs/guide/approvals/timeout-decisions.md#questions-with-a-default-answer).
+
 - **Choose which tools Code Mode can read.** Tool managers can select reads
   from Tools in either console. Account reads start off, including built-ins.
   Operator lists take precedence. Read scripts can make up to 80 calls in
@@ -413,6 +423,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The classic Agents page loads more agents as you scroll.** The list and
+  cards fetch the next 50 agents near the end of the page, in place of the
+  **Load more agents** button, and say so if you get there first. If that
+  fails, **Try again** asks once more. The canvas is unchanged.
+
 - Signing in the CLI shows a short page: who it will act as, in which account,
   and to continue only if you started the sign-in. Sample tool verdicts, scope
   and callback are gone there, and no longer hold the button back. Other apps
@@ -812,6 +827,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The classic Agents page stays fast with hundreds of agents (#3749).** Each
+  **Load more agents** click froze the list and cards for longer than the last,
+  about 6 seconds at 1,000 agents. The list and cards now draw only the agents
+  near the screen, and a row builds its actions menu when someone reaches for
+  it, in every list that has one. The page looks and scrolls as before. The
+  browser's own find only sees agents near the screen; the search on the page
+  covers every agent.
+
+- **A live update no longer cuts the classic Agents page back to 100 agents
+  (#3750).** It now reads every loaded agent again, so the list keeps its
+  length and the reader their place.
+
 - **A question reaches a person once.** With a tool set bound to the key, a
   route or a rule that requires approval on `ask_user` or `request_approval`
   first asked whether the agent may ask, then asked. The person now gets only
@@ -825,6 +852,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **MCP tool refusals no longer open incidents.** A tool that answers its caller
   with a 4xx status is logged as a warning. The caller gets the same text, and a
   5xx or an unexpected exception is still reported as an error.
+
+- **Session list on accounts with many receipts.** On an account that has a
+  built-in agent, every read of `GET /api/v1/runtime-sessions` went through all
+  the account's receipts four times to leave out that agent's own sessions, and
+  could reach the statement timeout. It now starts from the agent's few runs.
+  The same sessions are listed. Apply the `run_principal_idx` migration.
 
 - Connecting an app shows example calls and Test a call only when a tool set applies.
 

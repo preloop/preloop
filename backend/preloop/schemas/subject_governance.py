@@ -169,6 +169,14 @@ class AccountGovernanceDefaults(RouteFields):
             "absent falls back to the account's default route."
         ),
     )
+    question_defaults_on_timeout: Optional[bool] = Field(
+        None,
+        description=(
+            "Whether a question of ask_user may end with the default_option "
+            "its agent named when nobody answers in time. Approval routes can "
+            "override it; absent/None means off."
+        ),
+    )
 
 
 class AccountGovernanceDefaultsResponse(BaseModel):

@@ -31,6 +31,9 @@ describe('member-asks', () => {
 
   it('explains exceptions before the owner can enable it', async () => {
     const root = await mount(true);
+    expect(root.textContent)
+      .to.include('Now, the reviewers')
+      .and.include('If enabled');
     expect(root.textContent).to.include('without a second reviewer');
     expect(root.textContent).to.include('multiple approvals');
     const control = root.querySelector('sl-switch')!;
@@ -38,6 +41,7 @@ describe('member-asks', () => {
     control.click();
     await waitUntil(() => root.querySelector('[role=status]'));
     expect(control.checked).to.equal(true);
+    expect(root.textContent).to.include('Now, this member');
   });
 
   it('restores the saved state on refusal', async () => {

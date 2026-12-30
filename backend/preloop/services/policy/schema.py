@@ -257,6 +257,8 @@ class ApprovalWorkflowDefinition(RouteFields):
         name: Unique name for this policy (used as reference in tools).
         description: Optional description of the policy.
         timeout_decision: How to decide when the window closes unanswered.
+        question_defaults_on_timeout: Let an unanswered question end with the
+            default its agent named. Left out, the account setting decides.
         timeout_seconds: How long to wait for approval before timing out.
         require_reason: Whether approver must provide a reason.
         is_default: Whether this is the default policy for the account.
@@ -285,6 +287,10 @@ class ApprovalWorkflowDefinition(RouteFields):
     close_on_decline: bool = Field(True, description="One decline closes the request")
     timeout_decision: Literal["decline", "approve"] = Field(
         "decline", description="Decision when the approval window closes unanswered"
+    )
+    question_defaults_on_timeout: Optional[bool] = Field(
+        None,
+        description="Let an unanswered ask_user question end with its default option",
     )
     timeout_seconds: int = Field(
         300, ge=30, le=86400, description="Approval timeout in seconds (30s-24h)"
@@ -1878,6 +1884,8 @@ class PolicyDiffItem(BaseModel):
 
 class PolicyDiffResult(BaseModel):
     """Result of comparing two policies."""
+
+    warnings: List[str] = Field(default_factory=list)
 
     has_changes: bool = Field(..., description="Whether there are any changes")
     changes: List[PolicyDiffItem] = Field(

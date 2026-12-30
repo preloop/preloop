@@ -966,6 +966,7 @@
 
         function approvalStatusText(data) {
             if (data.auto_approved_reason === 'timeout') return 'Approved at timeout';
+            if (data.auto_approved_reason === 'question_default') return 'No answer, default applied';
             return (data.status === 'pending' && data.timeout_approval_notice) || data.execution_notice || data.status;
         }
 
@@ -1083,7 +1084,7 @@
                 showResult(
                     approvalData.status === 'approved' ? 'success' : 'warning',
                     `Request ${approvalData.status}`,
-                    approvalData.auto_approved_reason === 'timeout' ? 'Preloop automatically approved this call at timeout.' : approvalData.execution_notice || resolvedMessages[approvalData.status] || `This approval request has already been ${approvalData.status}.`
+                    approvalData.auto_approved_reason === 'timeout' ? 'Preloop automatically approved this call at timeout.' : approvalData.auto_approved_reason === 'question_default' ? 'Nobody answered in time, so the agent went ahead with its default.' : approvalData.execution_notice || resolvedMessages[approvalData.status] || `This approval request has already been ${approvalData.status}.`
                 );
             }
         }

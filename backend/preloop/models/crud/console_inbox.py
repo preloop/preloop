@@ -1070,6 +1070,8 @@ def _approval_entry(
 
     arguments, sealed = strip_sealed_original(row.tool_args or {})
     asked = approval_question_context(row.tool_name, arguments, row.rule_context)
+    from preloop.services.question_defaults import has_timeout_default
+
     question = bool(row.item_kind) or asked["is_question"]
     kind = "questions" if question else "approvals"
     expires = _aware(row.expires_at)
@@ -1149,6 +1151,10 @@ def _approval_entry(
         or rule_context.get("conditions"),
         "workflow": label,
         "timeout_decision": row.timeout_decision,
+        # A question only: what the agent does when nobody answers in time.
+        "default_notice": row.timeout_approval_notice
+        if question and has_timeout_default(row)
+        else None,
         "require_reason": bool(getattr(workflow, "require_reason", False)),
         "approvals_required": getattr(workflow, "approvals_required", None),
         "votes": [

@@ -14,6 +14,8 @@ import { savedBesideDraft } from './saved-beside-draft';
 import { FormDraft } from '../controllers/form-draft';
 import { failureText, gotNoAnswer } from '../utils/save-failure';
 import './approval-intent-setting';
+import './question-defaults-setting';
+import { hasPermission } from '../permissions';
 import type { IntentViewer } from './approval-intent-setting';
 import {
   listChatConnections,
@@ -83,6 +85,8 @@ export interface ApprovalWorkflow {
   timeout_decision?: 'decline' | 'approve';
   /** False while nobody chose timeout_decision and it is only the default. */
   timeout_decision_set?: boolean;
+  /** Unset follows the account. */
+  question_defaults_on_timeout?: boolean | null;
   escalation_user_ids?: string[];
   escalation_team_ids?: string[];
   ai_model?: string;
@@ -111,6 +115,20 @@ interface Team {
   name: string;
 }
 
+/** What happens to an unanswered question whose agent named a default. */
+type QuestionDefaults = 'account' | 'apply' | 'wait';
+
+const QUESTION_DEFAULTS: Record<QuestionDefaults, string> = {
+  account: 'Follow the account setting',
+  apply: 'Use the default',
+  wait: 'Wait for a person',
+};
+
+const questionDefaults = (route: ApprovalWorkflow | null): QuestionDefaults => {
+  const own = route?.question_defaults_on_timeout;
+  return own === true ? 'apply' : own === false ? 'wait' : 'account';
+};
+
 /** What a person entered. A webhook address is a credential, so it is not. */
 interface TypedRoute {
   name: string;
@@ -118,6 +136,7 @@ interface TypedRoute {
   type: string;
   timeout: number;
   unanswered: 'decline' | 'approve';
+  questions: QuestionDefaults;
   isDefault: boolean;
   isAsync: boolean;
   users: string[];
@@ -147,6 +166,7 @@ const routeFacts = (route: ApprovalWorkflow | null): string =>
         route.approval_type,
         route.timeout_seconds,
         route.timeout_decision,
+        route.question_defaults_on_timeout ?? null,
         !!route.is_default,
         !!route.async_approval_enabled,
         !!route.close_on_decline,
@@ -185,6 +205,12 @@ export class ApprovalWorkflowDialog extends LitElement {
     return this._advancedApprovalsAllowed === true;
   }
 
+  /** Without a list of grants the server decides. */
+  private _hasGrant(permission: string): boolean {
+    const grants = this.viewer?.permissions;
+    return !Array.isArray(grants) || hasPermission(grants, permission);
+  }
+
   @state() private _advancedApprovalsAllowed = false;
   @state() private _capabilitiesLoading = true;
   @state() private _loading = false;
@@ -201,6 +227,7 @@ export class ApprovalWorkflowDialog extends LitElement {
       type: this._approvalType,
       timeout: this._timeoutSeconds,
       unanswered: this._timeoutDecision,
+      questions: this._questionDefaults,
       isDefault: this._isDefault,
       isAsync: this._asyncApprovalEnabled,
       users: this._approverUserIds,
@@ -244,6 +271,7 @@ export class ApprovalWorkflowDialog extends LitElement {
   @state() private _approvalType = 'standard';
   @state() private _timeoutSeconds = 300;
   @state() private _timeoutDecision: 'decline' | 'approve' = 'decline';
+  @state() private _questionDefaults: QuestionDefaults = 'account';
   @state() private _isDefault = false;
   @state() private _asyncApprovalEnabled = false;
 
@@ -523,6 +551,7 @@ export class ApprovalWorkflowDialog extends LitElement {
     this._approvalType = typed.type;
     this._timeoutSeconds = typed.timeout;
     this._timeoutDecision = typed.unanswered;
+    this._questionDefaults = typed.questions ?? 'account';
     this._isDefault = typed.isDefault;
     this._asyncApprovalEnabled = typed.isAsync;
     this._approverUserIds = typed.users;
@@ -592,6 +621,11 @@ export class ApprovalWorkflowDialog extends LitElement {
           'If nobody answers',
           answer(saved.timeout_decision),
           answer(this._timeoutDecision),
+        ],
+        [
+          'Unanswered questions',
+          QUESTION_DEFAULTS[questionDefaults(saved)],
+          QUESTION_DEFAULTS[this._questionDefaults],
         ],
         [
           'Approvers',
@@ -713,6 +747,7 @@ export class ApprovalWorkflowDialog extends LitElement {
       this._slackDms = destination?.dms ?? true;
       this._timeoutSeconds = this.policy.timeout_seconds || 300;
       this._timeoutDecision = this.policy.timeout_decision ?? 'decline';
+      this._questionDefaults = questionDefaults(this.policy);
       this._isDefault = this.policy.is_default || false;
       this._asyncApprovalEnabled = this.policy?.async_approval_enabled ?? false;
 
@@ -749,6 +784,7 @@ export class ApprovalWorkflowDialog extends LitElement {
     this._slackDms = true;
     this._timeoutSeconds = 300;
     this._timeoutDecision = 'decline';
+    this._questionDefaults = 'account';
     this._isDefault = false;
     this._asyncApprovalEnabled = false;
     this._approverUserIds = [];
@@ -831,6 +867,10 @@ export class ApprovalWorkflowDialog extends LitElement {
           this._approvalType === 'slack_bot' ? 'standard' : this._approvalType,
         timeout_seconds: this._timeoutSeconds,
         timeout_decision: this._timeoutDecision,
+        question_defaults_on_timeout:
+          this._questionDefaults === 'account'
+            ? null
+            : this._questionDefaults === 'apply',
         close_on_decline: this._closeOnDecline,
         is_default: this._isDefault,
         async_approval_enabled: this._asyncApprovalEnabled,
@@ -1656,6 +1696,35 @@ DENY if:
               <sl-option value="approve">Approve</sl-option>
             </sl-select>
           </div>
+
+          <div class="form-field" data-question-defaults>
+            <sl-select
+              label="If nobody answers a question that has a default"
+              help-text=${`The agent names the default when it asks. The person who can answer sees it with the deadline. ${this._timeoutDecision === 'approve' ? 'This route approves on timeout, so it uses the default unless you choose Wait for a person.' : 'Tool calls and form questions are not affected.'}`}
+              .value=${this._questionDefaults}
+              @sl-change=${(event: Event) => {
+                const value = (event.target as HTMLSelectElement).value;
+                this._questionDefaults =
+                  value === 'apply' || value === 'wait' ? value : 'account';
+              }}
+            >
+              ${Object.entries(QUESTION_DEFAULTS).map(
+                ([value, label]) =>
+                  html`<sl-option value=${value}>${label}</sl-option>`
+              )}
+            </sl-select>
+          </div>
+          ${
+            this.open &&
+            this._questionDefaults === 'account' &&
+            this._hasGrant('view_policies')
+              ? html`<div class="form-field">
+                  <question-defaults-setting
+                    .editable=${this._hasGrant('manage_policies')}
+                  ></question-defaults-setting>
+                </div>`
+              : null
+          }
 
           <div class="form-field">
             <sl-switch

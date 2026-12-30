@@ -1,5 +1,6 @@
 """Resource predicates for shared flow, session and command readers."""
 
+from collections.abc import Callable
 from typing import Any
 from uuid import UUID
 
@@ -13,9 +14,14 @@ from sqlalchemy import (
     func,
     or_,
     select,
+    text,
+    true,
+    union_all,
 )
+from sqlalchemy.dialects.postgresql import array
 
 from preloop.models import models
+from preloop.models.models.api_usage import RUN_PRINCIPAL_PREDICATE
 from preloop.models.models.flow_execution import AGENT_CONTROL_BINDING_KEY
 
 
@@ -29,6 +35,67 @@ def ordinary_execution() -> ColumnElement[bool]:
     return models.FlowExecution.flow_id.in_(
         select(models.Flow.id).where(ordinary_flow())
     )
+
+
+def _reserved_usage_sessions(
+    flow_ids: Select[tuple[UUID]],
+    run_ids: Select[tuple[UUID]],
+    bound: Callable[[Any, Any], ColumnElement[bool]],
+    scoped: Callable[[SQLColumnExpression[Any]], ColumnElement[bool]],
+) -> Select[tuple[UUID | None]]:
+    """Find the sessions named by receipts of reserved flows.
+
+    Start from the few reserved flows and runs and follow one index per kind
+    of link, so the work grows with their receipts and not with the account's.
+    A single OR over the three links read every receipt of the account.
+
+    Args:
+        flow_ids: Reserved flows.
+        run_ids: Executions of those flows.
+        bound: Matches a typed principal to one of those executions.
+        scoped: Restricts a column to the accounts being read.
+
+    Returns:
+        Session ids, possibly repeated and never null.
+    """
+    usage = models.ApiUsage
+
+    def probe(ids: Select[tuple[UUID]], column: Any) -> Select[tuple[UUID]]:
+        """Read one key at a time and check its account afterwards.
+
+        Offered both conditions at once, the planner also reads the index of
+        all the account's receipts to intersect the two.
+        """
+        keys = ids.subquery()
+        receipts = (
+            select(usage.runtime_session_id, usage.account_id)
+            .where(column == keys.c.id)
+            .correlate(keys)
+            .offset(0)
+            .lateral()
+        )
+        return (
+            select(receipts.c.runtime_session_id)
+            .select_from(keys.join(receipts, true()))
+            .where(
+                scoped(receipts.c.account_id),
+                receipts.c.runtime_session_id.is_not(None),
+            )
+        )
+
+    # A principal that names the receipt's own execution is found by the probe
+    # above. The partial index holds only the few that name another one.
+    principals = select(usage.runtime_session_id).where(
+        scoped(usage.account_id),
+        text(RUN_PRINCIPAL_PREDICATE),
+        bound(usage.runtime_principal_type, usage.runtime_principal_id),
+    )
+    linked = union_all(
+        probe(flow_ids, usage.flow_id),
+        probe(run_ids, usage.flow_execution_id),
+        principals,
+    ).subquery()
+    return select(linked.c.runtime_session_id)
 
 
 def ordinary_session_id(
@@ -177,6 +244,8 @@ def ordinary_session_id(
         bound_sessions = bound_sessions.where(
             binding_row.runtime_session_id.in_(ancestor_ids)
         )
+    if ancestor_ids is None:
+        linked = _reserved_usage_sessions(flow_ids, run_ids, bound, scoped)
     # For a bounded page, probe historical usage by candidate session.
     # An IN subplan can scan every receipt before checking the ancestor set.
     # Bulk reports retain their set-based lookup.
@@ -210,16 +279,26 @@ def ordinary_session_id(
             or_(~flow_ids.exists(), session_id.not_in(direct.correlate(None))),
         )
 
-    hidden = direct.cte(recursive=True)
-    hidden = hidden.union(
-        select(session.id)
-        .join(
-            hidden,
+    # One equality per ancestor lets each step hash the account's links. An OR
+    # of the two compared every session with every hidden one.
+    lineage = (
+        select(
+            session.id,
+            func.unnest(
+                array([session.parent_session_id, session.root_session_id])
+            ).label("ancestor_id"),
+        )
+        .where(
+            scoped(session.account_id),
             or_(
-                session.parent_session_id == hidden.c.id,
-                session.root_session_id == hidden.c.id,
+                session.parent_session_id.is_not(None),
+                session.root_session_id.is_not(None),
             ),
         )
-        .where(scoped(session.account_id))
+        .subquery()
+    )
+    hidden = direct.cte(recursive=True)
+    hidden = hidden.union(
+        select(lineage.c.id).join(hidden, lineage.c.ancestor_id == hidden.c.id)
     )
     return or_(~flow_ids.exists(), session_id.not_in(select(hidden.c.id)))

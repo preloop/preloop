@@ -177,10 +177,12 @@ export class CodeReadSettings extends LitElement {
                     rules.
                   </p>
                   <p class="muted">
-                    Only verified built-ins and tools marked read-only with a
-                    matching read operation appear here. Writes and tools with
-                    unclear effects are excluded. Choose only servers you trust
-                    to share data with each other.
+                    Only verified built-ins and eligible MCP reads appear here.
+                    REST services are excluded, even for GET requests. An MCP
+                    tool must be marked read-only. Its operation name must start
+                    with a read verb such as get or list, after any recognized
+                    prefix. Conflicting write signals exclude it. Choose only
+                    servers you trust to share data with each other.
                   </p>
                   ${page.unavailable ? html`<p role="status">Some saved reads are unavailable. Saving removes them from the selection.</p>` : nothing}
                   <sl-input

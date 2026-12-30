@@ -10,6 +10,7 @@ import {
   type TrackerList,
 } from './tracker-list';
 import type { Tracker } from './tracker-item';
+import { reachMenu } from '../test-helpers/reach-menu';
 
 describe('filterTrackers', () => {
   const trackers: Tracker[] = [
@@ -182,7 +183,8 @@ describe('TrackerList', () => {
       root
         .querySelector('resource-actions')
         ?.shadowRoot?.querySelector<HTMLElement>('[data-action="delete"]');
-    await waitUntil(() => !!remove());
+    await waitUntil(() => !!root.querySelector('resource-actions'));
+    await reachMenu(root.querySelector('resource-actions'));
     remove()!.click();
     await list.updateComplete;
     expect(deletions).to.be.empty;

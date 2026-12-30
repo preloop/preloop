@@ -46,6 +46,15 @@ if TYPE_CHECKING:
     from .runtime_session import RuntimeSession
     from .user import User
 
+# A run named by the principal alone. Queries repeat this text so that
+# PostgreSQL can prove the partial index applies.
+RUN_PRINCIPAL_PREDICATE = (
+    "runtime_session_id IS NOT NULL "
+    "AND runtime_principal_type = 'flow_execution' "
+    "AND flow_execution_id::text IS DISTINCT FROM "
+    'lower("left"(runtime_principal_id::text, 36))'
+)
+
 
 class ApiUsage(Base):
     """API usage model for tracking API requests and resource consumption.
@@ -298,6 +307,14 @@ class ApiUsage(Base):
             "runtime_principal_type",
             "runtime_principal_id",
             postgresql_where=text("runtime_session_id IS NOT NULL"),
+        ),
+        # Receipts whose principal names another run than the one they are
+        # linked to. A few in a thousand, so the index stays small.
+        Index(
+            "ix_api_usage_run_principal",
+            "account_id",
+            text('lower("left"(runtime_principal_id::text, 36))'),
+            postgresql_where=text(RUN_PRINCIPAL_PREDICATE),
         ),
         CheckConstraint(
             "cost_source IS NULL OR cost_source IN "

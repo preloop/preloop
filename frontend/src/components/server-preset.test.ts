@@ -83,6 +83,8 @@ describe('New Tools · server preset', () => {
   let summaryReads: number;
   let scanId: string;
   let confirmSave: boolean;
+  let rejectSave: boolean;
+  let mcpDefault: string;
   const receipt = (): ShadowRoot =>
     root.querySelector('connect-server')!.shadowRoot!;
   const open = async (suffix = '?server=records'): Promise<void> => {
@@ -123,6 +125,8 @@ describe('New Tools · server preset', () => {
     summaryReads = 0;
     scanId = target.id;
     confirmSave = false;
+    rejectSave = false;
+    mcpDefault = 'allow';
     sinon.stub(window, 'fetch').callsFake(async (input, init) => {
       const url = new URL(
         input instanceof Request ? input.url : String(input),
@@ -156,6 +160,11 @@ describe('New Tools · server preset', () => {
           });
         if (path === '/mcp-servers/records/rule-suggestions/save') {
           await saving;
+          if (rejectSave)
+            return Response.json(
+              { detail: 'The read-only hints changed.' },
+              { status: 400 }
+            );
           const saved = JSON.parse(String(init?.body));
           body = saved;
           if (confirmSave)
@@ -188,6 +197,8 @@ describe('New Tools · server preset', () => {
           nextCursor: null,
         });
       }
+      if (path === '/account/governance-defaults')
+        return Response.json({ mcp_default: mcpDefault });
       if (path === '/auth/users/me') return Response.json(profile);
       if (path === '/mcp-servers') return Response.json([server]);
       if (path === '/mcp-servers/records') return Response.json(server);
@@ -509,6 +520,49 @@ describe('New Tools · server preset', () => {
     await waitUntil(() => button(root, label));
     await review();
   }
+
+  it('checks the inventory and explains the default after a rejected preset', async () => {
+    tools = tools
+      .slice(0, 3)
+      .map((t) => ({ ...t, read_only_hint: null, access_rules: [] }));
+    server.tools = server.no_rule = 3;
+    rejectSave = true;
+    await detail();
+    button(root, 'Apply preset')!.click();
+    await waitUntil(() => button(root, 'Reload tools'));
+    expect(root.textContent)
+      .to.include('No rules saved')
+      .and.include('3 tools enabled')
+      .and.include('default allows every call');
+    expect(summaryReads).to.equal(3);
+    expect(posts).to.have.length(1);
+  });
+
+  it('distinguishes existing rules from a blocking default after a failure', async () => {
+    rejectSave = true;
+    mcpDefault = 'deny';
+    await detail();
+    button(root, 'Apply preset')!.click();
+    await waitUntil(() => button(root, 'Reload tools'));
+    expect(root.textContent)
+      .to.include('Existing rules still apply to 1 tool')
+      .and.include('default blocks every call');
+  });
+
+  it('verifies all three Ask rules before showing success', async () => {
+    tools = tools
+      .slice(0, 3)
+      .map((t) => ({ ...t, read_only_hint: null, access_rules: [] }));
+    server.tools = server.no_rule = 3;
+    confirmSave = true;
+    await detail();
+    button(root, 'Apply preset')!.click();
+    await waitUntil(() => root.textContent?.includes('Preset applied'));
+    expect(summaryReads).to.equal(3);
+    expect(body.rules).to.deep.equal(
+      tools.map((t) => ({ tool: t.name, action: 'require_approval' }))
+    );
+  });
 
   it('allows Ask for all when discovery gives no hints', async () => {
     tools = tools.map((t) => ({

@@ -37,6 +37,7 @@ from preloop.models.db.session import (
     in_permission_check_db_scope,
     permission_check_db_scope,
 )
+from preloop.services import question_defaults
 from preloop.services.audit.async_writer import outbox_enabled
 
 from preloop.models.models import (
@@ -1250,6 +1251,32 @@ class ApprovalService:
             not in {"upstream_scope_refusal", "sensitive_data_rule"}
             and not asked_locally_on_expiry(rule_context)
         )
+        if (rule_context or {}).get(question_defaults.WANTED_KEY) is True:
+            # A question whose agent named the option to take without an answer.
+            refused = (
+                question_defaults.refusal(
+                    timeout_workflow,
+                    account=account,
+                    seconds=timeout,
+                    source=(rule_context or {}).get("source"),
+                )
+                if is_question_tool(tool_name, tool_args, rule_context)
+                and not tool_args.get("input_schema")
+                else "route"
+            )
+            if refused is None and (
+                not isinstance(stored_tool_args, dict)
+                or stored_tool_args.get("default_option")
+                != tool_args.get("default_option")
+            ):
+                refused = "redacted"
+            if refused is None:
+                auto_at_timeout = True
+            else:
+                rule_context = {
+                    **(rule_context or {}),
+                    question_defaults.REFUSED_KEY: refused,
+                }
         if auto_at_timeout:
             expires_at = requested_at + timedelta(seconds=timeout)
         approval_request = ApprovalRequest(
@@ -1447,6 +1474,7 @@ class ApprovalService:
             return None
 
         previous_status = approval_request.status
+        was_default = getattr(approval_request, "answered_via", None) == "default"
         # Update fields
         values = update.model_dump(exclude_unset=True)
         external_fields = {
@@ -1479,7 +1507,25 @@ class ApprovalService:
                 approval_request.tool_args = cleaned
                 flag_modified(approval_request, "tool_args")
 
-        if approval_request.status != previous_status:
+        overruled = (
+            was_default
+            and getattr(approval_request, "defaulted_at", None) is not None
+            and approval_request.answered_via != "default"
+        )
+        if overruled:
+            # The default stays on record beside the answer that replaced it,
+            # and the next poll reads the new answer instead of a stored one.
+            approval_request.tool_result = None
+            default = question_defaults.shown_default(approval_request)
+            await self._record_event(
+                approval_request_id=approval_request.id,
+                account_id=approval_request.account_id,
+                event_type="default_overruled",
+                detail=f"Overruled the default that had been applied: {default}",
+                actor_id=audit_approver_id,
+            )
+            audit_details = {**(audit_details or {}), "overruled_default": default}
+        if approval_request.status != previous_status or overruled:
             external_result = getattr(approval_request, "external_result", None)
             if isinstance(external_result, dict):
                 audit_details = {
@@ -1639,6 +1685,9 @@ class ApprovalService:
             fields["answered_via"] = via
         if getattr(approval_request, "defaulted_at", None) is not None:
             fields["picked_up_at"] = None
+            # From here on it is a person's answer, also for the next poll.
+            fields.setdefault("answered_via", "console")
+            fields["auto_approved_reason"] = None
         return fields
 
     async def _deliver_item_answer(self, approval_request: ApprovalRequest) -> None:
@@ -1748,7 +1797,11 @@ class ApprovalService:
             approval_request_id=request_id,
             account_id=approval_request.account_id,
             event_type="approval_complete",
-            detail="Declared default applied at the due date",
+            detail=(
+                question_defaults.DEFAULT_APPLIED
+                if question_defaults.has_timeout_default(approval_request)
+                else "Declared default applied at the due date"
+            ),
             comment=str(default),
         )
         updated = await self.update_approval_request(
@@ -1759,7 +1812,14 @@ class ApprovalService:
                 answered_via="default",
                 defaulted_at=now,
                 resolved_at=now,
+                auto_approved_reason=AutoApprovedReason.QUESTION_DEFAULT,
             ),
+            audit_reason=f"{question_defaults.DEFAULT_APPLIED}: "
+            f"{question_defaults.shown_default(approval_request)}",
+            audit_details={
+                "auto_approved_reason": AutoApprovedReason.QUESTION_DEFAULT,
+                "answered_via": "default",
+            },
         )
         if updated:
             await self._broadcast_approval_update(updated, "approved")
@@ -1917,6 +1977,7 @@ class ApprovalService:
             # A default the platform applied stays answerable for a week: a
             # person's later answer replaces it (delivered as a correction).
             return None
+        was_pending = approval_request.status == "pending"
         if approval_request.status in self._TERMINAL_STATUSES:
             logger.info(
                 "Approval request %s already %s; ignoring further decision",
@@ -1924,7 +1985,19 @@ class ApprovalService:
                 approval_request.status,
             )
             return approval_request
-        return await self.expire_if_overdue(approval_request)
+        resolved = await self.expire_if_overdue(approval_request)
+        if (
+            was_pending
+            and resolved is not None
+            and is_overrulable_default(resolved)
+            and question_defaults.has_timeout_default(resolved)
+        ):
+            # This person answered after the deadline but before the sweep.
+            # The default stands on record, and their answer overrules it.
+            locked = await self.get_approval_request_for_update(resolved.id)
+            if locked is not None and is_overrulable_default(locked):
+                return None
+        return resolved
 
     async def expire_if_overdue(
         self, approval_request: ApprovalRequest
@@ -1948,7 +2021,11 @@ class ApprovalService:
                     approval_request.id,
                 )
                 return None
-            if (
+            if question_defaults.has_timeout_default(approval_request):
+                defaulted = await self._apply_timeout_default(approval_request)
+                if defaulted is not None:
+                    return defaulted
+            elif (
                 getattr(approval_request, "timeout_decision", None) == "approve"
                 and can_approve_on_timeout(
                     approval_request.approval_workflow,
@@ -1999,6 +2076,59 @@ class ApprovalService:
                 await self._broadcast_approval_update(expired, "expired")
             return expired or approval_request
         return None
+
+    async def _apply_timeout_default(
+        self, approval_request: ApprovalRequest
+    ) -> Optional[ApprovalRequest]:
+        """End an unanswered question with its default, if that is still allowed.
+
+        The caller holds the row lock and checked the deadline and the freeze.
+        The setting is read again: a person who switched it off in the
+        meantime wins over the question that is already open.
+
+        Args:
+            approval_request: The overdue, pending question.
+
+        Returns:
+            The answered row, or None when the question expires instead.
+        """
+        from preloop.models.crud import crud_account
+
+        context = approval_request.rule_context or {}
+        account_id = approval_request.account_id
+        account = await self.db.run_sync(lambda db: crud_account.get(db, id=account_id))
+        if (
+            approval_request.responses
+            or question_defaults.refusal(
+                approval_request.approval_workflow,
+                account=account,
+                seconds=(
+                    approval_request.expires_at - approval_request.requested_at
+                ).total_seconds(),
+                source=context.get("source"),
+            )
+            is not None
+            or await self._approvals_frozen(account_id)
+        ):
+            return None
+        updated = await self.apply_item_default(approval_request.id)
+        if updated is None:
+            return None
+        try:
+            told = await self.db.run_sync(
+                lambda db: question_defaults.tell_session(db, updated)
+            )
+            if told:
+                await self.db.commit()
+                await self.db.refresh(updated)
+            await self._end_read_transaction()
+        except Exception as error:  # noqa: BLE001 - the answer is committed
+            await self.db.rollback()
+            logger.error(
+                "Could not tell a session about an applied default: %s",
+                type(error).__name__,
+            )
+        return updated
 
     async def _require_consent_owner(
         self, approval_request: ApprovalRequest, user_id: Optional[uuid.UUID]
@@ -2854,7 +2984,9 @@ class ApprovalService:
                 account_id=approval_request.account_id,
                 event_type="approval_complete",
                 detail=(
-                    "Approval request declined before automatic approval"
+                    "Declined before the default was applied"
+                    if question_defaults.has_timeout_default(approval_request)
+                    else "Approval request declined before automatic approval"
                     if timeout_veto
                     else "One decline closes this request"
                     if single_decline
@@ -3665,6 +3797,11 @@ class ApprovalService:
                 headline = f"{caller} · {headline}"
                 if channel == "teams":
                     headline = escape_chat_markdown(headline)
+        if channel == "teams" and question_defaults.has_timeout_default(
+            approval_request
+        ):
+            # The notice repeats an option the agent wrote.
+            timeout_notice = escape_chat_markdown(timeout_notice or "")
 
         if review and chat_webhook and not external:
             review_url = urljoin(

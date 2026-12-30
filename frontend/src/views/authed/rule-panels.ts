@@ -90,6 +90,20 @@ export class RulePanels extends LitElement {
       sl-button {
         touch-action: manipulation;
       }
+      [data-policy-progress] {
+        font-size: var(--console-text-meta);
+        color: var(--sl-color-neutral-800);
+        flex: 1 1 100%;
+        text-align: start;
+        padding-block: var(--sl-spacing-x-small);
+      }
+      [data-policy-progress] progress {
+        display: block;
+        width: 100%;
+        height: 0.35rem;
+        margin-block-end: 0.35rem;
+        accent-color: var(--sl-color-primary-600);
+      }
       .surface[data-skeleton-facts] {
         min-height: 18rem;
         align-content: space-evenly;
@@ -388,7 +402,34 @@ export class RulePanels extends LitElement {
       ${list.render(label, columns, present, (v) => this.updateFilter('sort', v), filtered ? html`No matching rows. ${clear}` : empty)}
     </section>`;
   }
+  /** Keep the status in the open dialog's accessible footer until it closes. */
+  private policyProgress(): void {
+    const dialog = this.renderRoot.querySelector('sl-dialog[data-rule-editor]');
+    const status = this.renderRoot.querySelector<HTMLElement>(
+      '[data-policy-progress]'
+    );
+    if (!this.files.busy) {
+      status?.remove();
+      return;
+    }
+    const parent = dialog ?? this.renderRoot.querySelector('.page-top');
+    if (!parent || status?.parentElement === parent) return;
+    status?.remove();
+    const progress = document.createElement('div');
+    progress.dataset.policyProgress = '';
+    progress.setAttribute('role', 'status');
+    if (dialog) progress.slot = 'footer';
+    progress.textContent = dialog
+      ? 'Checking the policy revision and processing changes…'
+      : 'Checking the active version…';
+    const indicator = document.createElement('progress');
+    indicator.setAttribute('aria-hidden', 'true');
+    progress.prepend(indicator);
+    parent.append(progress);
+  }
+
   protected updated(changes: PropertyValues<this>): void {
+    this.policyProgress();
     if (changes.has('panel') || changes.has('address')) focusRulesPage(this);
     if (!this.reveal || !this.list?.pager.ready) return;
     const id = this.filters.item;

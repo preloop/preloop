@@ -2240,7 +2240,7 @@ describe('Needs you lanes', () => {
             answered_via: 'default',
           })
         )
-      ).to.equal('default applied 2026-09-01');
+      ).to.equal('no answer, default applied 2026-09-01');
     });
 
     it('leaves out picked up, waiting, pending and legacy rows', () => {
@@ -2267,7 +2267,7 @@ describe('Needs you lanes', () => {
             defaulted_at: '2026-09-01T09:00:00Z',
           })
         )
-      ).to.equal('default applied 2026-09-01');
+      ).to.equal('no answer, default applied 2026-09-01');
       expect(
         answerProvenance(answered('p', { answered_by: 'Jane Doe' }))
       ).to.equal('Jane Doe');

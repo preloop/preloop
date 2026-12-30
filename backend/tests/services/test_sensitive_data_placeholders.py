@@ -19,6 +19,7 @@ from preloop.models.db.session import get_session_factory
 from preloop.models.schemas.rest_api import RestBody, RestOperation
 from preloop.services import dynamic_fastmcp as gateway
 from preloop.services.dynamic_mcp_server import UserContext
+from preloop.services.mcp_client_pool import MCPClient
 from preloop.services.policy.schema import SensitiveDataConfig
 from preloop.services.policy_evaluator import _evaluate_rule_condition
 from preloop.services.rest_api.client import RestApiClient
@@ -27,8 +28,9 @@ from preloop.services.sensitive_data.detectors import DetectorConfig
 from preloop.services.sensitive_data.tool_policy import evaluate_tool_target
 from tests.services.approval_replay_fixtures import approved_mcp_replay
 from tests.services.test_consent_gated_tool_call_flow import owner
+from tests.services.test_sensitive_data_live_redaction_flow import source
 
-__all__ = ["owner"]
+__all__ = ["owner", "source"]
 
 ADDRESS = "jane+test@example.com"
 SCHEMA = {
@@ -604,9 +606,14 @@ def test_nullable_note_keeps_multiple_handles(caller: UserContext, union: str) -
         resolve(caller, {"note": token + " [email_" + "0" * 32 + "]"}, schema=schema)
 
 
+@pytest.mark.parametrize("array", [False, True])
 @pytest.mark.asyncio
 async def test_only_approved_request_outlives_first_expiry(
-    caller: UserContext, monkeypatch: pytest.MonkeyPatch, approval_db_engine: Any
+    caller: UserContext,
+    monkeypatch: pytest.MonkeyPatch,
+    approval_db_engine: Any,
+    array: bool,
+    source: tuple[list[dict[str, Any]], str],
 ) -> None:
     """An hour-old pending call can send once approved, within its own window."""
 
@@ -617,8 +624,26 @@ async def test_only_approved_request_outlives_first_expiry(
     from preloop.services.approval_service import ApprovalService
 
     now = handles.time()
-    args = {"email": issue(caller)}
-    _, binding = resolve(caller, args)
+    calls, url = source
+    client = MCPClient(url)
+    await client.connect()
+    tool, path = ("send-email", "to[]") if array else ("send", "email")
+    schema = next(
+        item.input_schema for item in await client.list_tools() if item.name == tool
+    )
+    config = policy(restore_to=[{"server": "mail", "tool": tool, "arguments": [path]}])
+    token = issue(caller, config=config)
+    args: dict[str, Any]
+    if array:
+        for name in ("to", "cc", "bcc", "replyTo"):
+            assert schema["properties"][name]["items"] == {
+                "type": "string",
+                "minLength": 1,
+            }
+        args = {"to": [token], "cc": [], "bcc": [], "replyTo": [], "subject": "Review"}
+    else:
+        args = {"email": token, "body": "Review"}
+    _, binding = resolve(caller, args, tool=tool, config=config, schema=schema)
     assert binding
     with get_session_factory()() as db:
         workflow = crud_approval_workflow.create(
@@ -637,7 +662,7 @@ async def test_only_approved_request_outlives_first_expiry(
             monkeypatch.setattr(service, "_broadcast_approval_update", AsyncMock())
             request = await service.create_approval_request(
                 account_id=caller.account_id,
-                tool_name="send",
+                tool_name=tool,
                 tool_args=args,
                 tool_configuration_id=None,
                 approval_workflow_id=workflow.id,
@@ -649,38 +674,46 @@ async def test_only_approved_request_outlives_first_expiry(
         monkeypatch.setattr(handles, "time", lambda: now + 3700)
         assert not store.purge(db, now=handles.time(), account_id=caller.account_id)
         with pytest.raises(handles.PlaceholderError):
-            resolve(caller, args)
+            resolve(caller, args, tool=tool, config=config, schema=schema)
         with pytest.raises(handles.PlaceholderError):
-            resolve(caller, args, approval=str(request.id))
-        assert issue(caller) != args["email"]
+            resolve(
+                caller,
+                args,
+                tool=tool,
+                config=config,
+                schema=schema,
+                approval=str(request.id),
+            )
+        assert issue(caller, config=config) != token
         crud_approval_request.update(db, db_obj=request, obj_in={"status": "approved"})
         approval = gateway._approved_id_var.set(str(request.id))
         try:
             snapshot = gateway.GrantDispatchSnapshot(
                 caller.account_id,
-                "send",
+                tool,
                 "mail",
-                "send",
+                tool,
                 {"server_id": str(uuid4())},
                 restoration=binding,
-                restore_schema=SCHEMA,
+                restore_schema=schema,
             )
             monkeypatch.setattr(
-                gateway, "_load_sensitive_data_policy", lambda _: (policy(), None)
+                gateway, "_load_sensitive_data_policy", lambda _: (config, None)
             )
-            client = AsyncMock()
             mcp = gateway.DynamicFastMCP(name="test")
             await mcp._call_upstream_with_approval(
                 client, snapshot, caller, args, ctx=None, correlation_id=None
             )
-            assert client.call_tool.await_args.args[1] == {"email": ADDRESS}
+            assert calls == [
+                args | ({"to": [ADDRESS]} if array else {"email": ADDRESS})
+            ]
             monkeypatch.setattr(handles, "time", lambda: now + 7201)
             assert (
                 await mcp._call_upstream_with_approval(
                     client, snapshot, caller, args, ctx=None, correlation_id=None
                 )
             ).is_error
-            client.call_tool.assert_awaited_once()
+            assert len(calls) == 1
         finally:
             gateway._approved_id_var.reset(approval)
 
@@ -795,3 +828,248 @@ def test_unavailable_store_and_old_worker_handle(
     assert issue(caller) == "[REDACTED:email]"
     with pytest.raises(handles.PlaceholderError):
         resolve(caller, {"email": token})
+
+
+def test_explicit_recipient_names(caller: UserContext) -> None:
+    """Match complete words, preserving the literal behavior of ungranted names."""
+    names = [
+        "to",
+        "cc",
+        "bcc",
+        "replyTo",
+        "reply_to",
+        "recipient",
+        "recipients",
+        "contactEmail",
+        "primaryEmail",
+        "primary_user_email",
+        "speaker_email",
+        "participant_emails",
+        "email_ccs",
+        "email_bccs",
+        "userEMAIL",
+    ]
+    phones = ["contactPhone", "primary_phones", "sms"]
+    prose = ["emailBody", "email_subject", "phoneNotes", "voicemail", "smartphone"]
+    config = policy(
+        restore_to=[
+            {"server": "mail", "tool": "send", "arguments": names + phones + prose}
+        ]
+    )
+    schema = {"properties": {key: {"type": "string"} for key in names + phones + prose}}
+    schema["properties"]["sms"]["format"] = "tel"
+    token = issue(caller, config=config)
+    number = "+14155550123"
+    phone = issue(caller, number, config=config)
+    args = dict.fromkeys(names + prose, token) | dict.fromkeys(phones, phone)
+    assert resolve(caller, args, config=config, schema=schema)[0] == (
+        dict.fromkeys(names, ADDRESS)
+        | dict.fromkeys(phones, number)
+        | dict.fromkeys(prose, token)
+    )
+    for value in (phone, "prefix " + token, token + token):
+        with pytest.raises(handles.PlaceholderError):
+            resolve(caller, {"to": value}, config=config, schema=schema)
+    schema["properties"]["to"]["format"] = "phone"
+    assert (
+        resolve(caller, {"to": phone}, config=config, schema=schema)[0]["to"] == number
+    )
+    with pytest.raises(handles.PlaceholderError):
+        resolve(caller, {"to": token}, config=config, schema=schema)
+    schema["properties"]["cc"]["format"] = "tel"
+    with pytest.raises(handles.PlaceholderError, match="format"):
+        resolve(caller, {"cc": phone}, config=config, schema=schema)
+    del schema["properties"]["cc"]["format"]
+    ungranted = {"cc": issue(caller)}
+    assert resolve(caller, ungranted, schema=schema) == (ungranted, None)
+
+
+def test_draft_recipients(caller: UserContext) -> None:
+    """Nullable and untyped declared recipients still require exact list steps."""
+    config = policy(
+        restore_to=[
+            {
+                "server": "mail",
+                "tool": "send",
+                "arguments": ["cc[]", "bcc[]", "replyTo", "to[]"],
+            }
+        ]
+    )
+    schema = {
+        "properties": {
+            "cc": {
+                "anyOf": [
+                    {"type": "array", "items": {"type": "string"}},
+                    {"type": "null"},
+                ]
+            },
+            "bcc": {"type": ["null", "array"], "items": {}},
+            "replyTo": {},
+            "to": {},
+        }
+    }
+    token = issue(caller, config=config)
+    args = {"cc": [token, "literal"], "bcc": [token], "replyTo": token, "to": [token]}
+    assert resolve(caller, args, config=config, schema=schema)[0] == {
+        "cc": [ADDRESS, "literal"],
+        "bcc": [ADDRESS],
+        "replyTo": ADDRESS,
+        "to": [ADDRESS],
+    }
+
+
+@pytest.mark.parametrize(
+    ("path", "args", "spec"),
+    [
+        ("to", "X", {"type": "integer"}),
+        ("to", "X", {"minimum": 1}),
+        ("to", "X", {"type": ["string", "number"]}),
+        ("to", "X", {"type": "string", "enum": ["start", "end"]}),
+        ("to[]", ["X"], {"properties": {}, "additionalProperties": True}),
+        ("to", "X", {"type": "string", "format": "date-time"}),
+        ("to", "X", {"type": "object"}),
+        ("to", "X", {"anyOf": [{"type": "string"}, {"type": "number"}]}),
+        ("to", "X", {"type": "string", "x-mcp-header": "To"}),
+        (
+            "to[]",
+            ["X"],
+            {"type": "array", "x-mcp-header": "To", "items": {"type": "string"}},
+        ),
+        ("to[]", ["X"], {"type": "array", "items": {"type": "number"}}),
+        ("to[]", ["X"], {"type": "string"}),
+        ("dateRange.to", {"to": "X"}, {"properties": {"to": {"type": "string"}}}),
+        ("primaryEmail", "X", {"type": "string", "format": "phone"}),
+        ("cc", "X", None),
+        (
+            "tools[].arguments.to",
+            [{"arguments": {"to": "X"}}],
+            {
+                "type": "array",
+                "items": {
+                    "properties": {
+                        "tool_slug": {"type": "string"},
+                        "arguments": {"type": "object"},
+                    }
+                },
+            },
+        ),
+    ],
+)
+def test_unusable_recipient_refused(
+    caller: UserContext, path: str, args: Any, spec: Any
+) -> None:
+    """An unusable grant cannot pass a handle through to the provider."""
+    config = policy(
+        restore_to=[{"server": "mail", "tool": "send", "arguments": [path]}]
+    )
+    field = path.split(".")[0].removesuffix("[]")
+    schema = {"properties": {field: spec} if spec is not None else {}}
+    payload = json.loads(
+        json.dumps({field: args}).replace("X", issue(caller, config=config))
+    )
+    with pytest.raises(handles.PlaceholderError, match="recipient|destination"):
+        resolve(caller, payload, config=config, schema=schema)
+
+
+def test_mail_from_is_not_a_range(caller: UserContext) -> None:
+    """A sender may be declared alongside a recipient."""
+    config = policy(
+        restore_to=[{"server": "mail", "tool": "send", "arguments": ["to[]"]}]
+    )
+    schema = {
+        "properties": {
+            "from": {"type": "string"},
+            "to": {"type": "array", "items": {"type": "string"}},
+        }
+    }
+    token = issue(caller, config=config)
+    restored, _ = resolve(
+        caller, {"to": [token, "plain@example.com"]}, config=config, schema=schema
+    )
+    assert restored == {"to": [ADDRESS, "plain@example.com"]}
+
+
+@pytest.mark.parametrize("grant", ["to", "to[]"])
+def test_recipient_shape_mismatch(caller: UserContext, grant: str) -> None:
+    """A missing array step must not send a handle as an address."""
+    config = policy(
+        restore_to=[{"server": "mail", "tool": "send", "arguments": [grant]}]
+    )
+    token = issue(caller, config=config)
+    with pytest.raises(handles.PlaceholderError, match="destination"):
+        resolve(
+            caller,
+            {"to": [token] if grant == "to" else token},
+            config=config,
+            schema={"properties": {"to": {}}},
+        )
+
+
+def test_warn_for_executor_and_unsupported_fields(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Tool suggestions respect prefixes, blocked routes and the rule's types."""
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from preloop.services.sensitive_data import restore_warnings as diagnostics
+
+    server = SimpleNamespace(
+        id=uuid4(), name="mail", tool_prefix="out", transport="http"
+    )
+    schema = {
+        "properties": {
+            "tools": {
+                "type": "array",
+                "items": {
+                    "properties": {
+                        "tool_slug": {"type": "string"},
+                        "arguments": {"type": "object", "additionalProperties": True},
+                    }
+                },
+            },
+            "to": {"type": "integer"},
+            "headerEmail": {"type": "string", "x-mcp-header": "To"},
+            "userPhone": {"type": "string"},
+            "emailBody": {"type": "string", "format": "email"},
+            "participant_emails": {"type": "array", "items": {"type": "string"}},
+        }
+    }
+    tool = SimpleNamespace(mcp_server_id=server.id, name="run", input_schema=schema)
+    monkeypatch.setattr(
+        diagnostics.crud_mcp_server,
+        "get_active_visible_by_account",
+        Mock(return_value=[server]),
+    )
+    monkeypatch.setattr(
+        diagnostics.crud_mcp_tool, "get_definitions", Mock(return_value=[tool])
+    )
+    config = policy(
+        types=["email"],
+        restore_to=[
+            {
+                "server": "mail",
+                "tool": "out_run",
+                "arguments": [
+                    "tools[].arguments.to",
+                    "to",
+                    "headerEmail",
+                    "userPhone",
+                    "emailBody",
+                    "participant_emails[]",
+                ],
+            }
+        ],
+    )
+    warnings = diagnostics.restore_warnings(Mock(), str(uuid4()), config)
+    reasons = [
+        "generic executor",
+        "unsupported type",
+        "headers",
+        "requires phone",
+        "free-text",
+    ]
+    assert len(warnings) == len(reasons)
+    for reason, warning in zip(reasons, warnings, strict=True):
+        assert reason in warning
+        assert warning.endswith("Supported paths: participant_emails[].")

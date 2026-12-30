@@ -680,7 +680,8 @@ class ApprovalRequestResponse(ApprovalRequestBase):
     @computed_field
     def was_bypassed(self) -> bool:
         """True when a bypass auto-approved this request without a human."""
-        return self.auto_approved_reason not in (None, "timeout")
+        # Nobody answered in time is not a bypass.
+        return self.auto_approved_reason not in (None, "timeout", "question_default")
 
     @computed_field
     def decided_by_human(self) -> bool:

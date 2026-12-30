@@ -154,6 +154,7 @@ describe('person-access role and membership work', () => {
       inherited: ['viewer'],
       teams: [{ id: 'ops', name: 'Operations' }],
     });
+    expect(card.textContent).to.include('Approval duty');
     expect(card.textContent).to.include('Executor');
     expect(card.textContent).to.include('Viewer');
     expect(card.textContent).to.include('Inherited');

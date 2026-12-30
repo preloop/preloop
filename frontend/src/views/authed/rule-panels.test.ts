@@ -85,6 +85,7 @@ describe('Rules panels in the personal console', () => {
   let denied: boolean;
   let pendingCount: number | undefined;
   let policyText: string;
+  let warnings: string[];
   const failures = new Set<string>();
   beforeEach(() => {
     session = {
@@ -100,6 +101,7 @@ describe('Rules panels in the personal console', () => {
     };
     setConsoleSession(session);
     setNewConsoleForTest(true);
+    warnings = [];
     invalidateApiCaches();
     failures.clear();
     calls = [];
@@ -187,6 +189,7 @@ describe('Rules panels in the personal console', () => {
                   },
                 },
               ],
+          warnings,
           revision: revision ? 'review' : '',
           principals: { users: 2 },
           bindings: {},
@@ -197,7 +200,7 @@ describe('Rules panels in the personal console', () => {
       if (key === '/policies/apply-reviewed')
         return stale
           ? Response.json({ detail: 'private-example' }, { status: 409 })
-          : ok({ version: ++version });
+          : ok({ version: ++version, warning_messages: warnings });
       if (key.endsWith('/decision')) {
         if (hold) await gate;
         return Response.json({ detail: 'private-example' }, { status: 409 });
@@ -792,6 +795,9 @@ describe('Rules panels in the personal console', () => {
     it('limits reversible placeholders to the chosen route', async () => {
       policyText = stored(HAND_WRITTEN);
       const { root, form, set, submit } = await open('Add data rule');
+      warnings = [
+        "Rule 'private-send' restore_to 'records' / send / 'email': unknown path. Supported paths: cc[], to[].",
+      ];
       await set('id', 'private-send');
       await set('type', 'email');
       await set('on', 'tool.result');
@@ -810,6 +816,7 @@ describe('Rules panels in the personal console', () => {
         await (root.host as RulePanels).updateComplete;
       }
       const rules = await submit();
+      await waitUntil(() => root.textContent!.includes(warnings[0]));
       expect(rules[1].restore_to).to.deep.equal([
         {
           server: 'records',
@@ -817,6 +824,9 @@ describe('Rules panels in the personal console', () => {
           arguments: ['email', 'recipients[].email'],
         },
       ]);
+      button(root, 'Save data rules').click();
+      await waitUntil(() => root.textContent!.includes('is active.'));
+      expect(root.textContent).to.contain(warnings[0]);
     });
 
     it('shows the stored choice and drops it with the action', async () => {

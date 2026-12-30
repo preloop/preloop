@@ -36,6 +36,7 @@ import '../../components/member-create-dialog';
 import { copyInvitationLink } from '../../components/invitation-link';
 import type { DirectDraft } from '../../components/invite-person';
 import '../../components/role-assign-dialog';
+import { roleLabel } from '../../utils/role-label';
 import type { RoleSubject } from '../../components/role-assign-dialog';
 import { warmOnIntent } from '../../console-intent';
 import { consoleRouteLoaders } from '../../components/console-route-loaders';
@@ -72,6 +73,8 @@ export interface PersonRow {
   email: string;
   state: string;
   role: string;
+  inherited?: string;
+  approver?: boolean;
   rolesEnabled?: boolean;
   toolSet: string;
   team: string;
@@ -89,6 +92,9 @@ interface ApiRole {
   owner: boolean;
   extra: string[];
   enforced: boolean;
+  assigned?: string[];
+  inherited?: string[];
+  approver?: boolean;
 }
 
 interface SignIn {
@@ -197,7 +203,11 @@ export function projectPerson(item: ApiPerson): PersonRow {
     name: item.name || item.email || 'Unnamed',
     email: item.email ?? '',
     state: item.state,
-    role: roleText(item.role),
+    role: item.role.assigned
+      ? item.role.assigned.map(roleLabel).join(', ') || 'No direct role'
+      : roleText(item.role),
+    inherited: item.role.inherited?.map(roleLabel).join(', '),
+    approver: item.role.approver,
     rolesEnabled: item.role.enforced,
     toolSet:
       item.tool_set_name ?? (item.kind === 'invitation' ? 'Not set' : '—'),
@@ -915,7 +925,12 @@ export class MembersView extends LitElement {
         html`<sl-badge class="chip" pill variant=${variant}
           >${label}</sl-badge
         >`,
-        row.role,
+        row.approver === undefined
+          ? row.role
+          : html` ${row.role}
+              ${row.inherited ? html`<div>Inherited · ${row.inherited}</div>` : nothing}
+              ${!row.rolesEnabled ? html`<small>Full admin access · Role controls off</small>` : nothing}
+              <div>Approval duty · ${row.approver ? 'Approver' : 'None'}</div>`,
         row.signIn
           ? html`${source} ${verification}`
           : row.kind === 'invitation'

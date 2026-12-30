@@ -11,5 +11,5 @@ sensitive_data:
       redact_upstream: true
       restore_to:
         - server: records
-          tool: send
-          arguments: [email]
+          tool: send-email
+          arguments: ["to[]", "cc[]"]

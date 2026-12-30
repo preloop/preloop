@@ -483,6 +483,19 @@ describe('Rule review links', () => {
     );
   }
 
+  it('finishes the last review after checking the decidable queue', async () => {
+    const card = review(await rules())!;
+    await waitUntil(() => card.querySelector('summary'));
+    decision = Response.json(proposal(first, 'applied'));
+    answer = () => Response.json([]);
+    card.querySelector<HTMLElement>('sl-button[variant=primary]')!.click();
+    await answerConfirmDialog(true);
+    await waitUntil(() => policyPreview(cache)?.count === 0);
+    expect(card.querySelector('.receipt')!.textContent)
+      .to.include('All caught up')
+      .and.not.include('Review next');
+  });
+
   it('honours refusal of an apply that requires extra authority', async () => {
     const card = review(await rules())!;
     const applied = sinon.spy();

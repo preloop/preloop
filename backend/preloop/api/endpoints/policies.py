@@ -100,6 +100,7 @@ from preloop.services.sensitive_data.policy_store import (
     load_sensitive_data_config,
 )
 from preloop.services.sensitive_data.redact import redact_text
+from preloop.services.sensitive_data.restore_warnings import restore_warnings
 from preloop.tools.utils import run_async
 from preloop.utils.audit import log_config_change
 from preloop.utils.permissions import (
@@ -110,6 +111,8 @@ from preloop.utils.permissions import (
 
 
 POLICY_AUDIT_CONFIG_TYPE = "policy"
+#: What a route does when nobody answers: a person's choice, never a rule's.
+_UNANSWERED_FIELDS = {"timeout_decision", "question_defaults_on_timeout"}
 MODEL_RULE_AUDIT_CONFIG_TYPE = "model_io_rule"
 
 
@@ -122,6 +125,11 @@ def _policy_object_summary(policy: PolicyDocument) -> dict:
             w.name: w.timeout_decision
             for w in policy.approval_workflows or []
             if "timeout_decision" in w.model_fields_set
+        },
+        "question_defaults": {
+            w.name: w.question_defaults_on_timeout
+            for w in policy.approval_workflows or []
+            if "question_defaults_on_timeout" in w.model_fields_set
         },
         "tools": [f"{t.source}:{t.name}" for t in policy.tools or []],
         "model_io_rules": (
@@ -644,6 +652,9 @@ async def validate_policy(
         classifier_check = check_policy_classifiers(db, account.id, policy)
         result.errors.extend(classifier_check.errors)
         result.warnings.extend(classifier_check.warnings)
+        result.warnings.extend(
+            restore_warnings(db, str(account.id), policy.sensitive_data)
+        )
 
         if missing_server_seen and all_available_servers:
             result.warnings.append(
@@ -855,7 +866,7 @@ async def upload_policy(
     # PolicyApplier repeats the check and reports its warnings.
 
     if any(
-        "timeout_decision" in workflow.model_fields_set
+        _UNANSWERED_FIELDS & workflow.model_fields_set
         for workflow in policy.approval_workflows or []
     ):
         await _require_timeout_workflow_permission(current_user=current_user, db=db)
@@ -1466,6 +1477,9 @@ async def diff_policy(
 
     # Compute diff
     diff_result = compute_policy_diff(current_policy, incoming_policy)
+    diff_result.warnings = restore_warnings(
+        db, str(account.id), incoming_policy.sensitive_data
+    )
 
     logger.info("Computed policy diff for account %s", account.id)
 
@@ -2160,9 +2174,17 @@ async def _review_draft(
         await file.seek(0)
     else:
         raise HTTPException(422, "Choose one file or stored version.")
-    return await run_db_off_loop(
+    review = await run_db_off_loop(
         lambda: _review_scope(db, account, user, draft, baseline, version_id, locked)
     )
+    review["warnings"] = (
+        await run_db_off_loop(
+            lambda: restore_warnings(db, str(account.id), draft.sensitive_data)
+        )
+        if version_id
+        else validation.warnings
+    )
+    return review
 
 
 @router.post("/policies/review")
@@ -2252,7 +2274,7 @@ async def _apply_reviewed(
             )
             if not restored.success:
                 raise HTTPException(422, "Could not restore this version.")
-            return {"version_id": version_id}
+            return {"version_id": version_id, "warning_messages": review["warnings"]}
         assert file
         result = await upload_policy(
             file=file,
@@ -2264,7 +2286,11 @@ async def _apply_reviewed(
             current_user=current_user,
             db=db,
         )
-        return {"version": result.policy_version, "warnings": len(result.warnings)}
+        return {
+            "version": result.policy_version,
+            "warnings": len(result.warnings),
+            "warning_messages": result.warnings,
+        }
     except HTTPException as exc:
         if exc.status_code in (400, 422):
             raise HTTPException(
@@ -2552,7 +2578,7 @@ async def rollback_to_version(
     snapshot_for_rollback = service.get_snapshot(version_id)
     if not request.preview_only and snapshot_for_rollback is not None:
         workflows = snapshot_for_rollback.snapshot_data.get("approval_workflows") or []
-        if any("timeout_decision" in workflow for workflow in workflows):
+        if any(_UNANSWERED_FIELDS & set(workflow) for workflow in workflows):
             await _require_timeout_workflow_permission(current_user=current_user, db=db)
     diff, success, error = service.rollback_to_snapshot(
         version_id,

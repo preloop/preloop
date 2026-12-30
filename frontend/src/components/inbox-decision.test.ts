@@ -1387,6 +1387,28 @@ describe('inbox-decision', () => {
     }
   });
 
+  it('says what the agent does when nobody answers its question', async () => {
+    const asked = row({
+      question: 'Which region?',
+      options: ['eu-west-1', 'us-east-1'],
+      default_notice:
+        'If you do not answer by 03:14 UTC, the agent goes ahead with: eu-west-1',
+    });
+    const el = await mount({ ...asked, kind: 'questions' });
+    expect(
+      el.shadowRoot!.querySelector('[data-testid=default-notice]')!.textContent
+    ).to.contain('the agent goes ahead with: eu-west-1');
+    expect(
+      decidedBy(
+        {
+          status: 'approved',
+          auto_approved_reason: 'question_default',
+        } as ApprovalEvidence,
+        true
+      )
+    ).to.equal('Nobody answered in time');
+  });
+
   it('says that an unanswered Claude Code prompt goes to the terminal', async () => {
     for (const timeout_decision of ['deny', 'approve']) {
       const el = await mount(
