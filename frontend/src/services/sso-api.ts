@@ -174,6 +174,32 @@ export function localSsoUrl(value: unknown): string | null {
   }
 }
 
+/** Ask the server for the single eligible Workspace connection, if any. */
+export async function googleSsoStart(): Promise<string | null> {
+  const prefix = `${REST_API_PREFIX}/auth/sso/`;
+  try {
+    const response = await fetch(`${prefix}google`, {
+      method: 'GET',
+      credentials: 'omit',
+      cache: 'no-store',
+      redirect: 'error',
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!response.ok) return null;
+    const { sso_url: path }: { sso_url?: unknown } = await response.json();
+    // Check the raw route before any URL normalization.
+    if (typeof path !== 'string' || !path.startsWith(prefix)) return null;
+    return /^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}\/start$/.test(
+      path.slice(prefix.length)
+    )
+      ? path
+      : null;
+  } catch {
+    // Older servers and unavailable lookups keep email discovery usable.
+    return null;
+  }
+}
+
 /** Discovery uses no stored credential and never triggers token refresh. */
 export async function discoverSso(email: string): Promise<string | null> {
   const response = await fetch(`${REST_API_PREFIX}/auth/sso/discover`, {
