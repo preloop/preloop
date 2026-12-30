@@ -5998,16 +5998,45 @@ fi
                 break
         return self._default_branch_from_trigger(trigger_data)
 
+    def _continued_branch(self, repo_config: Dict[str, Any], trigger_data: Any) -> str:
+        """The published branch a repair of a pull request starts from, or empty.
+
+        The entry's own ``branch`` is then only the base the pull request
+        targets. Starting from it would drop the published commits, and the
+        push of the result would be refused. An event that names a commit
+        checks out that commit, and an entry with its own ``target_branch``
+        does not follow the run's branch.
+
+        Args:
+            repo_config: The flow's only repository entry.
+            trigger_data: The trigger event data.
+
+        Returns:
+            The branch name, or an empty string.
+        """
+        resume = trigger_data.get("_resume") if isinstance(trigger_data, dict) else None
+        if (
+            not isinstance(resume, dict)
+            or repo_config.get("target_branch")
+            or self._extract_commit_sha_from_trigger(trigger_data)
+        ):
+            return ""
+        return str(resume.get("source_branch") or "")
+
     def _repository_source_branch(
         self,
         repo_config: Dict[str, Any],
         repo_index: int,
         explicit_source: Optional[str],
         trigger_data: Any,
+        only_repository: bool = False,
     ) -> str:
         """The branch one repository entry is cloned from, or empty.
 
-        Order: the entry's ``source_branch``/``branch``, then a configured or
+        A run that continues a published pull request starts from its branch
+        (:meth:`_continued_branch`) when the flow has one repository.
+
+        Otherwise the order is: the entry's ``source_branch``/``branch``, then a configured or
         trigger-given source branch, then the entry's own ``default_branch``,
         then (first entry only, the repository the event came from) the
         trigger payload's default branch. Empty means follow the remote HEAD.
@@ -6019,10 +6048,15 @@ fi
             explicit_source: Source branch from configuration, trigger or
                 resume; empty when none was given.
             trigger_data: The trigger event data.
+            only_repository: The flow works on this repository alone.
 
         Returns:
             The branch name, or an empty string.
         """
+        if only_repository and (
+            published := self._continued_branch(repo_config, trigger_data)
+        ):
+            return published
         entry = str(repo_config.get("source_branch") or repo_config.get("branch") or "")
         if entry:
             return entry
@@ -6355,9 +6389,12 @@ fi
         commit_sha: Optional[str],
         source_branch: str,
         trigger_data: Dict[str, Any],
+        only_repository: bool = False,
     ) -> str:
         """Choose the branch passed to ``git clone -b`` for one repository."""
 
+        if only_repository and self._continued_branch(repo_config, trigger_data):
+            return source_branch
         if repo_config.get("use_remote_default"):
             return ""
         repo_branch = repo_config.get("branch")
@@ -6863,6 +6900,7 @@ true
         commit_sha: Optional[str],
         trigger_data: Dict[str, Any],
         credentials: Optional[Dict[int, GitCredential]] = None,
+        only_repository: bool = False,
     ) -> Optional[list[str]]:
         """Build shell command blocks for one repository.
 
@@ -6893,12 +6931,19 @@ true
         full_path = self._resolve_repository_clone_path(repo_config, repo_index)
         explicit = execution_context.get("_git_explicit_source_branch", source_branch)
         repo_source = self._repository_source_branch(
-            repo_config, repo_index, explicit, trigger_data
+            repo_config,
+            repo_index,
+            explicit,
+            trigger_data,
+            only_repository=only_repository,
         )
         # No branch known before the clone: follow the remote HEAD, which is
         # the repository's default branch whatever its name.
-        follow_remote_head = bool(repo_config.get("use_remote_default")) or (
-            not repo_source
+        follow_remote_head = not repo_source or bool(
+            repo_config.get("use_remote_default")
+            and not (
+                only_repository and self._continued_branch(repo_config, trigger_data)
+            )
         )
         repo_target = str(repo_config.get("target_branch") or "") or target_branch
         fix = self._default_branch_fix(execution_context, repo_url)
@@ -6925,6 +6970,7 @@ true
                 commit_sha=commit_sha,
                 source_branch=repo_source,
                 trigger_data=trigger_data,
+                only_repository=only_repository,
             )
             commands = [
                 self._build_git_pre_clone_shell(full_path),
@@ -7075,6 +7121,7 @@ true
                     commit_sha=commit_sha,
                     trigger_data=trigger_data,
                     credentials=credentials,
+                    only_repository=len(repositories) == 1,
                 )
                 if command_block is None:
                     continue
@@ -7949,7 +7996,11 @@ true
                 publication_base = (
                     _validated_git_ref(
                         self._repository_source_branch(
-                            repo_config, idx, explicit_source, publication_trigger
+                            repo_config,
+                            idx,
+                            explicit_source,
+                            publication_trigger,
+                            only_repository=len(repositories) == 1,
                         )
                     )
                     or safe_source

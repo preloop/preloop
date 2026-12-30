@@ -225,6 +225,14 @@ def flow_config_warnings(
                     {"code": "invalid_tracker_trigger_source", "message": message}
                 )
             try:
+                from preloop.services.feedback_repository import (
+                    feedback_config_warnings,
+                )
+
+                warnings.extend(feedback_config_warnings(db, flow))
+            except Exception:  # noqa: BLE001 - keep the other warnings
+                logger.warning("feedback repository warning failed")
+            try:
                 from preloop.services.flow_chain_trigger import (
                     chain_config_warnings,
                 )

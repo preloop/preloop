@@ -52,6 +52,23 @@ preserved when editing these controls. A compatible saved checkpoint is required
 for native conversation resume. An existing publication without that state
 requires explicit permission to start a fresh conversation. Turning on the option does not merge a PR.
 
+### Flows started by a webhook, a schedule or a person
+
+A flow without a tracker trigger has no event that names a repository. Follow-up
+then uses the flow's own configuration. It works when `git_clone_config` has
+`create_pull_request` on and exactly one entry in `repositories`, and that
+repository is synced from a GitHub, GitLab or Bitbucket Cloud tracker of the same
+account. Reviews and checks reach the flow through that tracker's webhooks.
+
+The identity is read from the database. A webhook body that names another
+repository or tracker is ignored, and a pull request that the agent opened in
+another repository is not followed. A follow-up run starts from the published
+branch and gets the first run's payload in its prompt again.
+
+With several repositories, or a repository that is not synced, follow-up cannot
+work. The saved flow then lists `feedback_repository_unavailable` in
+`config_warnings`, with the reason.
+
 For an existing PR, open the finished execution that published it and choose
 **Manage PR follow-up**, then **Enable follow-up for this PR** in the dialog.
 Failed, timed-out and cancelled executions can also be
