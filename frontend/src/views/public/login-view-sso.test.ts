@@ -75,6 +75,71 @@ describe('Email-first SSO sign-in', () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     await element.updateComplete;
   }
+  const lookup = '/api/v1/auth/sso/google';
+  const start = '/api/v1/auth/sso/11111111-2222-4333-8444-555555555555/start';
+
+  for (const failure of ['network', '404', 'no single provider']) {
+    it(`keeps email discovery after Google lookup returns ${failure}`, async () => {
+      (window as any).BRAND_CONFIG.edition = 'selfhosted';
+      const google = fetchStub.withArgs(lookup);
+      if (failure === 'network') google.rejects(new TypeError());
+      else if (failure === '404')
+        google.resolves(new Response(null, { status: 404 }));
+      else google.resolves(Response.json({ sso_url: null }));
+      const root = await mount();
+      expect(google.calledOnce).to.equal(true);
+      expect(root.querySelector('#sso-email')).to.exist;
+      await discover();
+      expect(root.querySelector('#continue-sso')).to.exist;
+    });
+  }
+
+  it('never probes Google on Cloud or without configured SSO', async () => {
+    (window as any).BRAND_CONFIG.edition = 'saas';
+    expect((await mount()).querySelector('#sso-email')).to.exist;
+    element.remove();
+    invalidateApiCaches();
+    enabled = false;
+    (window as any).BRAND_CONFIG.edition = 'selfhosted';
+    expect((await mount()).querySelector('#password')).to.exist;
+    expect(fetchStub.calledWith(lookup)).to.equal(false);
+  });
+
+  it('preserves manual input when features arrive late', async () => {
+    (window as any).BRAND_CONFIG.edition = 'selfhosted';
+    let finish!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => (finish = resolve));
+    fetchStub.withArgs(sinon.match(/\/features$/)).returns(pending);
+    fetchStub.withArgs(lookup).resolves(Response.json({ sso_url: start }));
+    const root = await mount();
+    const username = root.querySelector('#username')!;
+    username.dispatchEvent(new CustomEvent('sl-input', { bubbles: true }));
+    finish(Response.json({ features: { sso_login: true }, plugins: [] }));
+    await waitUntil(() => fetchStub.calledWith(lookup));
+    await element.updateComplete;
+    expect(root.querySelector('#username')).to.equal(username);
+    expect(root.querySelector('#google-sso')).to.be.null;
+  });
+
+  it('ignores a delayed Google route after reconnecting to email discovery', async () => {
+    (window as any).BRAND_CONFIG.edition = 'selfhosted';
+    let finish!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => (finish = resolve));
+    const google = fetchStub.withArgs(lookup);
+    google.onFirstCall().returns(pending);
+    google.onSecondCall().resolves(Response.json({ sso_url: null }));
+    const root = await mount();
+    expect(root.querySelector('#sso-email')).to.be.null;
+    const parent = element.parentElement!;
+    element.remove();
+    parent.append(element);
+    await waitUntil(() => !!root.querySelector('#sso-email'));
+    finish(Response.json({ sso_url: start }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(root.querySelector('#google-sso')).to.be.null;
+    expect(root.querySelector('#sso-email')).to.exist;
+  });
+
   it('shows the generic SSO failure and removes the error URL marker', async () => {
     window.history.replaceState({}, '', '/login?sso_error=sign_in_failed');
     const root = await mount();
