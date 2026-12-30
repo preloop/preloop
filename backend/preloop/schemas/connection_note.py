@@ -41,3 +41,15 @@ class ConnectionNoteResponse(BaseModel):
 
     note: str = ""
     max_length: int = MAX_CONNECTION_NOTE_LENGTH
+
+
+class AgentNoteUpdate(ConnectionNoteUpdate):
+    """The member's agent must explain the proposed replacement."""
+
+    reason: str = Field(min_length=1, max_length=200)
+
+    @field_validator("reason", mode="before")
+    @classmethod
+    def _reason(cls, value: Any) -> Any:
+        """Use the same plain text rules as the note."""
+        return cls._plain_text(value)

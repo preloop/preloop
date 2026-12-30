@@ -3308,6 +3308,7 @@ export type ApprovalRuleContextSource =
  * this call, an expression simply evaluated true.
  */
 export interface ApprovalRuleContext {
+  connection_note_review?: boolean;
   approval_behavior?: 'every_call' | 'attended_only';
   /** The asking program puts the question to its own user when this expires. */
   asked_locally_on_expiry?: boolean;

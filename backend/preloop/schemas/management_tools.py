@@ -6,6 +6,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, model_validator
 
 from preloop.route_fields import normalize_fields
+from preloop.tools.builtin_defs import READ_NOTE_TOOL, WRITE_NOTE_TOOL
 
 
 class AuditSearch(BaseModel):
@@ -75,6 +76,8 @@ class Change(BaseModel, extra="forbid"):
 
 
 MANAGEMENT_TOOLS: list[dict[str, Any]] = [
+    READ_NOTE_TOOL,
+    WRITE_NOTE_TOOL,
     {
         "name": "search_audit_log",
         "description": "Read a filtered page of the account audit log.",

@@ -8,13 +8,12 @@ from sqlalchemy.orm import Session
 from preloop.api.auth import get_current_active_user
 from preloop.api.common import get_account_for_user
 from preloop.models import models
-from preloop.models.crud import crud_account
 from preloop.models.db.session import get_db_session
 from preloop.schemas.connection_note import (
     ConnectionNoteResponse,
     ConnectionNoteUpdate,
 )
-from preloop.utils.audit import log_config_change
+from preloop.services.connection_note import replace_note
 from preloop.utils.permissions import ensure_permission_in_oss, require_permission
 
 router = APIRouter()
@@ -40,19 +39,4 @@ def update_connection_note(
 ) -> ConnectionNoteResponse:
     """Replace the note. Clients read the new one when they next connect."""
     ensure_permission_in_oss(db, current_user, "manage_tools")
-    locked = crud_account.lock_for_update(db, account_id=account.id)
-    before = locked.mcp_connection_note or ""
-    saved = crud_account.update(
-        db, db_obj=locked, obj_in={"mcp_connection_note": payload.note or None}
-    )
-    after = saved.mcp_connection_note or ""
-    if before != after:
-        log_config_change(
-            db,
-            user=current_user,
-            config_type="mcp_connection_note",
-            action="updated",
-            old_value={"note": before},
-            new_value={"note": after},
-        )
-    return ConnectionNoteResponse(note=after)
+    return ConnectionNoteResponse(note=replace_note(db, current_user, payload))

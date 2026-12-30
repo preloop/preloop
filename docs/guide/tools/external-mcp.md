@@ -542,7 +542,33 @@ in the description of `search_tools`.
 
 To set the note through the API, send `{"note": "..."}` to
 `PUT /api/v1/account/connection-note`. Agent and runtime credentials cannot
-change it.
+change it through this endpoint.
+
+To let an agent help maintain the note, an account administrator can enable
+either built-in tool in **Tools**. Both start off, including for existing
+accounts.
+
+| Tool | Member permission | What it does |
+| --- | --- | --- |
+| `get_connection_note` | `view_tools` | Reads the current note and its character limit. |
+| `update_connection_note` | `manage_tools` | Asks a person to replace the entire note. Pass `note` and a plain-text `reason` of 1 to 200 characters. An empty note removes it. |
+
+For example, an agent can call `update_connection_note` with
+`{"note":"Check Recorder and Archive for meeting notes.","reason":"Include both sources."}`.
+
+Choose an approval route that reaches someone who can manage tools. If no
+rule or tool route applies, Preloop uses the account's default route. Without
+a route the call fails. Keep the call open during review. A disconnected
+agent must ask again.
+
+Even **Allow** requires human review for this edit. A web page can trick an
+agent into passing instructions to every other agent. Neither automatic
+approval nor the setting that lets members decide their own Ask calls
+grants permission to change the note. A routed tool manager must sign in
+and approve each change. Follow the link in Slack or email to compare the
+current note with the proposed text and check the reason. If someone edits
+the note during review, the agent must read it again and submit a new request.
+A successful edit takes effect on each agent's next connection.
 
 ## Tool Discovery
 
