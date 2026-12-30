@@ -5,7 +5,7 @@ from unittest.mock import patch
 from preloop.models.crud import notification_preferences
 from preloop.services import talk_push
 
-from tests.endpoints.test_agent_control_persistence import (
+from tests.endpoints.agent_control_support import (
     _persist_command,
     _setup_controllable_agent,
 )

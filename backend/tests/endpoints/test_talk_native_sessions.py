@@ -20,7 +20,7 @@ from preloop.models.crud import (
     crud_runtime_session_activity,
 )
 from preloop.services.agent_session_lineage import register_session_start
-from tests.endpoints.test_agent_control_persistence import _setup_controllable_agent
+from tests.endpoints.agent_control_support import _setup_controllable_agent
 
 
 def native_session(
@@ -393,7 +393,7 @@ def test_polling_a_queued_expired_command_is_terminal(
     client: TestClient, db_session: Session, test_user: models.User
 ) -> None:
     """An offline sidecar is not needed to expire a queued prompt."""
-    from tests.endpoints.test_agent_control_persistence import _persist_command
+    from tests.endpoints.agent_control_support import _persist_command
 
     agent, _ = native_session(client, db_session, test_user)
     record = _persist_command(

@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 from preloop.models.crud import crud_runtime_session
 from preloop.services.agent_control_dispatch import resolve_session_control_mode
 
-from tests.endpoints.test_agent_control_persistence import _setup_controllable_agent
+from tests.endpoints.agent_control_support import _setup_controllable_agent
 
 
 def _online(db_session, agent, reachable):

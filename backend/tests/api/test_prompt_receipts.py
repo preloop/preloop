@@ -14,7 +14,7 @@ from preloop.models import models
 from preloop.models.crud import crud_agent_control_command, crud_user
 from preloop.services import herdr_commands
 from tests.api.test_agent_control_commands import _live_terminal_agent
-from tests.endpoints.test_agent_control_persistence import _setup_controllable_agent
+from tests.endpoints.agent_control_support import _setup_controllable_agent
 from tests.models.crud.test_herdr_command import prompt_data  # noqa: F401
 from tests.models.crud.test_terminal_location import terminal_data  # noqa: F401
 from tests.permission_helpers import grant_permission
