@@ -1683,10 +1683,12 @@ async def request_agent_permission(
                             req = await service.expire_if_overdue(req) or req
             status = req.status
             comment = agent_visible_comment(req)
+            # Rolling back the poll transaction detaches and expires the row.
+            session_call = status == "approved" and session_grant.is_session_call(req)
         if status == "approved":
             # This call is the approved call. Record that it took the
             # approval, so the same approval cannot allow a second run.
-            if session_grant.is_session_call(req) and not await run_db_off_loop(
+            if session_call and not await run_db_off_loop(
                 lambda: session_grant.taken_by_waiting_call(
                     account_id=account_id, request_id=request_id
                 )

@@ -2339,6 +2339,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
     url: 'https://docs.preloop.ai/guide/flows/durable-implementation-feedback/',
     headings: [
       'Enable a subscription',
+      'Flows started by a webhook, a schedule or a person',
       'Upgrade an older issue-only flow',
       'Provider gates',
       'Terminal failure classification',

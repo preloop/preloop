@@ -107,7 +107,11 @@ import {
   getAccountAgents,
   listConnectedMcpClients,
 } from '../../api';
-import type { AccountGovernanceDefaults, McpDefault } from '../../types';
+import type {
+  AccountGovernanceDefaults,
+  AccountGovernanceDefaultsResponse,
+  McpDefault,
+} from '../../types';
 import { changeServerStatus } from '../../components/mcp-server-form';
 import type { MCPServerForm } from '../../components/mcp-server-form';
 import '../../components/upstream-connections';
@@ -571,7 +575,10 @@ export class ToolsView extends LitElement {
   private nativeSearchTimer: number | null = null;
   @state() private error: string | null = null;
   // Account-wide native tool-approval defaults (inherited by agents).
-  @state() private governanceDefaults: AccountGovernanceDefaults | null = null;
+  @state() private governanceResponse?: AccountGovernanceDefaultsResponse;
+  private get governanceDefaults(): AccountGovernanceDefaults | null {
+    return this.governanceResponse?.defaults ?? null;
+  }
   @state() private governanceOverrideAgents: {
     id: string;
     name: string;
@@ -3928,7 +3935,7 @@ export class ToolsView extends LitElement {
       if (generation !== this.toolsLoadGeneration) return;
       this.governanceOverrideAgents = [];
       this.mcpDefault = response.mcp_default ?? null;
-      this.governanceDefaults = response.defaults;
+      this.governanceResponse = response;
       this.governanceLoadFailed = false;
       if (response.override_agent_ids.length > 0) {
         try {
@@ -3971,7 +3978,7 @@ export class ToolsView extends LitElement {
       if (generation !== this.toolsLoadGeneration) return;
       // Card is additive; a load failure must not degrade the Tools page.
       this.mcpDefault = null;
-      this.governanceDefaults = null;
+      this.governanceResponse = undefined;
       this.governanceLoadFailed = true;
     }
   }
@@ -3983,7 +3990,7 @@ export class ToolsView extends LitElement {
     this.savingGovernanceDefaults = true;
     try {
       const response = await updateAccountGovernanceDefaults(patch);
-      this.governanceDefaults = response.defaults;
+      this.governanceResponse = response;
       this.governanceSaveError = null;
       return true;
     } catch {
@@ -4028,10 +4035,6 @@ export class ToolsView extends LitElement {
     if (this.governanceLoadFailed) {
       return html`
         <div class="defaults-strip" id="native-approvals-defaults-card">
-          <answer-window
-            scope="account"
-            .editable=${this.can('manage_account')}
-          ></answer-window>
           <div class="governance-error">
             Could not load this setting.
             <a
@@ -4058,6 +4061,12 @@ export class ToolsView extends LitElement {
       <div class="defaults-strip" id="native-approvals-defaults-card">
         <answer-window
           scope="account"
+          .saved=${this.governanceResponse}
+          @defaults-saved=${(
+            event: CustomEvent<AccountGovernanceDefaultsResponse>
+          ) => {
+            this.governanceResponse = event.detail;
+          }}
           .editable=${this.can('manage_account')}
         ></answer-window>
         <div class="defaults-strip-row">

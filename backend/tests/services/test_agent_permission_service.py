@@ -2314,7 +2314,20 @@ async def test_pending_native_approval_waits_for_console_decision(
     config = MagicMock(id=uuid.uuid4(), is_enabled=True)
     approval = models.ApprovalRequest(id=uuid.uuid4(), status="pending")
     decided = models.ApprovalRequest(id=approval.id, status=status)
+
+    def check_session_call(request: models.ApprovalRequest) -> bool:
+        """The poll session rolls back and detaches the row on exit."""
+        assert request is decided
+        assert session.return_value.__aenter__.await_count > (
+            session.return_value.__aexit__.await_count
+        )
+        return False
+
     with (
+        patch(
+            "preloop.services.session_grant.is_session_call",
+            side_effect=check_session_call,
+        ),
         patch(
             "preloop.services.agent_permission_service.get_async_db_session"
         ) as session,

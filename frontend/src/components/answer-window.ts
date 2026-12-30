@@ -33,7 +33,7 @@ export class AnswerWindow extends LitElement {
   @property() scope: 'account' | 'route' | 'flow' = 'route';
   @property({ attribute: false }) seconds: number | null = null;
   @property({ type: Boolean }) editable = false;
-  @state() private saved?: AccountGovernanceDefaultsResponse;
+  @property({ attribute: false }) saved?: AccountGovernanceDefaultsResponse;
   @state() private message = '';
   @state() private saving = false;
   private generation = 0;
@@ -61,7 +61,7 @@ export class AnswerWindow extends LitElement {
 
   connectedCallback(): void {
     super.connectedCallback();
-    void this.load();
+    if (!this.saved) void this.load();
   }
 
   disconnectedCallback(): void {
@@ -125,6 +125,7 @@ export class AnswerWindow extends LitElement {
       const data = await updateAccountGovernanceDefaults(input);
       if (generation !== this.generation) return;
       this.saved = data;
+      this.dispatchEvent(new CustomEvent('defaults-saved', { detail: data }));
       this.message = 'Saved for the account.';
     } catch {
       if (generation === this.generation)
