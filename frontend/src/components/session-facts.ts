@@ -6,6 +6,7 @@ import type {
   SessionSearchSnippet,
 } from '../types';
 import type { SessionRow } from '../session-reader-api';
+import { sessionController, sessionOwner } from '../utils/session-labels';
 import { sessionTitle } from '../utils/session-title';
 import {
   sessionCaseHref,
@@ -24,6 +25,8 @@ export function sessionFacts(
   costs: boolean
 ): TemplateResult {
   const c = row.control;
+  const owner = row.same_owner_as_parent ? null : sessionOwner(row);
+  const controller = sessionController(row);
   const more = extra?.items.find((s) => s.id === row.runtime_session_id);
   const related = extra?.related_sessions ?? [];
   const tokens = more?.token_usage;
@@ -43,18 +46,25 @@ export function sessionFacts(
     ['Last exchange', formatAbsoluteTime(row.last_exchange_at) || 'Unreported'],
     ['Requests', row.request_count],
     ['Cost', permitted ? sessionPrice(row) : null],
-    ['Owner', c.owner ? 'You' : 'Another member or unassigned'],
-    ['Queued prompts', c.queued_prompts],
+    ['Owner', owner],
+    ['In control', controller === owner ? null : controller],
+    [
+      row.conversation_id || row.source === 'flow_execution'
+        ? 'Runner'
+        : 'Machine',
+      row.same_machine_as_parent ? null : row.machine || 'Not reported',
+    ],
+    ['Queued prompts', c?.queued_prompts],
     [
       'Delivery',
-      c.delivery === 'queue'
+      c?.delivery === 'queue'
         ? 'Can queue'
-        : c.delivery === 'send'
+        : c?.delivery === 'send'
           ? 'Can continue'
           : 'Read only',
     ],
-    ['Offline', offlineReasonText(c.offline_reason)],
-    ['Turns remaining', c.remaining_turns],
+    ['Offline', offlineReasonText(c?.offline_reason)],
+    ['Turns remaining', c?.remaining_turns],
     ['Source', row.source.replace(/_/g, ' ')],
     ['Workspace', more?.terminal_location?.workspace_label],
     ['Directory', more?.cwd],

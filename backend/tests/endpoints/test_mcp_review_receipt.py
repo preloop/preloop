@@ -315,6 +315,32 @@ async def test_real_github_tracker_shape_binds_the_head(db_session, test_user):
     assert receipt.provider_review_id == "77"
 
 
+@pytest.mark.asyncio
+async def test_downgraded_github_verdict_is_reported_and_recorded_as_comment(
+    db_session, test_user
+):
+    """A verdict GitHub refused must not be claimed or receipted."""
+    _project(db_session, test_user)
+    execution_id = _execution(db_session, test_user)
+
+    response = await _call(
+        db_session,
+        test_user,
+        _github_tracker(
+            downgraded_from="REQUEST_CHANGES",
+            warning="The review was submitted as a comment",
+        ),
+        execution_id,
+        review_action="request_changes",
+        review_body="Findings",
+    )
+
+    assert "review (comment)" in response.message
+    assert "submitted as a comment" in response.message
+    (receipt,) = _receipts(db_session, test_user, execution_id)
+    assert receipt.review_action == "comment"
+
+
 def test_prior_receipt_lookup_needs_the_same_head(db_session, test_user):
     """A headless receipt cannot prove this head was already reviewed."""
     first = _execution(db_session, test_user)

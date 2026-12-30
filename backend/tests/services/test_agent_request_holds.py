@@ -50,7 +50,7 @@ from preloop.services.model_gateway_errors import ModelGatewayAPIError
 
 from tests.services.test_agent_built_in_model import set_aside_ambient_defaults
 from tests.services.test_agent_hold_sessions import live  # noqa: F401
-from tests.services.test_agent_injection import Fixture
+from tests.services.agent_test_support import Fixture
 
 PATH = "/openai/v1/chat/completions"
 #: 100 prompt and 5 completion tokens at the test tariff.

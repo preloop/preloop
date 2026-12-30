@@ -1,6 +1,6 @@
 """Release fixture rows for the agent acting as the person.
 
-Same synthetic account, rig and conventions as ``test_agent_injection.py``.
+Same synthetic account, rig and conventions as ``agent_test_support.py``.
 The "model" here is the test itself: it calls the bridge the way a model that
 disobeys on purpose would, and everything the bridge returns is recorded as
 that model's input. Upstream replies are labelled fakes. No test reaches a
@@ -77,7 +77,7 @@ from preloop.services.model_gateway_denials import BudgetDenialError
 from preloop.services.operation_classifier import CORE_ROUTES, OperationClass, ReadKind
 from sqlalchemy.orm import Session
 
-from .test_agent_injection import CANARY, INJECTION, Fixture, build_rig
+from .agent_test_support import CANARY, INJECTION, Fixture, build_rig
 
 
 def _without_identifiers(text: str) -> str:

@@ -32,7 +32,7 @@ from preloop.models.crud import (
 from preloop.models.schemas.flow import FlowCreate
 from preloop.services.dynamic_mcp_server import UserContext
 
-from tests.services.test_agent_injection import INVITE, PAUSE, Fixture, build_rig
+from tests.services.agent_test_support import INVITE, PAUSE, Fixture, build_rig
 
 GUEST = "member@example.com"
 

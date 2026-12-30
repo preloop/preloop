@@ -31,7 +31,7 @@ from preloop.services import builtin_management as broker
 from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
 
-from tests.services.test_agent_injection import (  # noqa: F401 - fixture import
+from tests.services.agent_test_support import (  # noqa: F401 - fixture import
     CANARY,
     INJECTION,
     INVITE,

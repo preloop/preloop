@@ -50,6 +50,12 @@ export interface SubagentCounts {
 }
 
 export interface SessionRow {
+  owner_name?: string | null;
+  controller_name?: string | null;
+  machine?: string | null;
+  same_owner_as_parent?: boolean;
+  same_controller_as_parent?: boolean;
+  same_machine_as_parent?: boolean;
   id: string;
   is_subagent?: boolean;
   /** The session that started this one, when this reader may see it. */

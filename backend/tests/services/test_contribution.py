@@ -20,7 +20,7 @@ from preloop.services import contribution_app, contribution_publisher as public
 from preloop.services.contribution_run import Resources
 from preloop.services.contribution_status import monitor_check
 from tests.services.contribution_case import BASE, FILE, HEAD, WORDS, Case
-from tests.services.test_agent_injection import Fixture, rig  # noqa: F401
+from tests.services.agent_test_support import Fixture, rig  # noqa: F401
 
 
 @pytest.fixture
