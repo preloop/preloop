@@ -1,19 +1,29 @@
 """Account-wide lists must hide reserved sessions without reading every receipt."""
 
+import random
+from collections.abc import Collection
 from datetime import UTC, datetime, timedelta
 from typing import Any, Iterator
+from unittest.mock import patch
 from uuid import UUID, uuid4
 
+import pytest
 from sqlalchemy import event, insert, select, text
 from sqlalchemy.orm import Session
 
 from preloop.models import models
-from preloop.models.crud import crud_runtime_session
+from preloop.models.crud import (
+    agent_settings,
+    crud_runtime_session,
+    session_discovery,
+)
 from preloop.models.crud.base import CRUDBase
 from preloop.models.crud.flow_visibility import ordinary_session_id
+from preloop.services.runtime_session_explorer import RuntimeSessionExplorerService
 
 NOW = datetime.now(UTC).replace(tzinfo=None)
 RECEIPTS = 6000
+SESSIONS = 6000
 
 
 def _create(db: Session, model: Any, **values: Any) -> Any:
@@ -82,15 +92,33 @@ def _listed(db: Session, account_id: UUID) -> set[UUID]:
     )
 
 
-def _read_one_by_one(db: Session, account_id: UUID) -> set[UUID]:
+def _read_one_by_one(
+    db: Session, account_id: UUID, ids: Collection[UUID] | None = None
+) -> set[UUID]:
     """The same rule in the form a read of one session uses."""
     session = models.RuntimeSession
-    ids = db.scalars(select(session.id).where(session.account_id == account_id)).all()
+    if ids is None:
+        ids = db.scalars(
+            select(session.id).where(session.account_id == account_id)
+        ).all()
     return {
         key
         for key in ids
         if db.scalar(select(ordinary_session_id(key, account_id, target_id=key)))
     }
+
+
+def _read_as_a_set(db: Session, account_id: UUID, ids: Collection[UUID]) -> set[UUID]:
+    """The same rule in the form a read of several known sessions uses."""
+    key = models.RuntimeSession.id
+    named = select(key).where(ordinary_session_id(key, account_id, target_ids=ids))
+    found = set(db.scalars(named))
+    # A select of the ids must answer like the ids themselves.
+    chosen = ordinary_session_id(
+        key, account_id, target_ids=select(key).where(key.in_(ids))
+    )
+    assert set(db.scalars(select(key).where(chosen))) == found
+    return found
 
 
 def test_every_link_to_a_reserved_run_hides_the_session(
@@ -277,6 +305,19 @@ def test_every_link_to_a_reserved_run_hides_the_session(
     assert listed == set(visible.values()) == _read_one_by_one(db, aid)
     assert _listed(db, other) == {foreign}
 
+    # Naming the sessions gives the same answer, together and one at a time. A
+    # session named alone still finds an ancestor that was not named. The rule
+    # does not filter by account: each reader does, in either form.
+    everything = {*hidden.values(), *visible.values(), foreign}
+    assert _read_as_a_set(db, aid, everything) == listed | {foreign}
+    for account in (aid, other):
+        assert _read_as_a_set(db, account, everything) == _read_one_by_one(
+            db, account, everything
+        )
+    for name, key in {**hidden, **visible}.items():
+        expected = {key} if name in visible else set()
+        assert _read_as_a_set(db, aid, [key]) == expected, name
+
     page = crud_runtime_session.list_account_sessions(db, account_id=str(aid))
     assert page["total"] == len(visible)
     assert {UUID(item["id"]) for item in page["items"]} == set(visible.values())
@@ -366,3 +407,212 @@ def test_the_list_does_not_read_the_receipts_of_a_large_account(
     assert {UUID(item["id"]) for item in page["items"]} == set(recent)
     work = [_read(_plan(db, sql, params), "api_usage") for sql, params in captured]
     assert sum(work) < RECEIPTS / 20, work
+
+
+def _private_to_reader(db: Session, account_id: UUID, key: UUID) -> bool:
+    """The unchanged rule for one session, with the owner exception."""
+    [hidden] = agent_settings.private_aliases(db, account_id, target_id=key)
+    return bool(db.scalar(select(hidden.exists())))
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_known_sessions_follow_the_rule_for_one_session(
+    db_session: Session, test_user: models.User, create_user: Any, seed: int
+) -> None:
+    """Random families, with cycles and parents in another account."""
+    db, rng = db_session, random.Random(seed)
+    aid = UUID(str(test_user.account_id))
+    other = UUID(str(create_user().account_id))
+    host = _flow(db, aid, reserved=True)
+    runs = {aid: _run(db, host), other: _run(db, _flow(db, other, reserved=True))}
+    rows = {}
+    for number in range(48):
+        owner = other if number % 6 == 0 else aid
+        link = (
+            dict(
+                session_source_type="flow_execution",
+                session_source_id=f"{runs[owner].id}:{number}",
+            )
+            if number % 8 == 0 or number % 11 == 0
+            else {}
+        )
+        rows[_session(db, owner, **link)] = owner
+    keys = list(rows)
+    for key in keys:
+        row = db.get(models.RuntimeSession, key)
+        # Any row can be its own parent, close a cycle or cross the account.
+        row.parent_session_id = rng.choice([None, *rng.sample(keys, 2)])
+        row.root_session_id = rng.choice([None, None, None, rng.choice(keys)])
+    # One private conversation that its owner may read.
+    thread = _create(
+        db,
+        models.FlowConversation,
+        account_id=aid,
+        owner_user_id=test_user.id,
+        flow_id=host.id,
+        max_turns=5,
+        idle_timeout_seconds=60,
+        state="ended",
+    )
+    bound = _session(
+        db,
+        aid,
+        session_source_type="flow_execution",
+        session_source_id=str(runs[aid].id),
+        parent_session_id=rng.choice(keys),
+    )
+    _create(
+        db,
+        models.SessionBinding,
+        account_id=aid,
+        runtime_session_id=bound,
+        conversation_id=thread.id,
+        execution_id=runs[aid].id,
+        first_turn=1,
+    )
+    rows[bound] = aid
+    for key in keys[1:4]:
+        db.get(models.RuntimeSession, key).parent_session_id = bound
+    keys.append(bound)
+    # An ordinary receipt on every session counts its calls and hides nothing.
+    ordinary_run = _run(db, _flow(db, aid)).id
+    db.execute(
+        insert(models.ApiUsage),
+        [_receipt(aid, key, flow_execution_id=ordinary_run) for key in keys],
+    )
+    db.flush()
+
+    ordinary = {
+        account: _read_one_by_one(db, account, keys) for account in (aid, other)
+    }
+    for account, visible in ordinary.items():
+        owned = {key for key in keys if rows[key] == account}
+        assert _listed(db, account) == visible & owned
+        assert visible & owned and owned - visible
+        for size in (1, 2, 7, len(keys)):
+            chosen = set(rng.sample(keys, size))
+            assert _read_as_a_set(db, account, chosen) == visible & chosen
+    assert _read_as_a_set(db, aid, []) == set()
+
+    parents = {
+        key: db.get(models.RuntimeSession, key).parent_session_id
+        for key, owner in rows.items()
+        if owner == aid
+    }
+
+    def family(start: UUID, private: set[UUID]) -> set[UUID]:
+        """Ancestors, siblings and children the reader may see."""
+        above, node = set[UUID](), start
+        while node in parents and node not in above and node not in private:
+            above.add(node)
+            node = parents[node]
+        links = above | {parents[key] for key in above} - {None}
+        return above | {
+            key
+            for key, parent in parents.items()
+            if parent in links and key not in private
+        }
+
+    for owner in (None, (test_user.id, host.id)):
+        with patch.object(agent_settings, "history_owner", return_value=owner):
+            private = {key for key in parents if _private_to_reader(db, aid, key)}
+            assert (bound in private) == (owner is None)
+            for chosen in ([bound], rng.sample(keys, 9), keys):
+                page = crud_runtime_session.list_account_sessions(
+                    db,
+                    account_id=str(aid),
+                    session_ids=[str(key) for key in chosen],
+                    limit=100,
+                )
+                assert {UUID(item["id"]) for item in page["items"]} == (
+                    set(chosen) & set(parents)
+                ) - private
+                counts = crud_runtime_session.get_flow_tool_call_counts(
+                    db, account_id=aid, runtime_session_ids=chosen
+                )
+                assert {UUID(key) for key in counts} == (
+                    ordinary[aid] & set(chosen) & set(parents)
+                )
+            for key in keys:
+                found, _ = session_discovery.family_ids(
+                    db, account_id=str(aid), session_ids=[str(key)]
+                )
+                assert {UUID(item) for item in found} == family(key, private)
+
+
+@pytest.mark.parametrize("owns_history", [False, True])
+def test_opening_a_session_reads_only_its_family(
+    db_session: Session, test_user: models.User, owns_history: bool
+) -> None:
+    """Opening one session must not check every session of the account."""
+    db = db_session
+    aid = UUID(str(test_user.account_id))
+    reserved, shared = _flow(db, aid, reserved=True), _flow(db, aid)
+    run, ordinary = _run(db, reserved), _run(db, shared)
+    others = [uuid4() for _ in range(SESSIONS)]
+    db.execute(
+        insert(models.RuntimeSession),
+        [
+            dict(
+                id=key,
+                account_id=aid,
+                session_source_type="local",
+                session_source_id=str(key),
+                started_at=NOW,
+            )
+            for key in others
+        ],
+    )
+    parent = _session(db, aid)
+    opened = _session(db, aid, parent_session_id=parent)
+    child = _session(db, aid, parent_session_id=opened)
+    siblings = {_session(db, aid, parent_session_id=parent) for _ in range(10)}
+    private = _session(
+        db,
+        aid,
+        parent_session_id=opened,
+        session_source_type="flow_execution",
+        session_source_id=str(run.id),
+    )
+    own = dict(flow_id=shared.id, flow_execution_id=ordinary.id)
+    db.execute(
+        insert(models.ApiUsage),
+        [_receipt(aid, others[i % 600], **own) for i in range(RECEIPTS)]
+        # Every member shares this parent. Its receipts must be read once.
+        + [_receipt(aid, parent, **own) for _ in range(200)]
+        + [_receipt(aid, opened, **own), _receipt(aid, private, flow_id=reserved.id)],
+    )
+    db.flush()
+    db.execute(text("ANALYZE api_usage, runtime_session, flow, flow_execution"))
+    db.execute(text("SET LOCAL enable_seqscan = off"))
+    account = db.get(models.Account, aid)
+
+    captured: list[tuple[str, Any]] = []
+
+    def capture(
+        conn: Any, cursor: Any, sql: str, params: Any, ctx: Any, many: bool
+    ) -> None:
+        if sql.lstrip().upper().startswith(("SELECT", "WITH")):
+            captured.append((sql, params))
+
+    connection = db.connection()
+    owner = (test_user.id, reserved.id) if owns_history else None
+    event.listen(connection, "before_cursor_execute", capture)
+    try:
+        with patch.object(agent_settings, "history_owner", return_value=owner):
+            detail = RuntimeSessionExplorerService(db).get_account_session_detail(
+                account=account, runtime_session_id=str(opened), can_view_cost=True
+            )
+    finally:
+        event.remove(connection, "before_cursor_execute", capture)
+
+    assert {UUID(row.id) for row in detail.related_sessions} == {
+        parent,
+        child,
+        *siblings,
+    }
+    plans = [_plan(db, sql, params) for sql, params in captured]
+    # Below one read of the shared parent's receipts per member of the family.
+    for table, limit in (("runtime_session", 500), ("api_usage", 1000)):
+        work = [_read(plan, table) for plan in plans]
+        assert max(work) < limit, (table, work)

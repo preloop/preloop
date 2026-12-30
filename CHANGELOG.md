@@ -829,6 +829,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Opening one session no longer checks every session of the account.** On an
+  account with a built-in agent, the session page decided which sessions are
+  private for the whole account, and could exceed the statement timeout. It now
+  checks only the sessions of that family and their ancestors.
+
 - Failed runs offer Run again directly, and guided fixes can find the repository for earlier CI runs.
 
 - **A review of your own GitHub pull request is now posted.** GitHub refuses
