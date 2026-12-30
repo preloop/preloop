@@ -3336,6 +3336,7 @@ export interface ApprovalRuleContext {
     statements: { kind: string; relations: string[] }[];
   };
   code_inspection?: {
+    reason?: string;
     language?: string;
     argument?: string;
     complete: boolean;

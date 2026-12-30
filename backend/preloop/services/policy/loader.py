@@ -1519,6 +1519,15 @@ class PolicyApplier:
                 self.db, account_id=self.account_id, name=server_def.name
             )
 
+            if server_def.transport == "runner" and (
+                not existing
+                or existing.transport != "runner"
+                or server_def.server_id != existing.id
+                or server_def.runner_id != existing.runner_id
+            ):
+                raise ValueError(
+                    "Register this local server on the runner before applying its policy."
+                )
             if not dry_run and (
                 server_def.connection_mode == "per_member"
                 or (existing and existing.connection_mode == "per_member")
@@ -2316,6 +2325,7 @@ def export_current_policy(
     include_credentials: bool = False,
     *,
     origins: PolicyExportOrigins | None = None,
+    viewer: Any = None,
 ) -> PolicyDocument:
     """Export the current configuration as a policy document.
 
@@ -2323,6 +2333,7 @@ def export_current_policy(
         db: SQLAlchemy database session.
         account_id: The account ID to export from.
         policy_name: Name for the exported policy.
+        viewer: Filter private runner servers from interactive exports.
         origins: Collect the original rows in exported condition order when supplied.
         include_mcp_servers: Whether to include MCP server definitions.
             When True, servers are included but credentials are redacted by default.
@@ -2356,6 +2367,13 @@ def export_current_policy(
         )
         server_defs = []
         for server in mcp_servers:
+            if server.transport == "runner" and not server.runner_id:
+                continue
+            if viewer is not None:
+                from preloop.services.runner_mcp import can_use
+
+                if not can_use(server, viewer):
+                    continue
             if include_credentials and server.connection_mode != "per_member":
                 # Include actual credentials (for internal snapshots/versioning)
                 auth_config = server.auth_config
@@ -2370,6 +2388,11 @@ def export_current_policy(
                     name=server.name,
                     url=server.url,
                     server_id=server.id,
+                    **(
+                        {"runner_id": server.runner_id}
+                        if server.transport == "runner"
+                        else {}
+                    ),
                     tool_prefix=server.tool_prefix,
                     connection_mode=server.connection_mode,
                     agent_key_header=server.agent_key_header,
@@ -2380,10 +2403,16 @@ def export_current_policy(
                 )
             )
     # Inactive servers still own tool configurations and retain their route names.
-    server_name_map = {
-        str(server.id): server.name
-        for server in crud_mcp_server.get_all_by_account(db, account_id=account_id_str)
+    from preloop.services.runner_mcp import can_use
+
+    all_servers = crud_mcp_server.get_all_by_account(db, account_id=account_id_str)
+    hidden = {
+        server.id
+        for server in all_servers
+        if (server.transport == "runner" and not server.runner_id)
+        or (viewer is not None and not can_use(server, viewer))
     }
+    server_name_map = {str(server.id): server.name for server in all_servers}
 
     # Export approval workflows
     policies = crud_approval_workflow.get_multi_by_account(
@@ -2460,6 +2489,8 @@ def export_current_policy(
     tool_defs = []
 
     for config in tool_configs:
+        if config.mcp_server_id in hidden:
+            continue
         # Determine source name
         if config.tool_source == "mcp" and config.mcp_server_id:
             source = server_name_map.get(str(config.mcp_server_id), "mcp")
@@ -2557,6 +2588,18 @@ def export_current_policy(
         from preloop.models.crud import tool_sets
 
         sets = tool_sets.export_policy_sets(db, UUID(account_id_str))
+        if hidden:
+            # Omit whole selections. Exporting a partial set could remove a
+            # deny rule when the policy is applied.
+            hidden_names = {server_name_map[str(key)] for key in hidden}
+            sets = [
+                selection
+                for selection in sets
+                if not any(
+                    route.get("server") in hidden_names
+                    for route in [*selection["members"], *selection["rules"]]
+                )
+            ]
         if sets:
             document_fields["tool_sets"] = sets
         resource_shares = share_section(db, UUID(account_id_str))

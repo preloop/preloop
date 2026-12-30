@@ -1371,6 +1371,8 @@
   update_mcp_server_api_v1_mcp_servers__server_id__put
 - R GET /api/v1/mcp-servers/{server_id}/cases
   read_server_cases_api_v1_mcp_servers__server_id__cases_get content
+- H PUT /api/v1/mcp-servers/{server_id}/runner-access
+  set_runner_access_api_v1_mcp_servers__server_id__runner_access_put
 - P POST /api/v1/mcp-servers/{server_id}/tool-outcomes/apply
   apply_tool_outcomes_api_v1_mcp_servers__server_id__tool_outcomes_apply_post
 - H POST /api/v1/mcp-servers/{server_id}/tool-outcomes/propose
@@ -1679,6 +1681,8 @@
   list_runner_flow_grants_api_v1_runners__runner_id__flow_grants_get plain
 - P POST /api/v1/runners/{runner_id}/flow-grants
   create_runner_flow_grant_api_v1_runners__runner_id__flow_grants_post
+- H POST /api/v1/runners/{runner_id}/mcp
+  register_runner_mcp_api_v1_runners__runner_id__mcp_post
 - P POST /api/v1/runners/{runner_id}/models
   register_runner_model_api_v1_runners__runner_id__models_post
 - W PATCH /api/v1/runners/{runner_id}/scheduling

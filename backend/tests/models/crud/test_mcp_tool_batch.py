@@ -29,6 +29,11 @@ def test_batch_reads_only_selected_account_servers_in_one_query(
         metadata,
         Column("id", models.MCPServer.owner_user_id.type, primary_key=True),
     )
+    Table(
+        "flow_runner",
+        metadata,
+        Column("id", models.FlowRunner.id.type, primary_key=True),
+    )
     server_table = models.MCPServer.__table__.to_metadata(metadata)
     tool_table = models.MCPTool.__table__.to_metadata(metadata)
     # SQLite exercises the ORM's joins/bindings without live database access.

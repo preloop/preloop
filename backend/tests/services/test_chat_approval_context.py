@@ -308,6 +308,11 @@ def test_inspected_requests_precede_arguments_and_respect_redaction() -> None:
     assert rows.index(
         ("Requests", "PUT /zones/demo\nThe code could not be fully read.")
     ) < next(i for i, row in enumerate(rows) if row[0] == "Code")
+    ctx["code_inspection"]["reason"] = "computed call on line 4"
+    _, rows = approval_context(
+        tool_name="execute", tool_args={"code": "snippet"}, rule_context=ctx
+    )
+    assert "Could not read: computed call on line 4." in dict(rows)["Requests"]
     for args, context in [
         ({"_preloop_reference": True}, ctx),
         ({"code": "…"}, {**ctx, "tool_args_redacted": True}),

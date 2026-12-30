@@ -53,7 +53,9 @@ can enable it with `custom_config: {code_inspection: fetch}`.
 5. Check the matched rule, tool sets and configured provider identity. The
    provider may still reject a credential or request at runtime. Data policies
    can hide request details. Try **Unknown method** and verify that the
-   decision is as restrictive as you intended.
+   decision is as restrictive as you intended. If inspection stops early,
+   **Detected in source** gives the first reason and a line number when
+   available. Check that line even if every listed request is a GET.
 
 Here the saved policy requires approval for the entire script. Preloop
 cannot confirm the shared sign-in, so the overall result remains uncertain.
@@ -89,10 +91,39 @@ are omitted. A literal GET, HEAD or OPTIONS with a response-derived segment
 keeps its static prefix and remains a read. For example, after a GET to
 `/accounts`, a GET to `/accounts/${id}/storage/kv/namespaces` is reported as
 `GET /accounts/{…}/storage/kv/namespaces`. A PUT to that path remains a write.
-The inspector follows ordinary operations on response data, including
-`result.map(zone => zone.name)` and `result.map(zone => Boolean(zone.id))`.
-It checks callback bodies and arguments for further calls. Shadowing a built-in
-or calling an unknown function requires review under the reads preset.
+The inspector follows ordinary operations on response data. This example
+can run under **Reads run, writes need approval**. It lists zones, defaults
+to an empty list and builds a local result object.
+
+```javascript
+async () => {
+  const plans = {};
+  try {
+    const r = await cloudflare.request({ method: "GET", path: "/zones" });
+    for (const zone of r.result ?? []) {
+      plans[zone.name] = zone.plan?.name;
+    }
+    return plans;
+  } catch (error) {
+    return String(error).slice(0, 300);
+  }
+}
+```
+
+A local object or array created with `const` can collect results using
+property names, response fields or array indices. The inspector follows
+`|| []`, `?? []`, common string and array methods such as `trim`, `filter`
+and `map`, and conversions with `String`, `Number`, `Boolean` and
+`JSON.stringify`. It checks callback bodies and arguments for additional
+calls. For `fetch`, it also follows `response.json()` and `response.text()`.
+
+Keep request options in a separate, unchanged literal. Changing options
+through an alias, using a computed call, passing results to an unknown
+function or shadowing a built-in requires review. The inspector also holds
+indirect writes, prototype access, getters, setters, proxies and custom
+conversion hooks. If it cannot establish where an object or key came from,
+it asks for review under the reads preset.
+
 The fetch profile has no trusted API origin. An absolute fetch URL
 therefore requires review under the reads-and-writes preset, even for GET.
 Use a root-relative path for a request to the injected API. When a tool has no inspection profile, conditions using `code`
@@ -101,9 +132,11 @@ match deny and approval rules and skip allow rules.
 ## What the reviewer sees
 
 The approval and its chat message list the requests the inspector found. An
-incomplete reading is labeled **could not be fully read**. The policy decision
-audit includes the same methods and paths. Argument redaction and
-reference-only storage also withhold the derived request list.
+incomplete reading includes a short reason such as **Could not read: computed
+call on line 7.** Line numbers start at one in the submitted script. The reason
+omits source text, including variable names and argument values. The policy
+decision audit includes the same methods and paths. Argument redaction and
+reference-only storage also withhold the derived request list and reason.
 
 Inspection reads what the code says it will call. It resolves string constants,
 templates and direct calls through supported clients. Indirect calls, dynamic
