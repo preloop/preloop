@@ -47,7 +47,7 @@ from sqlalchemy.orm import Session
 
 from .agent_read_world import NOT_EXERCISED, PATH, QUERY, shared_ids
 from .test_agent_acting import Desk, _flow
-from .test_agent_injection import build_rig
+from .agent_test_support import build_rig
 
 # What each member typed, or what was written from it. One marker per place.
 TYPED = (

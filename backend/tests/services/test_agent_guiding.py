@@ -52,7 +52,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import OperationalError
 
 from .test_agent_acting import SECRET, Desk, _flow, desk  # noqa: F401
-from .test_agent_injection import CANARY, INJECTION, PAUSE
+from .agent_test_support import CANARY, INJECTION, PAUSE
 
 GUIDE = "preloop_guide"
 LOOKUP = "preloop_lookup"

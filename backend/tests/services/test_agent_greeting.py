@@ -16,7 +16,7 @@ from preloop.models.crud import flow_conversation as threads
 from preloop.services import agent_openers, agent_request, agent_workspace
 from preloop.services.flow_trigger_service import FlowTriggerService
 
-from tests.services.test_agent_injection import (  # noqa: F401 - fixture import
+from tests.services.agent_test_support import (  # noqa: F401 - fixture import
     Fixture,
     rig,
 )

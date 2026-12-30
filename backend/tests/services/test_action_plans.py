@@ -10,7 +10,7 @@ from fastmcp.exceptions import ToolError
 from preloop.models.crud import action_plan, flow_conversation as threads
 from preloop.tools.builtin_defs import CODE_MODE, CALL_OPERATION
 from preloop.tools.code_mode import parse
-from tests.services.test_agent_injection import Fixture, PAUSE, INVITE, INJECTION, rig  # noqa: F401
+from tests.services.agent_test_support import Fixture, PAUSE, INVITE, INJECTION, rig  # noqa: F401
 from tests.services.test_agent_panel import _flow, _undo, panel as panel_fixture
 
 # Reuse the hosted fixture without duplicating its runtime and permission setup.

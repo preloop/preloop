@@ -36,7 +36,7 @@ from preloop.services.contribution_adapters import (
 )
 from preloop.services.contribution_run import Resources
 from preloop.services.contribution_status import Delivery
-from tests.services.test_agent_injection import Fixture
+from tests.services.agent_test_support import Fixture
 
 BASE = "/api/v1/contribution"
 LOGIN = "octo-person"

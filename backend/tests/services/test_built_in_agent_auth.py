@@ -37,7 +37,7 @@ from preloop.services.model_gateway_errors import ModelGatewayAPIError
 from preloop.services.model_runtime_resolver import effective_gateway_alias
 
 from tests.endpoints.test_session_saved_search_api import _colleague
-from tests.services.test_agent_injection import Fixture, rig  # noqa: F401
+from tests.services.agent_test_support import Fixture, rig  # noqa: F401
 
 CHAT = "/openai/v1/chat/completions"
 MCP = "/mcp/v1"

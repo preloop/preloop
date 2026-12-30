@@ -6,7 +6,7 @@ from preloop.models.crud import flow_conversation as threads
 from preloop.schemas.flow_conversation import RuntimeTurnUpdate
 from preloop.services.agent_tool_text import usable, without_calls
 
-from tests.services.test_agent_injection import (  # noqa: F401 - fixture import
+from tests.services.agent_test_support import (  # noqa: F401 - fixture import
     Fixture,
     rig,
 )
