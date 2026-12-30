@@ -56,7 +56,11 @@ export interface PlatformReviewRecord {
     | string;
   reason: string | null;
   head_sha: string | null;
-  review: 'posted' | 'skipped' | null | string;
+  /**
+   * `incomplete`: the reviewer could not finish, and what it found was posted
+   * as a comment that says so. It is not a review and never `posted`.
+   */
+  review: 'posted' | 'incomplete' | 'skipped' | null | string;
   review_id: string | null;
   review_action: string | null;
   review_reason: string | null;
@@ -424,10 +428,26 @@ export interface PublicationSummary {
   detail: string;
 }
 
+/** True when the publication ended with a comment marked as incomplete. */
+function postedAsIncomplete(record: PlatformReviewRecord): boolean {
+  return (
+    record.review === 'incomplete' &&
+    ['status_only', 'skipped'].includes(record.status)
+  );
+}
+
 /** One chip and one sentence for a publication record. */
 export function publicationSummary(
   record: PlatformReviewRecord
 ): PublicationSummary {
+  if (postedAsIncomplete(record)) {
+    return {
+      label: 'Posted as incomplete',
+      variant: 'warning',
+      detail:
+        'The reviewer could not finish. What it found is on the pull request, marked as incomplete. It does not count as a review.',
+    };
+  }
   switch (record.status) {
     case 'pending':
       return {
@@ -492,7 +512,11 @@ export function publicationSummary(
 /** True when a publish call could change something. */
 export function canPublishAgain(record: PlatformReviewRecord): boolean {
   // `posted` and `status_only` are final: the server changes nothing for them.
-  return !['publishing', 'posted', 'status_only'].includes(record.status);
+  // Neither does it for a comment marked as incomplete.
+  return (
+    !postedAsIncomplete(record) &&
+    !['publishing', 'posted', 'status_only'].includes(record.status)
+  );
 }
 
 /** The posting mode a stored block means. */

@@ -20,6 +20,7 @@ from preloop.services.managed_credentials import tracker_credential_source
 from preloop.services.review_publication import is_review_start_notice
 from preloop.sync.trackers import create_tracker_client
 from preloop.sync.exceptions import TrackerPermissionError, TrackerResponseError
+from preloop.utils.platform_review_marker import is_incomplete_platform_review
 from sqlalchemy.orm import Session
 
 # Bounded diagnostic tail kept per failing job. Traces are untrusted task data,
@@ -695,6 +696,8 @@ class FeedbackProvider:
                 or item.get("system")
                 or (item.get("resolvable") and item.get("resolved"))
                 or PARK_NOTICE_MARKER in str(item.get("body") or item.get("note") or "")
+                # Provisional findings of an incomplete review start no repair.
+                or is_incomplete_platform_review(item)
             ):
                 continue
             if actor.get("type") == "Bot" or actor.get("bot"):

@@ -23,7 +23,8 @@ const ACTION_LABELS: Record<string, string> = {
 /**
  * What Preloop posted on the pull request for one execution.
  *
- * Renders the execution's `platform_review` record: posted, skipped (for
+ * Renders the execution's `platform_review` record: posted, posted as
+ * incomplete (the reviewer could not finish; not a review), skipped (for
  * example because the head moved) or failed with the reason, with links to
  * the review and the commit that carries the status. "Publish again" calls
  * `POST /flows/executions/{id}/platform-review` and is drawn only when
@@ -210,8 +211,11 @@ export class ExecutionPlatformReview extends LitElement {
   }
 
   private renderReview(record: PlatformReviewRecord) {
-    if (record.review === 'posted') {
-      const label = `Posted as a ${ACTION_LABELS[record.review_action || 'comment'] ?? record.review_action}`;
+    if (record.review === 'posted' || record.review === 'incomplete') {
+      const label =
+        record.review === 'incomplete'
+          ? 'Posted as incomplete, not counted as a review'
+          : `Posted as a ${ACTION_LABELS[record.review_action || 'comment'] ?? record.review_action}`;
       return record.review_url
         ? html`<a
             href=${record.review_url}

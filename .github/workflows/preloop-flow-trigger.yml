@@ -283,13 +283,15 @@ jobs:
           # A completed review of this exact head is the durable dedup receipt.
           # Inline replies also create COMMENTED reviews under the bot identity,
           # but with an empty body. Those are discussion, not a review verdict.
+          # Nor is a comment that marks itself as an incomplete review.
           # Only this bot counts.
           reviewed_heads=$("${GH_BIN:-gh}" api --paginate "repos/$GH_REPO/pulls/$PR_NUMBER/reviews" --jq '
             .[] | select(
               .user.login == "preloop[bot]" and
               (.state == "APPROVED" or .state == "CHANGES_REQUESTED" or
                 (.state == "COMMENTED" and
-                  ((.body // "") | test("[^[:space:]]"))))
+                  ((.body // "") | test("[^[:space:]]") and
+                    (test("^<!-- preloop-platform-review v1 [^<>]* outcome=incomplete -->") | not))))
             ) | .commit_id')
           if [ "$GITHUB_EVENT_NAME" = workflow_run ]; then
             # The CI run records the PR head but omits the original PR action.

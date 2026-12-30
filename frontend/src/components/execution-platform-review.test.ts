@@ -72,6 +72,24 @@ describe('execution-platform-review', () => {
   const q = (element: Element, selector: string): any =>
     element.shadowRoot!.querySelector(selector);
 
+  it('links a review posted as incomplete without calling it a review', async () => {
+    const element = await mount(
+      record({
+        status: 'status_only',
+        reason: 'run_not_succeeded',
+        review: 'incomplete',
+        commit_status: 'error',
+      })
+    );
+    expect(q(element, 'sl-badge').textContent).to.contain(
+      'Posted as incomplete'
+    );
+    const link = q(element, '[data-link="review"]');
+    expect(link.href).to.equal(record().review_url);
+    expect(link.textContent).to.contain('not counted as a review');
+    expect(q(element, '[data-action="publish"]')).to.equal(null);
+  });
+
   it('renders the source of each admitted review', async () => {
     const eventRun = await mount(record({ source: 'tracker_event' }));
     expect(q(eventRun, '[data-source]').textContent.trim()).to.equal(
