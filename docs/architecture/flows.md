@@ -1032,11 +1032,12 @@ executions bound to the conversation. See the [API and lifecycle guide](../guide
 The built-in agent uses a server-marked OpenCode flow. It starts disabled.
 The operator enables `PRELOOP_AGENT` and sets `PRELOOP_AGENT_ROLLOUT` to
 `internal` (the default, superusers), `opt-in` (administrators in the comma-separated
-`PRELOOP_AGENT_ACCOUNTS` list), `admins`, or `all` (every active member of an
-active account). Unknown values admit nobody. Only the New console offers
-chat. The account needs one visible default language model on the gateway and
-direct upload for hosted checkpoints. A model that the deployment pays for also
-needs a price and a positive daily USD cap. Until an account admin sets one,
+`PRELOOP_AGENT_ACCOUNTS` list), `admins`, `selected` (admins plus listed members),
+or `all` (every active member of an active account). Unknown values admit nobody.
+Only the New console offers chat. The account needs one visible default
+language model on the gateway and direct upload for hosted checkpoints. A model
+that the deployment pays for also needs a price and a positive daily USD cap.
+Until an account admin sets one,
 each person starts with $1.00 a day on such a model, or with
 `PRELOOP_AGENT_DAILY_USD` when the operator set it. Neither amount is ever
 applied to a model on the account's own key: it is not capped, whatever the
@@ -1051,7 +1052,32 @@ creates neither. An explicit account setting always wins, including an admin's
 decision to turn the agent off. Without this option, admins enable the agent
 in account settings.
 
-In the `all` rollout, the panel authorizes the person's own conversation on
+For a limited pilot, keep the account opt-in and use these instance settings
+with synthetic IDs replaced by the intended membership IDs.
+
+```sh
+PRELOOP_AGENT_ROLLOUT=selected
+PRELOOP_AGENT_USER_IDS=00000000-0000-4000-8000-000000000001,00000000-0000-4000-8000-000000000002
+```
+
+1. In the intended account, an administrator with `view_users` can request
+   `GET /api/v1/users` with their signed-in session. Page with `skip` and
+   `limit` as needed. Verify each member and copy the immutable `users[].id`.
+   The same person has a different user ID in each account.
+2. Use exact lowercase, hyphenated UUIDs separated by commas. Surrounding
+   whitespace is ignored. Blank or malformed entries, emails, SSO subjects
+   and wildcards grant nothing. An empty or unset list leaves the existing
+   owners, admins and superusers eligible. Other modes ignore this list.
+   New ordinary members, including SSO signups, need explicit selection.
+3. Check the model payer and daily limit before enabling Chat. Each additional
+   member can incur spend. The limit is per person and account-key usage
+   is uncapped. Apply the same settings to every API and worker process,
+   restart them all, then verify access with a listed and an unlisted member.
+4. To revoke access, remove the membership ID and restart the same processes.
+   Return to `admins` to end the pilot. Removal does not revoke administrator
+   access, erase history or undo charges for requests already sent.
+
+In both `selected` and `all`, the panel authorizes the person's own conversation on
 that bound host independently of ordinary flow and session permissions.
 The worker rechecks the owner and execution binding. Session history keeps
 its separate read checks, and tools still run with the person's own access.

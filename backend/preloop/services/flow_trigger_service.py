@@ -1879,7 +1879,7 @@ class FlowTriggerService:
 
         from preloop.services import builtin_conversation as agent
 
-        if getattr(flow, "builtin_agent", False) is True and agent.everyone():
+        if getattr(flow, "builtin_agent", False) is True and agent.private_rollout():
             if not isinstance(precreated_execution, models.FlowExecution):
                 raise PermissionError("Private conversation required.")
             await run_db_off_loop(
@@ -4006,7 +4006,7 @@ class FlowTriggerService:
             )
         # Private admission is checked below against the locked, starting
         # conversation. No caller-supplied event field can select this path.
-        private = builtin and agent.everyone()
+        private = builtin and agent.private_rollout()
         if not private:
             await self._authorize_flow_run(flow, authorization_context)
 
