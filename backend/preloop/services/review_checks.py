@@ -18,6 +18,11 @@ from preloop.models import models
 from preloop.models.crud import crud_account, crud_tracker, review_scope
 from preloop.models.crud.tracker import visible_project
 from preloop.schemas.ai_model_pricing import AIModelPricingResponse
+from preloop.schemas.ci_execution import (
+    CiReviewBinding,
+    ci_review_event,
+    parse_stored_review_binding,
+)
 from preloop.services import effective_access as access
 from preloop.services.action_catalogue import definitions
 from preloop.services.flow_execution_limits import parse_execution_limits
@@ -266,6 +271,32 @@ async def _metadata(client: Any, kind: str, repo: str, number: str) -> dict[str,
     }
 
 
+def _matches_ci_repository(
+    binding: CiReviewBinding,
+    flow: models.Flow,
+    event: dict[str, Any],
+) -> bool:
+    """Check a server-owned CI snapshot against the current dedicated clone."""
+    config = flow.git_clone_config or {}
+    repositories = config.get("repositories") or []
+    if not isinstance(repositories, list) or len(repositories) != 1:
+        return False
+    repo = repositories[0]
+    return (
+        binding.flow_id == flow.id
+        and binding.account_id == flow.account_id
+        and flow.trigger_event_source
+        in (None, "", "manual", "webhook", str(binding.tracker_id))
+        and flow.trigger_project_ids == [str(binding.project_id)]
+        and config.get("enabled") is True
+        and isinstance(repo, dict)
+        and repo.get("tracker_id") == str(binding.tracker_id)
+        and repo.get("project_id") == str(binding.project_id)
+        and not repo.get("repository_url")
+        and all(event.get(k) == v for k, v in ci_review_event(binding).items())
+    )
+
+
 async def repair_check(
     db: Session,
     user: models.User,
@@ -275,6 +306,7 @@ async def repair_check(
     *,
     check: str,
     target_issues: list[str] | None,
+    stored_binding: Any,
 ) -> dict[str, Any]:
     """Verify the original tracked destination and return safe, digestible evidence."""
     from preloop.api.common import get_tracker_client
@@ -355,11 +387,20 @@ async def repair_check(
         blockers.append("Ask a tracker owner to verify the original repository.")
         return result
     stale = "The original repository or pull request changed. Wait for a fresh event."
-    try:
-        tid = UUID(str(flow.trigger_event_source))
-    except ValueError:
-        blockers.append("This flow has no repository tracker. Connect one first.")
-        return result
+    binding = parse_stored_review_binding(stored_binding) if stored_binding else None
+    if isinstance(binding, CiReviewBinding):
+        # Restricted CI selects the dedicated clone, independently of webhook
+        # filters. The event alone cannot opt into this path.
+        if not _matches_ci_repository(binding, flow, event):
+            blockers.append(stale)
+            return result
+        tid = binding.tracker_id
+    else:
+        try:
+            tid = UUID(str(flow.trigger_event_source))
+        except ValueError:
+            blockers.append("This flow has no repository tracker. Connect one first.")
+            return result
     if event.get("tracker_id") and str(event["tracker_id"]) != str(tid):
         blockers.append(stale)
         return result
@@ -407,7 +448,11 @@ async def repair_check(
         if event.get("project_id") and str(event["project_id"]) != str(pid):
             blockers.append(stale)
             return result
-        if event_type and event_type not in (flow.trigger_event_types or []):
+        if (
+            not isinstance(binding, CiReviewBinding)
+            and event_type
+            and event_type not in (flow.trigger_event_types or [])
+        ):
             blockers.append("This event is no longer selected. Wait for a fresh event.")
             return result
     else:

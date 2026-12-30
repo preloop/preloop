@@ -6450,6 +6450,7 @@ def _check_repair(
     db: Session,
     user: User,
     flow: models.Flow,
+    original: models.FlowExecution,
     trigger: Dict[str, Any],
     body: RepairPreviewRequest,
     blockers: List[str],
@@ -6475,6 +6476,7 @@ def _check_repair(
             blockers,
             check=body.check,
             target_issues=findings if verify else None,
+            stored_binding=original.ci_review_binding,
         )
     )
 
@@ -6623,7 +6625,9 @@ def preview_run_repair(
     except HTTPException as exc:
         blockers.append(str(exc.detail))
     notes: List[str] = []
-    evidence = _check_repair(db, current_user, flow, trigger, body, blockers, notes)
+    evidence = _check_repair(
+        db, current_user, flow, original, trigger, body, blockers, notes
+    )
     can_save = has_permission(current_user, "edit_flows", db)
     if changes and not can_save:
         blockers.append("Saving this change needs flow edit access.")
@@ -6803,7 +6807,7 @@ def apply_run_repair(
         original, manual_repair=not changes and _controller_retry(original)
     )
     blockers: List[str] = []
-    evidence = _check_repair(db, current_user, flow, trigger, body, blockers)
+    evidence = _check_repair(db, current_user, flow, original, trigger, body, blockers)
     if blockers:
         raise HTTPException(status_code=409, detail=blockers[0])
     revision = int(getattr(flow, "config_revision", 0) or 0)
@@ -6916,7 +6920,9 @@ def apply_run_repair(
             raise PermissionError("Run access was revoked.")
         if changes and (evidence["target"] or body.check == "signin"):
             after: list[str] = []
-            confirmed = _check_repair(db, current_user, flow, trigger, body, after)
+            confirmed = _check_repair(
+                db, current_user, flow, original, trigger, body, after
+            )
             if after or confirmed != evidence:
                 raise PermissionError(after[0] if after else REPAIR_STALE)
         if not has_permission(current_user, "execute_flows", db) or not filter_viewable(

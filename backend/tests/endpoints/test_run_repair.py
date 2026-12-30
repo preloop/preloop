@@ -945,3 +945,85 @@ def test_retry_routes_require_execute(
         assert _apply(client, run, plan).status_code == 403
     assert all(call.args[2] == "execute_flows" for call in check.call_args_list)
     assert not starter.calls
+
+
+@pytest.mark.parametrize("kind", ["github", "gitlab"])
+@pytest.mark.parametrize("source", ["tracker", "webhook", None])
+def test_restricted_ci_repair(
+    client: TestClient,
+    db_session: Session,
+    flow: models.Flow,
+    test_user: models.User,
+    starter: _Starter,
+    kind: str,
+    source: str | None,
+) -> None:
+    """A synthetic update is independent of the webhook's opened-only filter."""
+    from unittest.mock import AsyncMock
+
+    from preloop.schemas.ci_execution import CiReviewBinding, ci_review_event
+    from tests.endpoints.test_review_setup import _project, _tracker
+
+    tracker = _tracker(db_session, test_user, kind)
+    project = _project(db_session, tracker)
+    binding = CiReviewBinding.model_validate(
+        {
+            "version": 1,
+            "flow_id": flow.id,
+            "account_id": test_user.account_id,
+            "principal_id": uuid.uuid4(),
+            "key_id": uuid.uuid4(),
+            "tracker_id": tracker.id,
+            "tracker_type": kind,
+            "tracker_url": tracker.url,
+            "project_id": project.id,
+            "repository_identifier": project.identifier,
+            "repository_slug": project.slug,
+            "provider_pr_id": "71",
+            "pr_number": 7,
+            "head_sha": "a" * 40,
+            "base_branch": "main",
+        }
+    )
+    flow.trigger_event_source = str(tracker.id) if source == "tracker" else source
+    flow.trigger_project_ids = [str(project.id)]
+    github = kind == "github"
+    flow.trigger_event_types = [
+        "pull_request_opened" if github else "merge_request_opened"
+    ]
+    flow.allowed_mcp_tools = ["get_pull_request", "update_pull_request"]
+    repo = {"project_id": str(project.id), "tracker_id": str(tracker.id)}
+    flow.git_clone_config = {"enabled": True, "repositories": [repo]}
+    run = crud_flow_execution.create(
+        db_session,
+        obj_in=FlowExecutionCreate(
+            flow_id=flow.id,
+            status="FAILED",
+            trigger_event_details=ci_review_event(binding),
+            ci_review_binding=binding.model_dump(mode="json"),
+        ),
+    )
+    db_session.flush()
+    adapter = AsyncMock()
+    method = adapter.get_pull_request if github else adapter.get_merge_request
+    suffix = "pull" if github else "-/merge_requests"
+    method.return_value = {
+        "url": f"https://example.com/{project.slug}/{suffix}/7",
+        "head_sha": binding.head_sha,
+        "state": "open",
+        "target_branch": "main",
+    }
+    changes = {"prompt_template": "updated"}
+    with patch(
+        "preloop.api.common.get_tracker_client", AsyncMock(return_value=adapter)
+    ):
+        plan = _preview(client, run, changes)
+        assert plan["can_retry"], plan["blockers"]
+        assert _apply(client, run, plan, changes).json()["child_execution_id"]
+        flow.git_clone_config = {
+            "enabled": True,
+            "repositories": [{**repo, "tracker_id": str(uuid.uuid4())}],
+        }
+        db_session.flush()
+        assert not _preview(client, run, {"prompt_template": "another"})["can_retry"]
+        assert _preview(client, run)["can_retry"]
