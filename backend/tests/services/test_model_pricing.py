@@ -1435,6 +1435,7 @@ def test_cached_price_inheritance(cached_rate: float | None, expected: float) ->
 @pytest.mark.parametrize(
     "usage",
     [
+        {"input_tokens": 0},
         {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
         {
             "input_tokens": 0,

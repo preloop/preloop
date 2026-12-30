@@ -506,10 +506,10 @@ def _estimate_litellm_cost(
     # including when repricing, without discarding real cache usage.
     if (
         usage_details
-        and usage_details.get("total_tokens") == 0
         and not any(
             usage_details.get(key)
             for key in (
+                "total_tokens",
                 "prompt_tokens",
                 "completion_tokens",
                 "input_tokens",
