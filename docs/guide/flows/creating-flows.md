@@ -677,8 +677,8 @@ Submodule "libs/codec": checked out 1f0c9e7a2b44 from github.com/acme/codec; the
 Submodule "libs/fonts": NOT fetched: this run may not use github.com/example/fonts. To fetch it, add the repository to the flow's repositories. ...
 ```
 
-When a pull request moves a submodule, its previous commit is fetched as well,
-so `git -C libs/codec diff <old> <new>` shows the change.
+When a pull request moves a submodule, nested ones included, its previous
+commit is fetched as well, so `git -C libs/codec diff <old> <new>` shows the change.
 
 Limits: 20 submodules, 512 MiB each and 1 GiB together, two minutes per fetch
 and five minutes in total. Each is fetched without history; run
@@ -689,7 +689,10 @@ command uses the URL in the change and the run's git credential, so use it
 only where you trust everyone who can open a pull request.
 
 Persistent agents and private runners that use a host profile do not check out
-submodules.
+submodules. A flow started from an issue tracker through a repository binding
+may use only the bound repository, so its other submodules stay empty. To fetch
+them, list the bound repository and the submodule repositories in the flow's
+repositories instead.
 
 ---
 

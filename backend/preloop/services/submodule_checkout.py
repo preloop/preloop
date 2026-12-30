@@ -420,7 +420,8 @@ class Checkout:
             root: Checked-out repository.
             git_dir: Its git directory.
             url: Its allowed URL, which relative submodule URLs start from.
-            base: Commit or ref the change is compared with, when known.
+            base: Commit or ref the change is compared with, when known. For
+                a nested repository it is the commit its parent used before.
             depth: Nesting level of the submodules handled here.
         """
         try:
@@ -430,8 +431,9 @@ class Checkout:
             print(f"Submodules of {label(parse_remote(url))}: NOT fetched: {reason}.")
             return
         names = [name for name, _, _ in entries]
-        merge_base = None
-        if entries and base:
+        # A nested repository is fetched without history and has no merge base.
+        merge_base = base if depth > 1 else None
+        if entries and base and depth == 1:
             try:
                 merge_base = (
                     self.git(f"--git-dir={git_dir}", "merge-base", base, "HEAD")
@@ -496,7 +498,7 @@ class Checkout:
                 )
                 print(f"Submodule {where}: NOT fetched: {reason}.", flush=True)
                 continue
-            previous = ""
+            previous, nested_base = "", None
             old = self.recorded(git_dir, merge_base, path) if merge_base else None
             if old and old != commit:
                 try:
@@ -505,6 +507,7 @@ class Checkout:
                         f"--git-dir={module}", "update-ref", "refs/preloop/base", old
                     )
                     previous = f"; the base commit {old[:12]} is available there too"
+                    nested_base = old
                 except (SubmoduleError, OSError, subprocess.SubprocessError):
                     previous = f"; its base commit {old[:12]} could not be fetched"
             self.bytes += tree_bytes(module)
@@ -513,7 +516,7 @@ class Checkout:
                 f"{label(remote)}{previous}.",
                 flush=True,
             )
-            self.run(target, module, entry["url"], depth=depth + 1)
+            self.run(target, module, entry["url"], nested_base, depth + 1)
 
     def register(self, config: Path, name: str, url: str) -> None:
         """Tell the parent about the submodule, with the allowed URL."""

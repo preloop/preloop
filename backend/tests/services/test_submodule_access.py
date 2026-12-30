@@ -17,6 +17,7 @@ from preloop.services.read_only_review import prepare_read_only_review
 from preloop.services.submodule_access import (
     ACCESS_ENV,
     CONTEXT_KEY,
+    MAX_ACCESS_BYTES,
     MAX_CONNECTED_PROJECTS,
     access_env,
     checkout_shell,
@@ -80,6 +81,7 @@ class Review:
                 ],
             },
         )
+        self.gitlink = True
         #: ``(slug, path, ref)`` the contents API was asked for.
         self.reads: list[tuple[str, str, str]] = []
         self.files = {
@@ -102,8 +104,12 @@ class Review:
         if path == ".gitmodules":
             text = self.files.get((slug, ref))
             return httpx.Response(200, text=text) if text else httpx.Response(404)
-        assert (slug, path, ref) == ("team/app", "libs/lib", BASE)
-        return httpx.Response(200, json={"type": "submodule", "sha": LIB})
+        links = {("team/app", "libs/lib", BASE): LIB, ("team/lib", "deep", LIB): HEAD}
+        if not self.gitlink:
+            return httpx.Response(200, json=[{"type": "file", "path": path}])
+        return httpx.Response(
+            200, json={"type": "submodule", "sha": links[(slug, path, ref)]}
+        )
 
     async def prepare(self) -> tuple[dict[str, Any], list[str]]:
         minted: list[str] = []
@@ -163,7 +169,9 @@ async def test_review_leases_only_listed_submodules_of_the_base_commit() -> None
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", ["fork", "dedicated", "no_base", "private", "refused"])
+@pytest.mark.parametrize(
+    "case", ["fork", "dedicated", "no_base", "private", "refused", "stale"]
+)
 async def test_review_runs_without_submodules_when_none_may_be_leased(
     case: str,
 ) -> None:
@@ -179,13 +187,15 @@ async def test_review_runs_without_submodules_when_none_may_be_leased(
     elif case == "private":
         review.flow.runner_pool = "office"
         review.flow.agent_config = {"host_exec_profile": "codex"}
+    elif case == "stale":  # .gitmodules names a path that is no submodule.
+        review.gitlink = False
     else:
         review.refused = {"team/lib"}
     context, minted = await review.prepare()
     assert minted == ["team/app"]
     assert context[CONTEXT_KEY]["repositories"] == []
     assert context[CONTEXT_KEY]["advice"] == ("fork" if case == "fork" else "read_only")
-    assert (review.reads == []) == (case != "refused")
+    assert (review.reads == []) == (case not in {"refused", "stale"})
 
 
 @pytest.mark.asyncio
@@ -413,6 +423,27 @@ def test_environment_masks_the_token_and_stays_below_the_string_limit() -> None:
     assert document["repositories"][0] == {"url": url, "credential": 0}
     assert access_env([(url, None)], {}) == {}
     assert len(document["credentials"]) == 2
+
+
+def test_environment_lists_a_repository_once_and_counts_every_token() -> None:
+    def url(index: int) -> str:
+        return f"https://github.com/team/{index}.git"
+
+    cloned = [(url(n), GitCredential(url(n), "bot", f"own-{n}")) for n in range(3)]
+    extra = [
+        {"url": url(n), "username": "bot", "token": f"{n}-" + "t" * 900}
+        for n in range(300)
+    ]
+    env = access_env(cloned, {CONTEXT_KEY: {"repositories": extra}})
+    document = json.loads(env[ACCESS_ENV])
+    urls = [item["url"] for item in document["repositories"]]
+    assert len(urls) == len(set(urls)) > 3
+    assert MAX_ACCESS_BYTES - 1100 < len(env[ACCESS_ENV]) <= MAX_ACCESS_BYTES
+    tokens = [
+        document["credentials"][item["credential"]]["token"]
+        for item in document["repositories"]
+    ]
+    assert tokens[:3] == ["own-0", "own-1", "own-2"] and tokens[3].startswith("3-")
 
 
 def test_checkout_shell_is_small_and_isolated() -> None:

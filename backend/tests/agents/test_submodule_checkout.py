@@ -607,6 +607,43 @@ def test_pull_request_bump_offers_the_base_commit_too(
     assert "+two" in git(run.root, "diff", "--submodule=diff", "origin/main", "HEAD")
 
 
+def test_nested_bump_offers_the_base_commit_at_every_level(
+    host: Host, tmp_path: Path
+) -> None:
+    names = ("last", "deep", "lib", "app")
+    last, deep, lib, app = (host.repository(f"team/{name}") for name in names)
+    old, new = [git(last, "rev-parse", "HEAD")], []
+    for parent, child in ((deep, "last"), (lib, "deep"), (app, "lib")):
+        link(parent, child, f"../{child}.git", old[-1])
+        old.append(commit_index(parent))
+    (last / "file.txt").write_text("two\n")
+    new.append(host.commit(last))
+    git(app, "checkout", "-q", "-b", "bump")
+    for parent, child in ((deep, "last"), (lib, "deep"), (app, "lib")):
+        git(parent, "update-index", "--cacheinfo", f"160000,{new[-1]},{child}")
+        new.append(commit_index(parent))
+    run = launch(
+        host,
+        tmp_path,
+        {"repository_url": f"{host.url}/team/app.git"},
+        access=[allowed(f"{host.url}/team/{name}.git") for name in names[:3]],
+        trigger={
+            "payload": {
+                "pull_request": {
+                    "number": 1,
+                    "head": {"sha": new[-1], "ref": "bump"},
+                    "base": {"ref": "main"},
+                }
+            }
+        },
+    )
+    assert run.code == 0, run.log + run.errors
+    for commit in old[:3]:
+        assert f"base commit {commit[:12]} is available" in run.log
+    nested = run.root / "lib/deep/last"
+    assert "+two" in git(nested, "diff", old[0], new[0])
+
+
 def review_context(host: Host, base: str, head: str, access: list[Any]) -> dict:
     url = f"{host.url}/team/app.git"
     return {

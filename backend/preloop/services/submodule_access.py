@@ -114,6 +114,9 @@ def access_env(
 ) -> dict[str, str]:
     """Render the allowed repositories for the container environment.
 
+    A repository is listed once, with the credential it is cloned with. The
+    list is cut before the value reaches ``MAX_ACCESS_BYTES``.
+
     Args:
         cloned: Credential-free URL and credential of every repository the
             run clones. The checkout step always allows these, so one without
@@ -125,34 +128,43 @@ def access_env(
     """
     secrets: list[dict[str, str]] = []
     repositories: list[dict[str, Any]] = []
+    seen: set[str] = set()
 
-    def add(url: str, username: str, token: str | None) -> None:
-        entry: dict[str, Any] = {"url": strip_url_credentials(url)}
-        if token:
-            secret = {"username": username, "token": token}
-            if secret not in secrets:
-                secrets.append(secret)
-            entry["credential"] = secrets.index(secret)
-        repositories.append(entry)
+    def render(value: Any) -> str:
+        return json.dumps(value, separators=(",", ":"))
 
-    for url, credential in cloned:
-        if credential:
-            add(url, credential.username, credential.token)
-    size = 0
-    for extra in (context.get(CONTEXT_KEY) or {}).get("repositories") or []:
-        size += len(extra["url"]) + 32
-        if size > MAX_ACCESS_BYTES:
+    wanted = [
+        (url, credential.username, credential.token)
+        for url, credential in cloned
+        if credential
+    ] + [
+        (extra["url"], extra.get("username") or "", extra.get("token"))
+        for extra in (context.get(CONTEXT_KEY) or {}).get("repositories") or []
+    ]
+    size = len(render({"repositories": [], "credentials": []}))
+    for raw_url, username, token in wanted:
+        url = strip_url_credentials(raw_url)
+        if url in seen:
+            continue
+        entry: dict[str, Any] = {"url": url}
+        secret = {"username": username, "token": token} if token else None
+        added = 0
+        if secret is not None:
+            known = secret in secrets
+            entry["credential"] = secrets.index(secret) if known else len(secrets)
+            added = 0 if known else len(render(secret)) + 1
+        added += len(render(entry)) + 1
+        if size + added > MAX_ACCESS_BYTES:
             logger.warning("Submodule repository list cut at the size limit")
             break
-        add(extra["url"], extra.get("username") or "", extra.get("token"))
+        size += added
+        seen.add(url)
+        repositories.append(entry)
+        if secret is not None and secret not in secrets:
+            secrets.append(secret)
     if not repositories:
         return {}
-    return {
-        ACCESS_ENV: json.dumps(
-            {"repositories": repositories, "credentials": secrets},
-            separators=(",", ":"),
-        )
-    }
+    return {ACCESS_ENV: render({"repositories": repositories, "credentials": secrets})}
 
 
 @lru_cache(maxsize=1)
@@ -269,10 +281,15 @@ async def _mint_for_base(
             remote = resolve_remote(f"https://github.com/{slug}.git", url)
             if remote is None or remote[0] != "github.com" or not safe_path(path):
                 continue
-            match = allowed.pop(remote[2], None)
-            if match is None:
+            if remote[2] not in allowed:
                 continue
-            project, tracker = match
+            # A section can outlive its submodule. Only the tree says what the
+            # base commit uses.
+            link = await _read_contents(client, slug, path, commit, token, raw=False)
+            body = link.json() if link is not None else None
+            if not isinstance(body, dict) or body.get("type") != "submodule":
+                continue
+            project, tracker = allowed.pop(remote[2])
             identifier = str(project.identifier or "")
             try:
                 lease = await mint_repository_lease(
@@ -290,12 +307,7 @@ async def _mint_for_base(
                 return
             if depth >= MAX_DEPTH or not allowed:
                 continue
-            link = await _read_contents(client, slug, path, commit, token, raw=False)
-            body = link.json() if link is not None else None
-            if isinstance(body, dict) and body.get("type") == "submodule":
-                pending.append(
-                    (project.slug, str(body.get("sha")), lease.token, depth + 1)
-                )
+            pending.append((project.slug, str(body.get("sha")), lease.token, depth + 1))
 
 
 async def lease_review_submodules(
