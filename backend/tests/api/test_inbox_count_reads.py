@@ -84,10 +84,12 @@ def test_historical_owners(
         with monkeypatch.context() as old:
             old.setattr(inbox, "_own_key", original_owner)
             expected = home()
+            named = inbox.read_page(db, user, access, now=now, routed_to_me=True)[0]
         assert not expected.failed
         assert home() == expected
         counts = inbox.read_counts(db, user, access, since=now - timedelta(days=30))
         assert counts == expected.counts
+        assert counts["routed_to_me"] == len(named)
         assert counts["mine"] == int(user is not approver)
         assert counts["routed_to_me"] == (
             3 if user is approver else int(user is test_user)
