@@ -1,7 +1,8 @@
 """Lockfiles stay off the December 2026 minimatch, ws, and tar advisories.
 
 Dependabot alerts 493, 494, and 499 were minimatch 11.0.3 in the Pi
-harness install. Alert 498 was ws 8.21.3 in the DeepSeek harness install.
+harness install. Alert 674 is minimatch 11.0.10 in that same install.
+Alert 498 was ws 8.21.3 in the DeepSeek harness install.
 Alert 495 was tar 7.5.22 in the ClawHub publish CLI. The frontend dev
 server also resolved ws 7.5.13, which is the same ws advisory.
 Alert 651 was @stablelib/ed25519 1.0.3 in the Pi harness install.
@@ -34,9 +35,10 @@ def _lockfile_versions(package: str) -> list[tuple[Path, str]]:
 
 
 def _vulnerable_minimatch(version: tuple[int, ...]) -> bool:
-    # Published fixes: GHSA-cf2h-pxjq-68xw in 11.0.7, and
-    # GHSA-hqmv-qgp3-jx75 plus GHSA-c859-jr93-m5j4 in 11.0.8.
-    return (7, 4, 0) <= version < (11, 0, 8)
+    # Published fixes: GHSA-cf2h-pxjq-68xw in 11.0.7,
+    # GHSA-hqmv-qgp3-jx75 plus GHSA-c859-jr93-m5j4 in 11.0.8, and
+    # GHSA-p9q2-3w37-w9wr in 11.0.25.
+    return (7, 4, 0) <= version < (11, 0, 25)
 
 
 def _vulnerable_ws(version: tuple[int, ...]) -> bool:
@@ -64,8 +66,8 @@ def _vulnerable_stablelib_ed25519(version: tuple[int, ...]) -> bool:
 
 
 def test_lockfiles_resolve_patched_minimatch() -> None:
-    """protects=minimatch stays at 11.0.8 or newer wherever it is installed;
-    fails_when=the Pi harness lock resolves 11.0.3 again.
+    """protects=minimatch stays at 11.0.25 or newer wherever it is installed;
+    fails_when=the Pi harness lock resolves 11.0.10 again.
     """
     found = _lockfile_versions("minimatch")
     assert found, "no lockfile depends on minimatch"
