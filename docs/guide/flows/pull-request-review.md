@@ -425,6 +425,19 @@ approval receipt before posting or editing its Approved summary. If a retry
 skips a duplicate review, Preloop checks that the prior receipt belongs to
 the same flow and that GitHub still shows that approval on the current head.
 
+On GitLab, Preloop checks the authenticated account ID against the MR
+author ID before approving. If they match or either ID is unverifiable,
+the tool refuses the entire approval call before writing anything. Only
+after this explicit refusal may the reviewer submit findings once with
+`review_action="comment"` and a neutral body. That call goes through its
+own access checks. A successful comment appears as **Comment only**.
+
+To post or edit a marked **Approved** summary on GitLab, the latest receipt
+for this run, repository and MR must record an approval. A comment receipt
+cannot support that claim. Check the current head and pipeline in GitLab
+before merging. If GitLab denies a discussion or a request times out,
+inspect the MR for earlier writes before taking further action.
+
 **Keep a successful GitHub check while retrying the same PR commit** is
 optional and off by default. Enable it only if you want to keep the original
 check visible during a retry. The retry still has to prove delivery. If

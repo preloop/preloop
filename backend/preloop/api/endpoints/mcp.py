@@ -3321,10 +3321,20 @@ async def _post_gitlab_review_discussion(
     tracker: Any, mr_iid: str, body: str
 ) -> dict[str, Any]:
     """Keep ambiguous discussion failures from prompting a replay of the vote."""
-    from preloop.sync.exceptions import TrackerError
+    from preloop.sync.exceptions import (
+        TrackerAuthenticationError,
+        TrackerError,
+        TrackerPermissionError,
+    )
 
     try:
         return await tracker.create_mr_discussion(mr_iid=mr_iid, body=body)
+    except (TrackerAuthenticationError, TrackerPermissionError):
+        raise GitLabApprovalDenied(
+            "GitLab denied the discussion. Check the connected account's API "
+            "permissions and inspect the MR for earlier writes. Do not replay "
+            "the whole review."
+        ) from None
     except TrackerError:
         raise GitLabApprovalDenied(
             "GitLab discussion delivery was not confirmed. Check the MR for "

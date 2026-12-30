@@ -138,6 +138,18 @@ Include every private address the hostname resolves to, including IPv6.
 The default endpoint policy rejects private addresses; opening GitLab's
 webhook setting does not change Preloop's model endpoint policy.
 
+If one project token opens and reviews an MR, both actions use the same
+GitLab account. Preloop compares the authenticated user ID with the MR
+author ID even when GitLab allows author votes. Matching or unavailable IDs
+block approval before the tool posts anything. The reviewer can then submit
+findings separately as **Comment only**. Use a different eligible account
+for independent approval. Check the pipeline status separately.
+
+A permission refusal or timeout during publication can follow an earlier
+successful vote or discussion. Inspect the MR before retrying and avoid
+replaying the whole review. See [review delivery](flows/pull-request-review.md)
+for the approval receipt check.
+
 GitLab approval rules and required approval counts depend on edition. CE can
 record approvals, but does not provide the same required-rule enforcement as
 paid editions. On an edition with approval rules, make the bot an eligible

@@ -2598,6 +2598,8 @@ class GitLabTracker(BaseTracker):
                 ],
             }
 
+        except (TrackerAuthenticationError, TrackerPermissionError):
+            raise
         except Exception as e:
             logger.error(
                 f"Error creating MR discussion for MR {mr_iid}: {type(e).__name__}"

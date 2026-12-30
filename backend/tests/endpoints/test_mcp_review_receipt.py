@@ -815,3 +815,43 @@ async def test_gitlab_no_replay_after_review_failure(
         tracker.approve_merge_request.assert_awaited_once()
     assert tracker.create_mr_discussion.await_count == int(failure == "discussion")
     assert not _receipts(db_session, test_user, execution)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [401, 403])
+async def test_gitlab_discussion_denied_after_vote(
+    db_session: Session, test_user: object, status: int
+) -> None:
+    """Distinguish a rejected discussion from an uncertain write after a vote."""
+    import gitlab
+
+    from preloop.sync.trackers.gitlab import GitLabTracker
+
+    _project(db_session, test_user, tracker_type="gitlab")
+    execution = _execution(db_session, test_user)
+    with patch("preloop.sync.trackers.gitlab.gitlab.Gitlab") as constructor:
+        tracker = GitLabTracker("tracker", "test", {"project_id": "project"})
+    client = constructor.return_value
+    client.user.id = 11
+    mr = client.projects.get.return_value.mergerequests.get.return_value
+    mr.author = {"id": 12}
+    post = mr.discussions.create
+    post.side_effect = gitlab.exceptions.GitlabHttpError(
+        "private", response_code=status
+    )
+    with pytest.raises(mcp.GitLabApprovalDenied) as error:
+        await _call(
+            db_session,
+            test_user,
+            tracker,
+            execution,
+            review_action="approve",
+            review_body="Review",
+        )
+    assert error.value.status_code == 403
+    assert "denied" in error.value.detail
+    assert "not confirmed" not in error.value.detail
+    assert "private" not in error.value.detail
+    mr.approve.assert_called_once()
+    post.assert_called_once()
+    assert not _receipts(db_session, test_user, execution)
