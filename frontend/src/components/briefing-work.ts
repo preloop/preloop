@@ -16,6 +16,7 @@ import {
   type SectionFilters,
   type InventoryDetails,
   type InventoryRow,
+  type GatewayDetails,
 } from '../console-briefing-api';
 import { repeat } from 'lit/directives/repeat.js';
 import { sessionHref, openSessionWindow } from '../utils/session-window';
@@ -42,8 +43,13 @@ import { formatCount } from '../utils/count-format';
 import { formatUsd } from '../utils/money';
 import { relativeTime } from '../utils/relative-time';
 import { briefingBodyStyles } from './briefing-trend';
-import type { HistogramSeries } from './pulse-histogram';
-import './pulse-histogram';
+import {
+  briefingChart,
+  chartStyles,
+  failureLanes,
+  type Lane,
+} from './briefing-chart';
+import './briefing-traffic';
 
 type ActivityRead = BriefingSection<ActivityDetails, ActivityItem>;
 type DeliveryRead = BriefingSection<DeliveryDetails, DeliveryItem>;
@@ -56,12 +62,6 @@ export function visibleRows(width: number): number {
 function granularity(range: BriefingRange): 'hour' | 'day' | 'month' {
   if (range === '24h' || range === 'today') return 'hour';
   return range === '1y' ? 'month' : 'day';
-}
-
-function values(
-  series: readonly (number | null)[] | undefined
-): (number | null)[] {
-  return series?.slice() ?? [];
 }
 
 /** Where one activity case opens, by kind. Only ids the server returned. */
@@ -181,10 +181,6 @@ const listStyles = css`
   }
   .evidence .meta {
     flex-basis: 100%;
-  }
-  pulse-histogram {
-    display: block;
-    margin-bottom: var(--sl-spacing-small);
   }
   @media (max-width: 767px) {
     .item {
@@ -462,6 +458,7 @@ export class BriefingActivity extends WorkFeed<ActivityRead> {
   protected get section() {
     return 'activity' as const;
   }
+  @property({ attribute: false }) gateway?: BriefingSection<GatewayDetails>;
   @state() private filter: 'all' | 'errors' | 'work' = 'all';
   @state() private kind = '';
   @state() private agent = '';
@@ -593,14 +590,30 @@ export class BriefingActivity extends WorkFeed<ActivityRead> {
     unsafeCSS(consoleStyles),
     briefingBodyStyles,
     listStyles,
+    chartStyles,
     // Activity only (Delivery keeps its own rhythm): room between the
     // filters, the histogram and the feed, and readable row height.
     css`
+      @container (width > 48rem) {
+        .chart-grid {
+          grid-template-rows: auto 1fr;
+          row-gap: var(--sl-spacing-small);
+        }
+        .chart-grid > figure {
+          grid-area: 1 / 2 / 3 / 3;
+        }
+        .events {
+          grid-area: 2 / 1;
+          min-width: 0;
+        }
+      }
+      @container (max-width: 48rem) {
+        .chart-grid {
+          grid-template-columns: minmax(0, 1fr);
+        }
+      }
       .bar {
         margin-bottom: var(--sl-spacing-medium);
-      }
-      pulse-histogram {
-        margin-bottom: var(--sl-spacing-large);
       }
       h3 {
         margin: var(--sl-spacing-medium) 0 var(--sl-spacing-x-small);
@@ -940,41 +953,61 @@ export class BriefingActivity extends WorkFeed<ActivityRead> {
     const histogram = this.current?.details.histogram;
     const items = this.current?.items ?? [];
     const shown = items.slice(this.offset, this.offset + this.cap);
-    const series: HistogramSeries[] = histogram
-      ? this.filter === 'errors'
-        ? [
-            {
-              name: 'Errors',
-              // A failed run is an error even when none of its calls failed.
-              values: values(
-                histogram.errors.map((n, i) => {
-                  const runs = histogram.failed_runs?.[i];
-                  return n == null && runs == null
-                    ? null
-                    : (n ?? 0) + (runs ?? 0);
-                })
-              ),
-              color: '--sl-color-danger-500',
-            },
-          ]
-        : this.filter === 'work'
-          ? [
-              {
-                name: 'Work',
-                values: values(histogram.work),
-                color: '--sl-color-success-500',
-              },
-            ]
-          : [
-              {
-                name: counts?.calls ? 'Tool calls' : 'Cases',
-                values: values(
-                  counts?.calls ? histogram.calls : histogram.total
-                ),
-                color: '--sl-color-primary-500',
-              },
-            ]
-      : [];
+    const model = this.gateway?.details.planes?.model;
+    const tool = this.gateway?.details.planes?.tool;
+    const series: Lane[] = [];
+    const extra: Lane[] = [];
+    // Rolling windows start a few milliseconds apart. Compare UTC buckets,
+    // including the partial first bucket, rather than request timestamps.
+    const precision = { month: 7, day: 10, hour: 13 }[granularity(read.range)];
+    if (
+      !this.filtering &&
+      model?.requests_series &&
+      this.gateway?.buckets.length === read.buckets.length &&
+      this.gateway.buckets.every(
+        (t, i) => t.slice(0, precision) === read.buckets[i].slice(0, precision)
+      )
+    ) {
+      series.push(
+        ...failureLanes(
+          'Model requests',
+          model.requests_series,
+          model.failed_series
+        )
+      );
+    }
+    if (histogram) {
+      if (this.filter === 'errors') {
+        series.push({
+          name: 'Errors',
+          danger: true,
+          values: histogram.errors.map((n, i) => {
+            const runs = histogram.failed_runs?.[i];
+            return n == null && runs == null ? null : (n ?? 0) + (runs ?? 0);
+          }),
+        });
+      } else if (this.filter === 'work')
+        series.push({ name: 'Work', values: histogram.work });
+      else {
+        if (
+          (!this.kind || this.kind === 'tool') &&
+          (counts?.calls || (!this.filtering && tool))
+        )
+          series.push(
+            ...failureLanes('Tool calls', histogram.calls, histogram.errors)
+          );
+        if (histogram.sessions)
+          series.push({ name: 'Sessions', values: histogram.sessions });
+        if (!counts?.calls && histogram.total && this.kind !== 'session')
+          series.push({ name: 'Cases', values: histogram.total });
+        if (histogram.failed_runs?.some((n) => n))
+          extra.push({
+            name: 'Failed runs',
+            values: histogram.failed_runs,
+            danger: true,
+          });
+      }
+    }
     const audit = !read.details.personal && available('audit', 'events');
     // A filter or a later page is the list the person asked for.
     const digest =
@@ -982,168 +1015,172 @@ export class BriefingActivity extends WorkFeed<ActivityRead> {
         ? this.current?.details.digest
         : undefined;
     const list = !digest || this.every;
-    return html`<div class="bar">
-        <select
-          aria-label="Show"
-          .value=${this.filter}
-          @change=${(e: Event) => {
-            this.filter = (e.target as HTMLSelectElement)
-              .value as typeof this.filter;
-            void this.reread();
-          }}
-        >
-          <option value="all" ?selected=${this.filter === 'all'}>All</option>
-          <option value="errors" ?selected=${this.filter === 'errors'}>
-            Errors
-          </option>
-          <option value="work" ?selected=${this.filter === 'work'}>Work</option>
-        </select>
-        <select
-          aria-label="Kind"
-          .value=${this.kind}
-          @change=${(e: Event) => {
-            this.kind = (e.target as HTMLSelectElement).value;
-            void this.reread();
-          }}
-        >
-          ${KIND_OPTIONS.map(
-            ([value, label]) =>
-              html`<option value=${value} ?selected=${value === this.kind}>
-                ${label}
-              </option>`
-          )}
-        </select>
-        ${
-          this.agents.size || this.agentCount || this.agent
-            ? html`<select
-                aria-label="Agent"
-                .value=${this.agent}
-                aria-busy=${this.loadingAgents}
-                @change=${this.chooseAgent}
-              >
-                <option value="" ?selected=${!this.agent}>All agents</option>
-                ${[...this.agents].map(
-                  ([id, name]) =>
-                    html`<option value=${id} ?selected=${id === this.agent}>
-                      ${name}
-                    </option>`
-                )}
-                ${this.agentTrail.length ? html`<option value=":previous">Previous agents…</option>` : nothing}
-                ${this.directory?.next_cursor || (!this.directory && this.agentCount > this.agents.size) ? html`<option value=":more">Browse more agents…</option>` : nothing}
-              </select>`
-            : nothing
-        }
-        ${this.filtering ? pinControl('activity', { ...this.filters, range: this.range }) : nothing}
-        ${this.loadingAgents ? html`<span role="status">Loading agents…</span>` : this.agentError ? html`<button class="link" @click=${() => this.browseAgents([])}>Retry agents</button>` : nothing}
-        <span class="meta">
+    return html`<div class="chart-grid">
+      <div>
+        <div class="bar">
+          <select
+            aria-label="Show"
+            .value=${this.filter}
+            @change=${(e: Event) => {
+              this.filter = (e.target as HTMLSelectElement).value as
+                'all' | 'work' | 'errors';
+              void this.reread();
+            }}
+          >
+            <option value="all" ?selected=${this.filter === 'all'}>All</option>
+            <option value="errors" ?selected=${this.filter === 'errors'}>
+              Errors
+            </option>
+            <option value="work" ?selected=${this.filter === 'work'}>
+              Work
+            </option>
+          </select>
+          <select
+            aria-label="Kind"
+            .value=${this.kind}
+            @change=${(e: Event) => {
+              this.kind = (e.target as HTMLSelectElement).value;
+              void this.reread();
+            }}
+          >
+            ${KIND_OPTIONS.map(
+              ([value, label]) =>
+                html`<option value=${value} ?selected=${value === this.kind}>
+                  ${label}
+                </option>`
+            )}
+          </select>
           ${
-            counts
-              ? html`${this.filtering && counts.total != null ? plural(counts.total, 'event') + ' · ' : ''}${plural(counts.calls, 'call')}
-                · ${errorText(counts)} · ${formatCount(counts.work)} work`
-              : nothing
-          }
-          ·
-          ${RANGE_LABEL[read.range]}${
-            read.details.personal ? ' · Only your activity' : ''
-          }</span
-        >
-      </div>
-      ${
-        series.length && series[0].values.some((v) => v != null && v > 0)
-          ? html`<pulse-histogram
-              label=${series[0].name + ' per ' + granularity(read.range)}
-              .series=${series}
-              .starts=${read.buckets}
-              granularity=${granularity(read.range)}
-            ></pulse-histogram>`
-          : nothing
-      }
-      <div class=${this.loading ? 'busy' : ''} aria-busy=${this.loading}>
-        ${
-          this.failedRead
-            ? html`<p class="error" role="alert">
-                This list could not load.
-                <button class="link" @click=${() => this.retry()}>Retry</button>
-              </p>`
-            : nothing
-        }
-        ${digest ? this.digest(read, digest) : nothing}
-        ${
-          !list
-            ? nothing
-            : shown.length
-              ? html`<ul class="feed all">
-                  ${repeat(
-                    shown,
-                    (item) => item.kind + ':' + item.id,
-                    (item) => this.row(item, read)
+            this.agents.size || this.agentCount || this.agent
+              ? html`<select
+                  aria-label="Agent"
+                  .value=${this.agent}
+                  aria-busy=${this.loadingAgents}
+                  @change=${this.chooseAgent}
+                >
+                  <option value="" ?selected=${!this.agent}>All agents</option>
+                  ${[...this.agents].map(
+                    ([id, name]) =>
+                      html`<option value=${id} ?selected=${id === this.agent}>
+                        ${name}
+                      </option>`
                   )}
-                </ul>`
-              : this.failedRead
-                ? nothing
-                : this.loading
-                  ? html`<p class="note" role="status">Loading activity…</p>`
-                  : html`<p class="note">
-                      Nothing matches these filters ${inRange(read.range)}.
-                      ${
-                        this.filtering
-                          ? html`<button
-                              class="link"
-                              @click=${() => {
-                                this.filter = 'all';
-                                this.kind = '';
-                                this.agent = '';
-                                void this.reread();
-                              }}
-                            >
-                              Clear filters
-                            </button>`
-                          : nothing
-                      }
-                    </p>`
-        }
-      </div>
-      <div class="bar" style="margin: var(--sl-spacing-small) 0 0">
-        <span class="meta">
-          ${
-            list && read.coverage.fold_capped
-              ? 'Folded counts stop at 500 events. '
+                  ${this.agentTrail.length ? html`<option value=":previous">Previous agents…</option>` : nothing}
+                  ${this.directory?.next_cursor || (!this.directory && this.agentCount > this.agents.size) ? html`<option value=":more">Browse more agents…</option>` : nothing}
+                </select>`
               : nothing
-          }${
-            record?.decided != null && record.sessions != null
-              ? html`${this.totals && record.total != null ? html`${plural(record.total, 'event')} · ` : nothing}${plural(record.decided, 'decision')}
-                ·
-                ${plural(record.sessions, 'session')}${audit && record.audit != null ? ' · ' + plural(record.audit, 'audit event') : ''}${this.totals ? html` · as of ${new Date(this.totals.until).toLocaleString()}` : nothing}`
-              : !list
-                ? digest
-                  ? `From the newest ${plural(digest.events, 'event')}.`
-                  : nothing
-                : this.current?.details.totals_deferred
-                  ? html`${this.totalsError ? html`<span role="alert">Could not load event totals.</span>` : nothing}
-                      <button
-                        class="link"
-                        ?disabled=${this.loading || !!this.totalsRequest}
-                        @click=${this.showTotals}
-                      >
-                        ${this.totalsRequest ? 'Counting…' : 'Count decisions, sessions and audit events'}
-                      </button>`
-                  : 'Decided approvals, sessions and audit events stay in the record.'
           }
-        </span>
-        <span class="end">
-          ${list ? this.navigation() : nothing}
-          ${
-            audit
-              ? html`<a
-                  href=${auditHref({ since: read.since, until: read.until })}
-                  >Open audit log</a
-                >`
-              : available('sessions', 'sessions')
-                ? html`<a href="/console/sessions">Open sessions</a>`
+          ${this.filtering ? pinControl('activity', { ...this.filters, range: this.range }) : nothing}
+          ${this.loadingAgents ? html`<span role="status">Loading agents…</span>` : this.agentError ? html`<button class="link" @click=${() => this.browseAgents([])}>Retry agents</button>` : nothing}
+          <span class="meta">
+            ${
+              counts
+                ? html`${this.filtering && counts.total != null ? plural(counts.total, 'event') + ' · ' : ''}${plural(counts.calls, 'call')}
+                  · ${errorText(counts)} · ${formatCount(counts.work)} work`
                 : nothing
+            }
+            ·
+            ${RANGE_LABEL[read.range]}${
+              read.details.personal ? ' · Only your activity' : ''
+            }</span
+          >
+        </div>
+        ${tool && (this.filtering || read.details.personal || tool.failed !== counts?.errors || tool.requests !== counts?.calls) ? html`<p class="meta">Account · ${plural(tool.requests, 'tool call')} · ${plural(tool.failed, 'failure')}</p>` : nothing}
+        ${model ? html`<p class="meta">Account · ${plural(model.requests, 'model request')} · ${plural(model.failed, 'failure')}${model.rate_limited ? html` · ${plural(model.rate_limited, 'rate-limited request')}` : nothing}</p>` : nothing}
+        ${this.gateway && model?.failures?.length ? html`<briefing-gateway traffic .data=${this.gateway}></briefing-gateway>` : nothing}
+      </div>
+      ${briefingChart(read, series, 'Activity per ' + granularity(read.range), 'Blank means not measured.', extra)}
+      <div class="events">
+        <div class=${this.loading ? 'busy' : ''} aria-busy=${this.loading}>
+          ${
+            this.failedRead
+              ? html`<p class="error" role="alert">
+                  This list could not load.
+                  <button class="link" @click=${() => this.retry()}>
+                    Retry
+                  </button>
+                </p>`
+              : nothing
           }
-        </span>
-      </div>`;
+          ${digest ? this.digest(read, digest) : nothing}
+          ${
+            !list
+              ? nothing
+              : shown.length
+                ? html`<ul class="feed all">
+                    ${repeat(
+                      shown,
+                      (item) => item.kind + ':' + item.id,
+                      (item) => this.row(item, read)
+                    )}
+                  </ul>`
+                : this.failedRead
+                  ? nothing
+                  : this.loading
+                    ? html`<p class="note" role="status">Loading activity…</p>`
+                    : html`<p class="note">
+                        Nothing matches these filters ${inRange(read.range)}.
+                        ${
+                          this.filtering
+                            ? html`<button
+                                class="link"
+                                @click=${() => {
+                                  this.filter = 'all';
+                                  this.kind = '';
+                                  this.agent = '';
+                                  void this.reread();
+                                }}
+                              >
+                                Clear filters
+                              </button>`
+                            : nothing
+                        }
+                      </p>`
+          }
+        </div>
+        <div class="bar" style="margin: var(--sl-spacing-small) 0 0">
+          <span class="meta">
+            ${
+              list && read.coverage.fold_capped
+                ? 'Folded counts stop at 500 events. '
+                : nothing
+            }${
+              record?.decided != null && record.sessions != null
+                ? html`${this.totals && record.total != null ? html`${plural(record.total, 'event')} · ` : nothing}${plural(record.decided, 'decision')}
+                  ·
+                  ${plural(record.sessions, 'session')}${audit && record.audit != null ? ' · ' + plural(record.audit, 'audit event') : ''}${this.totals ? html` · as of ${new Date(this.totals.until).toLocaleString()}` : nothing}`
+                : !list
+                  ? digest
+                    ? `From the newest ${plural(digest.events, 'event')}.`
+                    : nothing
+                  : this.current?.details.totals_deferred
+                    ? html`${this.totalsError ? html`<span role="alert">Could not load event totals.</span>` : nothing}
+                        <button
+                          class="link"
+                          ?disabled=${this.loading || !!this.totalsRequest}
+                          @click=${this.showTotals}
+                        >
+                          ${this.totalsRequest ? 'Counting…' : 'Count decisions, sessions and audit events'}
+                        </button>`
+                    : 'Decided approvals, sessions and audit events stay in the record.'
+            }
+          </span>
+          <span class="end">
+            ${list ? this.navigation() : nothing}
+            ${
+              audit
+                ? html`<a
+                    href=${auditHref({ since: read.since, until: read.until })}
+                    >Open audit log</a
+                  >`
+                : available('sessions', 'sessions')
+                  ? html`<a href="/console/sessions">Open sessions</a>`
+                  : nothing
+            }
+          </span>
+        </div>
+      </div>
+    </div>`;
   }
 }
 
@@ -1195,6 +1232,7 @@ export class BriefingDelivery extends WorkFeed<DeliveryRead> {
     unsafeCSS(consoleStyles),
     briefingBodyStyles,
     listStyles,
+    chartStyles,
     css`
       .kinds {
         display: flex;
@@ -1230,183 +1268,182 @@ export class BriefingDelivery extends WorkFeed<DeliveryRead> {
     const items = waiting
       ? []
       : read.items.slice(this.offset, this.offset + this.cap);
-    return html`<div class="bar">
-        ${
-          base.details.revision != null
-            ? html`<select
-                aria-label="Delivery measure"
-                @change=${(event: Event) => {
-                  this.recorded =
-                    (event.target as HTMLSelectElement).value === 'recorded';
-                  this.kind = '';
-                  void this.reread();
-                }}
-              >
-                <option value="definition" ?selected=${!this.recorded}>
-                  Account definition
-                </option>
-                <option value="recorded" ?selected=${this.recorded}>
-                  Recorded outputs
-                </option>
-              </select>`
-            : nothing
-        }
-        ${
-          this.kind || counts.length > 1 || outcomes.length
-            ? html`<select
-                aria-label="Output"
-                .value=${this.kind}
-                @change=${(e: Event) => {
-                  this.kind = (e.target as HTMLSelectElement).value;
-                  void this.reread();
-                }}
-              >
-                <option value="" ?selected=${!this.kind}>All outputs</option>
-                ${
-                  this.kind &&
-                  !counts.some(([k]) => k === this.kind) &&
-                  !outcomes.some(([id]) => 'outcome:' + id === this.kind)
-                    ? html`<option value=${this.kind} selected>
-                        ${OUTPUT_WORDS[this.kind]?.[1] ?? 'Selected outcome'}
-                      </option>`
-                    : nothing
-                }
-                ${counts.map(
-                  ([kind]) =>
-                    html`<option value=${kind} ?selected=${kind === this.kind}>
-                      ${OUTPUT_WORDS[kind]?.[1] ?? kind}
-                    </option>`
-                )}
-                ${outcomes.map(([id, n], i) => html`<option value=${'outcome:' + id} ?selected=${this.kind === 'outcome:' + id}>Outcome ${i + 1} · ${formatCount(n)}</option>`)}
-              </select>`
-            : nothing
-        }
-        ${this.filtering ? pinControl('delivery', { ...this.filters, range: this.range }) : nothing}
-        <span class="meta"
-          >${RANGE_LABEL[read.range]}${delta ? ' · ' + delta : ''}${
-            read.coverage.floor ? ' · At least, capped at 2,000 per source' : ''
-          }</span
-        >
-        <span class="end">
+    return html`<div class="chart-grid">
+        <div>
+          <div class="bar">
+            ${
+              base.details.revision != null
+                ? html`<select
+                    aria-label="Delivery measure"
+                    @change=${(event: Event) => {
+                      this.recorded =
+                        (event.target as HTMLSelectElement).value ===
+                        'recorded';
+                      this.kind = '';
+                      void this.reread();
+                    }}
+                  >
+                    <option value="definition" ?selected=${!this.recorded}>
+                      Account definition
+                    </option>
+                    <option value="recorded" ?selected=${this.recorded}>
+                      Recorded outputs
+                    </option>
+                  </select>`
+                : nothing
+            }
+            ${
+              this.kind || counts.length > 1 || outcomes.length
+                ? html`<select
+                    aria-label="Output"
+                    .value=${this.kind}
+                    @change=${(e: Event) => {
+                      this.kind = (e.target as HTMLSelectElement).value;
+                      void this.reread();
+                    }}
+                  >
+                    <option value="" ?selected=${!this.kind}>
+                      All outputs
+                    </option>
+                    ${
+                      this.kind &&
+                      !counts.some(([k]) => k === this.kind) &&
+                      !outcomes.some(([id]) => 'outcome:' + id === this.kind)
+                        ? html`<option value=${this.kind} selected>
+                            ${OUTPUT_WORDS[this.kind]?.[1] ?? 'Selected outcome'}
+                          </option>`
+                        : nothing
+                    }
+                    ${counts.map(
+                      ([kind]) =>
+                        html`<option
+                          value=${kind}
+                          ?selected=${kind === this.kind}
+                        >
+                          ${OUTPUT_WORDS[kind]?.[1] ?? kind}
+                        </option>`
+                    )}
+                    ${outcomes.map(([id, n], i) => html`<option value=${'outcome:' + id} ?selected=${this.kind === 'outcome:' + id}>Outcome ${i + 1} · ${formatCount(n)}</option>`)}
+                  </select>`
+                : nothing
+            }
+            ${this.filtering ? pinControl('delivery', { ...this.filters, range: this.range }) : nothing}
+            <span class="meta"
+              >${RANGE_LABEL[read.range]}${delta ? ' · ' + delta : ''}${
+                read.coverage.floor
+                  ? ' · At least, capped at 2,000 per source'
+                  : ''
+              }</span
+            >
+            <span class="end">
+              ${
+                this.manageHref
+                  ? html`<a href=${this.manageHref}>Manage delivery</a>`
+                  : d.can_view_report
+                    ? html`<a href="/console/reports/delivery"
+                        >Open delivery report</a
+                      >`
+                    : base.details.can_view_definition
+                      ? html`<a href="/console/delivery">View definition</a>`
+                      : 'per_review_usd' in units
+                        ? html`<a href=${'/console/spend?' + spend}
+                            >Open in Spend</a
+                          >`
+                        : nothing
+              }
+            </span>
+          </div>
           ${
-            this.manageHref
-              ? html`<a href=${this.manageHref}>Manage delivery</a>`
-              : d.can_view_report
-                ? html`<a href="/console/reports/delivery"
-                    >Open delivery report</a
-                  >`
-                : base.details.can_view_definition
-                  ? html`<a href="/console/delivery">View definition</a>`
-                  : 'per_review_usd' in units
-                    ? html`<a href=${'/console/spend?' + spend}
-                        >Open in Spend</a
-                      >`
-                    : nothing
+            units.per_pull_request_usd != null || units.per_review_usd != null
+              ? html`<div class="kinds">
+                  ${
+                    units.per_pull_request_usd != null
+                      ? html`<span
+                            >Merged pull requests <b>${units.merged}</b></span
+                          ><span
+                            >Counted in the figure <b>${units.counted}</b></span
+                          ><span
+                            >Per merged pull request
+                            <b
+                              >${formatUsd(units.per_pull_request_usd)} est.</b
+                            ></span
+                          >`
+                      : nothing
+                  }
+                  ${units.per_review_usd != null ? html`<span title="From the runs that posted a review">Cost per review <b>${formatUsd(units.per_review_usd)} est.</b></span>` : nothing}
+                </div>`
+              : nothing
           }
-        </span>
+          ${
+            this.recorded
+              ? html`<p class="note">
+                  Recorded outputs include opened requests, reviews, published
+                  files and outcomes, regardless of the account definition.
+                </p>`
+              : read.coverage.unavailable
+                ? html`<p class="note">
+                    Only available sources are included. Ask an account manager
+                    to check access.
+                  </p>`
+                : nothing
+          }
+          ${read.coverage.estimated_dates ? html`<p class="note">Some issue dates are estimated from the first known update while closed.</p>` : nothing}
+          ${
+            counts.length
+              ? html`<div class="kinds meta">
+                  ${counts.map(([kind, n]) => {
+                    const change = priorDelta(
+                      n,
+                      !dropped && d.prior_counts
+                        ? (d.prior_counts[kind] ?? 0)
+                        : null,
+                      read.range
+                    );
+                    return html`<span
+                      >${outputWords(kind, n)}${change ? ` (${change})` : ''}</span
+                    >`;
+                  })}
+                  ${outcomes.map(([id, n], i) => {
+                    const change = priorDelta(
+                      n,
+                      !dropped && d.prior_outcomes
+                        ? (d.prior_outcomes[id] ?? 0)
+                        : null,
+                      read.range
+                    );
+                    return html`<span
+                      >Outcome ${i + 1} ·
+                      ${formatCount(n)}${change ? ' (' + change + ')' : ''}</span
+                    >`;
+                  })}
+                </div>`
+              : nothing
+          }
+          ${
+            attributed !== undefined && total > 0
+              ? html`<p class="note" data-testid="output-coverage">
+                  ${
+                    per != null
+                      ? `${formatUsd(per)} est. per output.`
+                      : attributed
+                        ? 'Cost per output unknown: some work has no price.'
+                        : 'No output here has a cost of its own: none is linked to a priced run or session.'
+                  }
+                  Cost known for ${formatCount(attributed)} of
+                  ${formatCount(total)} outputs.
+                  ${
+                    !attributed && read.details.can_view_report
+                      ? html`<a href="/console/reports/delivery"
+                          >Compare work and cost in Reports</a
+                        >`
+                      : nothing
+                  }
+                </p>`
+              : nothing
+          }
+        </div>
+        ${!waiting && read.series?.some((v) => v != null) ? briefingChart(read, [{ name: 'Outputs', values: read.series }], 'Outputs per ' + granularity(read.range)) : nothing}
       </div>
-      ${
-        units.per_pull_request_usd != null || units.per_review_usd != null
-          ? html`<div class="kinds">
-              ${
-                units.per_pull_request_usd != null
-                  ? html`<span>Merged pull requests <b>${units.merged}</b></span
-                      ><span>Counted in the figure <b>${units.counted}</b></span
-                      ><span
-                        >Per merged pull request
-                        <b
-                          >${formatUsd(units.per_pull_request_usd)} est.</b
-                        ></span
-                      >`
-                  : nothing
-              }
-              ${units.per_review_usd != null ? html`<span title="From the runs that posted a review">Cost per review <b>${formatUsd(units.per_review_usd)} est.</b></span>` : nothing}
-            </div>`
-          : nothing
-      }
-      ${
-        this.recorded
-          ? html`<p class="note">
-              Recorded outputs include opened requests, reviews, published files
-              and outcomes, regardless of the account definition.
-            </p>`
-          : read.coverage.unavailable
-            ? html`<p class="note">
-                Only available sources are included. Ask an account manager to
-                check access.
-              </p>`
-            : nothing
-      }
-      ${read.coverage.estimated_dates ? html`<p class="note">Some issue dates are estimated from the first known update while closed.</p>` : nothing}
-      ${
-        !waiting && read.series?.some((v) => (v ?? 0) > 0)
-          ? html`<pulse-histogram
-              label="Outputs per ${granularity(read.range)}"
-              .series=${[
-                {
-                  name: 'Outputs',
-                  values: values(read.series),
-                  color: '--sl-color-success-500',
-                },
-              ]}
-              .starts=${read.buckets}
-              granularity=${granularity(read.range)}
-            ></pulse-histogram>`
-          : nothing
-      }
-      ${
-        counts.length
-          ? html`<div class="kinds meta">
-              ${counts.map(([kind, n]) => {
-                const change = priorDelta(
-                  n,
-                  !dropped && d.prior_counts
-                    ? (d.prior_counts[kind] ?? 0)
-                    : null,
-                  read.range
-                );
-                return html`<span
-                  >${outputWords(kind, n)}${change ? ` (${change})` : ''}</span
-                >`;
-              })}
-              ${outcomes.map(([id, n], i) => {
-                const change = priorDelta(
-                  n,
-                  !dropped && d.prior_outcomes
-                    ? (d.prior_outcomes[id] ?? 0)
-                    : null,
-                  read.range
-                );
-                return html`<span
-                  >Outcome ${i + 1} ·
-                  ${formatCount(n)}${change ? ' (' + change + ')' : ''}</span
-                >`;
-              })}
-            </div>`
-          : nothing
-      }
-      ${
-        attributed !== undefined && total > 0
-          ? html`<p class="note" data-testid="output-coverage">
-              ${
-                per != null
-                  ? `${formatUsd(per)} est. per output.`
-                  : attributed
-                    ? 'Cost per output unknown: some work has no price.'
-                    : 'No output here has a cost of its own: none is linked to a priced run or session.'
-              }
-              Cost known for ${formatCount(attributed)} of ${formatCount(total)}
-              outputs.
-              ${
-                !attributed && read.details.can_view_report
-                  ? html`<a href="/console/reports/delivery"
-                      >Compare work and cost in Reports</a
-                    >`
-                  : nothing
-              }
-            </p>`
-          : nothing
-      }
       <div class=${this.loading ? 'busy' : ''} aria-busy=${this.loading}>
         ${
           this.failedRead

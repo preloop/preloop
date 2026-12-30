@@ -54,6 +54,12 @@ describe('Home Usage and Gateway bodies', () => {
     const el = await fixture<BriefingUsage>(
       html`<briefing-usage .data=${usage({ current: facts })}></briefing-usage>`
     );
+    expect(
+      el.shadowRoot!.querySelector('.grid > :first-child')!.textContent
+    ).to.contain('No account limit.');
+    expect(
+      el.shadowRoot!.querySelector('.grid > :last-child')!.textContent
+    ).not.to.contain('No account limit.');
     const select = el.shadowRoot!.querySelector<HTMLSelectElement>(
       'select[aria-label="Unit"]'
     )!;
@@ -299,6 +305,7 @@ describe('Home Usage and Gateway bodies', () => {
   it('lists why requests failed, with the callers and the fix', async () => {
     const el = await fixture<BriefingGateway>(
       html`<briefing-gateway
+        traffic
         .data=${gateway({
           planes: {
             model: {
@@ -351,6 +358,7 @@ describe('Home Usage and Gateway bodies', () => {
     const show = (failures: object[]) =>
       fixture<BriefingGateway>(
         html`<briefing-gateway
+          traffic
           .data=${gateway({
             planes: {
               model: {
@@ -437,7 +445,7 @@ describe('Home Usage and Gateway bodies', () => {
       root.querySelector('a[href="/console/settings/api-keys"]')!.textContent
     ).to.equal('Manage keys');
     expect(root.textContent).to.contain('2 active keys');
-    expect(root.textContent).to.contain('1 rate-limited request');
+    expect(root.textContent).not.to.contain('1 rate-limited request');
     expect(root.textContent).not.to.match(/sk-|key_[a-z0-9]/i);
   });
   it('marks incomplete dollars, keeps unknown gaps and switches units', async () => {

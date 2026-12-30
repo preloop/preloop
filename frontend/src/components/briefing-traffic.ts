@@ -1,5 +1,6 @@
+import { briefingChart, chartStyles } from './briefing-chart';
 import { disclose } from '../console-motion';
-import { css, html, svg, LitElement, nothing, unsafeCSS } from 'lit';
+import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import type {
   BriefingSection,
@@ -69,94 +70,25 @@ function renderSeries(
     unit === 'dollars'
       ? data.details.current?.partial_dollars_series
       : undefined;
-  const scale = Math.max(...series.map((value) => value ?? 0)) || 1;
-  const date = new Intl.DateTimeFormat(undefined, {
-    timeZone: 'UTC',
-    month: 'short',
-    ...(data.range === '1y' ? { year: 'numeric' } : { day: 'numeric' }),
-    ...(data.range === '24h' || data.range === 'today'
-      ? { hour: 'numeric', minute: '2-digit' }
-      : {}),
-  });
-  const labels = series.map((value, i) => {
-    const time = data.buckets[i]
-      ? date.format(new Date(data.buckets[i]))
-      : String(i + 1);
-    const amount =
-      value == null
-        ? 'No data'
-        : unit === 'tokens'
-          ? formatCountExact(value)
-          : formatUsdExact(value);
-    return `${time} · ${amount}${partial?.[i] != null ? ' · Known prices only' : ''}`;
-  });
   // One line names only what this chart draws.
   const outlined = !!partial?.some((value) => value != null);
   const key: string[] = [];
   if (outlined) key.push('Outlined: some requests had no price.');
   if (series.includes(null)) key.push('Blank: no data.');
-  return html`<figure class="series">
-    <svg
-      viewBox="0 0 ${series.length * 10} 60"
-      preserveAspectRatio="none"
-      role="img"
-      aria-label=${usageChartLabel(data, unit)}
-    >
-      <desc>${labels.join(', ')}</desc>
-      ${series.map((value, i) => {
-        if (value == null) return nothing;
-        const height = Math.max(value === 0 ? 1 : 2, (value / scale) * 58);
-        return svg`<rect class=${partial?.[i] != null ? 'partial' : 'complete'}
-          x=${10 * i + 1} y=${60 - height} width="8" height=${height}>
-          <title>${labels[i]}</title>
-        </rect>`;
-      })}
-    </svg>
-    <figcaption class="meta">
-      <span>${date.format(new Date(data.since))} UTC</span>
-      <span>Now</span>
-    </figcaption>
-    ${
-      key.length
-        ? html`<div class="meta ${outlined ? 'key' : ''}">
-            ${key.join(' ')}
-          </div>`
-        : nothing
-    }
-  </figure>`;
+  return briefingChart(
+    data,
+    [
+      {
+        name: unit === 'tokens' ? 'Tokens' : 'Estimated spend',
+        values: series,
+        partial,
+        format: unit === 'tokens' ? formatCountExact : formatUsdExact,
+      },
+    ],
+    usageChartLabel(data, unit),
+    key.join(' ')
+  );
 }
-
-const seriesStyles = css`
-  figure.series {
-    margin: 0;
-    min-width: 0;
-  }
-  figure.series svg {
-    display: block;
-    inline-size: 100%;
-    block-size: 5rem;
-    color: var(--sl-color-primary-500);
-    fill: currentColor;
-    border-bottom: 1px solid var(--sl-color-neutral-300);
-  }
-  figure.series rect.partial {
-    fill-opacity: 0.3;
-    stroke: currentColor;
-    vector-effect: non-scaling-stroke;
-  }
-  figure.series .key::before {
-    content: '';
-    display: inline-block;
-    width: 0.65em;
-    height: 0.65em;
-    border: 1px solid var(--sl-color-primary-500);
-    margin-inline-end: 0.4em;
-  }
-  figure.series figcaption {
-    display: flex;
-    justify-content: space-between;
-  }
-`;
 
 /** Budgets as a person reads them: period, soft and hard limit, spend. */
 function budgetLine(budget: BudgetFact, asOf: string, sharedMissing: boolean) {
@@ -219,7 +151,7 @@ export class BriefingUsage extends LitElement {
   static styles = [
     unsafeCSS(consoleStyles),
     briefingBodyStyles,
-    seriesStyles,
+    chartStyles,
     css`
       :host {
         container-type: inline-size;
@@ -431,6 +363,7 @@ export class BriefingUsage extends LitElement {
               </p>`
             : nothing
         }
+        ${!budgets.length && data.coverage.budgets !== 'unavailable' ? html`<p class="note">No account limit.</p>` : nothing}
       </div>
       <div>
         ${
@@ -472,9 +405,7 @@ export class BriefingUsage extends LitElement {
                       </p>`
                     : nothing
                 }`
-            : data.coverage.budgets === 'unavailable'
-              ? nothing
-              : html`<p class="note">No account limit.</p>`
+            : nothing
         }
         <div class="bar foot">
           ${d.scoped_budgets ? html`<span class="meta">${plural(d.scoped_budgets, 'scoped budget')}</span>` : nothing}
@@ -511,7 +442,7 @@ const FORMATS = [
 
 /**
  * Gateway, expanded: the model gateway and tool firewall rows, each served
- * or idle with its endpoint, Copy, format, docs, requests, failures and any
+ * or idle with its endpoint, Copy, format, docs and any
  * observed rate limits; then the active key count and Manage keys.
  */
 type Limit = NonNullable<GatewayPlane['limits']>[number];
@@ -539,6 +470,7 @@ const limitRow = (limit: Limit): unknown =>
 @customElement('briefing-gateway')
 export class BriefingGateway extends LitElement {
   @property({ attribute: false }) data?: BriefingSection<GatewayDetails>;
+  @property({ type: Boolean }) traffic = false;
   @state() private format: string = FORMATS[0][0];
   @state() private copied = '';
   @state() private copyError = false;
@@ -592,9 +524,6 @@ export class BriefingGateway extends LitElement {
         white-space: nowrap;
         min-width: 0;
       }
-      .stats {
-        grid-column: 1 / -1;
-      }
       .limits {
         grid-column: 1 / -1;
       }
@@ -616,9 +545,6 @@ export class BriefingGateway extends LitElement {
       @media (max-width: 767px) {
         .plane {
           grid-template-columns: minmax(0, 1fr);
-        }
-        .stats {
-          grid-row: 2;
         }
         code {
           white-space: normal;
@@ -656,7 +582,7 @@ export class BriefingGateway extends LitElement {
           : plane.endpoints[0]
         : plane.endpoints[0];
     const url = `${window.location.origin}${path ?? ''}`;
-    const noun = kind === 'model' ? 'request' : 'call';
+
     return html`<div class="plane" data-plane=${kind}>
       <div class="name">
         <strong>${name}</strong>
@@ -697,15 +623,6 @@ export class BriefingGateway extends LitElement {
         <a href=${DOCS_ORIGIN + plane.docs} target="_blank" rel="noopener"
           >Docs</a
         >
-      </div>
-      <div class="stats meta">
-        ${plural(plane.requests, noun)} ·
-        ${plane.failed ? plural(plane.failed, 'failure') : 'No failures'}
-        ${
-          plane.rate_limited
-            ? html` · ${plural(plane.rate_limited, 'rate-limited request')}`
-            : nothing
-        }
       </div>
       ${
         plane.limits?.length
@@ -762,8 +679,9 @@ export class BriefingGateway extends LitElement {
   render() {
     const data = this.data;
     if (!data) return nothing;
+    if (this.traffic) return this.causes(data);
     const { planes = {}, active_keys, manage_keys } = data.details;
-    return html`${this.copyError ? html`<p role="alert">Could not copy. Select the endpoint to copy it.</p>` : nothing}${this.causes(data)}${planes.model ? this.plane('model', planes.model) : nothing}
+    return html`${this.copyError ? html`<p role="alert">Could not copy. Select the endpoint to copy it.</p>` : nothing}${planes.model ? this.plane('model', planes.model) : nothing}
       ${planes.tool ? this.plane('tool', planes.tool) : nothing}
       ${
         data.coverage.limits === 'unavailable'
