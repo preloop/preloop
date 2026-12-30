@@ -4,12 +4,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import logging
 import math
 from typing import Any, Dict, Optional
 
 from sqlalchemy.orm import Session
 
 from preloop.config import settings
+from preloop.plugins.base import get_plugin_manager
 from preloop.services.instance_service import is_hosted_instance
 from preloop.models.crud import (
     crud_ai_model,
@@ -213,6 +215,28 @@ class ModelGatewayBudgetService:
                 decision,
             )
 
+        # A prepaid-aware physical meter reserves the included share and the
+        # paid remainder atomically. An estimate of spend alone cannot decide
+        # whether that reservation fits. Keep the old guard on older plugins.
+        def meter_covers_limit() -> bool:
+            """Check compatibility only for priced, enforced hosted requests."""
+            if not pricing_available:
+                return False
+            try:
+                meter = get_plugin_manager().get_service("hosted_spend")
+                covers = getattr(meter, "covers_included_limit", None)
+                return (
+                    callable(covers)
+                    and covers(self.db, self.auth_context.account_id, ai_model) is True
+                )
+            except Exception:
+                # A plugin may raise its own error type. Avoid logging
+                # exception text, which could contain account data.
+                logging.getLogger(__name__).warning(
+                    "Hosted meter capability unavailable, retaining usage guard"
+                )
+                return False
+
         # 2. Check trial mode limitation
         subscription = crud_subscription.get_active_for_account(
             self.db, account_id=str(self.auth_context.account_id)
@@ -225,6 +249,7 @@ class ModelGatewayBudgetService:
             and self._is_built_in_hosted_model(ai_model)
             and entitlements_enforced(self.auth_context.account_id)
             and hosted_refusals_active(self.auth_context.account_id)
+            and not meter_covers_limit()
         ):
             trial_hosted_model_limit_usd = max(
                 float(settings.billing_trial_hosted_model_hard_cap_usd), 0.0
@@ -256,6 +281,7 @@ class ModelGatewayBudgetService:
             and self._is_built_in_hosted_model(ai_model)
             and entitlements_enforced(self.auth_context.account_id)
             and hosted_refusals_active(self.auth_context.account_id)
+            and not meter_covers_limit()
         ):
             # 3. Free-tier hosted-model cap (T2 paywall move). Card-free
             # accounts have no subscription at all, so the trial branch above

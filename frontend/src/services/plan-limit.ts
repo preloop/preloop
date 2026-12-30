@@ -31,3 +31,27 @@ export function memberLimitMessage(detail: unknown): string | undefined {
       : `${plan} has no place left for another member.`;
   return next ? `${limit} The ${next} plan includes more.` : limit;
 }
+
+/** Direct existing subscriptions to switching. Only Free starts checkout. */
+export function invitationLimit(
+  detail: Record<string, unknown> | undefined,
+  canBill: boolean
+) {
+  if (
+    !detail ||
+    (detail.code !== 'seat_limit_reached' && detail.required_plan !== 'team')
+  )
+    return;
+  const trial =
+    detail.required_plan === 'team' &&
+    (!detail.plan_id || detail.plan_id === 'free') &&
+    canBill;
+  return {
+    trial,
+    message: !canBill
+      ? 'Ask a billing manager to change plans or invite this person.'
+      : trial
+        ? 'Inviting teammates needs the Team plan'
+        : (memberLimitMessage(detail) ?? 'Compare plans to invite teammates.'),
+  };
+}

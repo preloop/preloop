@@ -120,6 +120,8 @@ describe('billing-prepaid-credit', () => {
     stub(() => json(credits({ low_balance: true })));
     const el = await mount();
     await waitUntil(() => card(el));
+    expect(card(el)!.textContent).to.contain('included credit first');
+    expect(card(el)!.textContent).to.contain('12 months');
     expect(byId(el, 'credit-available')!.textContent).to.contain('$12.34');
     expect(byId(el, 'credit-held')!.textContent).to.contain('$1.00 held');
     expect(byId(el, 'credit-expiry')!.textContent).to.contain('$10.00 expires');
@@ -208,7 +210,7 @@ describe('billing-prepaid-credit', () => {
       json(
         credits({
           can_buy: false,
-          buy_blocked_reason: 'Prepaid credit needs a paid plan.',
+          buy_blocked_reason: 'Ask the billing account owner to buy credit.',
         })
       )
     );
@@ -219,7 +221,9 @@ describe('billing-prepaid-credit', () => {
       'credit-buy-hosted_credits_10'
     ) as HTMLButtonElement;
     expect(button.disabled).to.equal(true);
-    expect(byId(el, 'credit-blocked')!.textContent).to.contain('paid plan');
+    expect(byId(el, 'credit-blocked')!.textContent).to.contain(
+      'billing account owner'
+    );
   });
 
   it('says a cancelled checkout charged nothing', async () => {
