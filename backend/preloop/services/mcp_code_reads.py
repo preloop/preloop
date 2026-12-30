@@ -61,14 +61,20 @@ class CodeReadSelection(BaseModel, extra="forbid", strict=True):
 
 
 def _options(
-    db: Session, account_id: UUID, tool_ids: list[UUID] | None = None
+    db: Session,
+    account_id: UUID,
+    tool_ids: list[UUID] | None = None,
+    *,
+    viewer_id: UUID | None = None,
 ) -> dict[str, tuple[CodeReadChoice, models.MCPTool | None]]:
     """Pin choices to account, server revision, inventory row, name and schema."""
     options: dict[str, tuple[CodeReadChoice, models.MCPTool | None]] = {}
     for name in BUILTINS:
         key = schema_fingerprint([account_id, "builtin", name])
         options[key] = CodeReadChoice(id=key, server="Preloop", name=name), None
-    for tool, server, revision in mcp_code_reads.inventory(db, account_id, tool_ids):
+    for tool, server, revision in mcp_code_reads.inventory(
+        db, account_id, tool_ids, viewer_id=viewer_id
+    ):
         if not eligible(tool.name, tool.annotations):
             continue
         key = schema_fingerprint(
@@ -132,7 +138,9 @@ def settings(
         "local",
         "docker",
     }
-    options = _options(db, account.id)
+    from preloop.services.runner_mcp import personal_id
+
+    options = _options(db, account.id, viewer_id=personal_id(user) or UUID(int=0))
     chosen = sorted(options.keys() & previous.keys())
     if selection is not None:
         if locked or selection.revision != revision:

@@ -1525,6 +1525,9 @@ def project_assignment(
         .where(
             server.account_id == account_id,
             server.status == "active",
+            # An account administrator previewing another caller's ceiling
+            # must not receive a private route as the blocked example.
+            or_(server.transport != "runner", server.runner_shared),
             tool.shadowed.is_(False),
         )
         .order_by(server.id, tool.name, tool.id)

@@ -17237,6 +17237,53 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/mcp-servers/{server_id}/runner-access:
+    put:
+      tags:
+      - MCP Servers
+      summary: Set Runner Access
+      description: Only the sharing member with tool management may widen access.
+      operationId: set_runner_access_api_v1_mcp_servers__server_id__runner_access_put
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: server_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Server Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RunnerAccess'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: boolean
+                title: Response Set Runner Access Api V1 Mcp Servers  Server Id  Runner
+                  Access Put
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/mcp-servers/{server_id}:
     get:
       tags:
@@ -48033,6 +48080,54 @@ paths:
           description: Credential verification unavailable
       security:
       - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/runners/{runner_id}/mcp:
+    post:
+      tags:
+      - Runners
+      summary: Register Runner Mcp
+      description: Register one entry approved with the machine's current credential.
+      operationId: register_runner_mcp_api_v1_runners__runner_id__mcp_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: runner_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Runner Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RunnerMCPRegistration'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: string
+                  format: uuid
+                title: Response Register Runner Mcp Api V1 Runners  Runner Id  Mcp
+                  Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
       x-restricted-ci: deny
   /api/v1/runners/{runner_id}/models:
     post:
@@ -96310,6 +96405,32 @@ components:
             format: uuid
           - type: 'null'
           title: Owner User Id
+        runner_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Runner Id
+        runner_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Runner Name
+        runner_owner:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Runner Owner
+        runner_online:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Runner Online
+        runner_shared:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Runner Shared
         added_by:
           anyOf:
           - type: string
@@ -111957,6 +112078,21 @@ components:
       - review_action
       title: RunPublication
       description: A provider-confirmed review post.
+    RunnerAccess:
+      properties:
+        shared:
+          type: boolean
+          title: Shared
+        acknowledge_machine_access:
+          type: boolean
+          title: Acknowledge Machine Access
+          default: false
+      additionalProperties: false
+      type: object
+      required:
+      - shared
+      title: RunnerAccess
+      description: Sharing requires an explicit machine-access acknowledgement.
     RunnerConcurrencyUpdate:
       properties:
         concurrency:
@@ -112505,6 +112641,28 @@ components:
         ``stranded`` (no other runner at all), ``allowed``, ``asks`` (the owner
 
         is asked per run), ``refused`` or ``unchanged``.'
+    RunnerMCPRegistration:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        name:
+          type: string
+          pattern: ^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,62}$
+          title: Name
+        proof:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+          title: Proof
+      additionalProperties: false
+      type: object
+      required:
+      - id
+      - name
+      - proof
+      title: RunnerMCPRegistration
+      description: Local consent proof, with no executable configuration fields.
     RunnerPolicy:
       properties:
         requirement:
@@ -112564,6 +112722,12 @@ components:
             - never
           - type: 'null'
           title: Flow Execution Consent
+        mcp_proxy_version:
+          anyOf:
+          - type: integer
+            const: 1
+          - type: 'null'
+          title: Mcp Proxy Version
         model_proxy_version:
           anyOf:
           - type: integer

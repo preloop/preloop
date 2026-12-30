@@ -418,6 +418,11 @@ class MCPServerResponse(MCPServerBase):
     updated_at: datetime
     grant_revision: UUID | None = None
     owner_user_id: UUID | None = None
+    runner_id: UUID | None = None
+    runner_name: str | None = None
+    runner_owner: bool | None = None
+    runner_online: bool | None = None
+    runner_shared: bool | None = None
     added_by: str | None = Field(None, description="Recorded server creator")
     connection_state: ConnectionState | None = Field(
         None,
