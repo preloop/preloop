@@ -512,7 +512,12 @@ export class UserManagementView extends LitElement {
 
     this.dialogError = null;
     try {
-      await updateUser(this.selectedUser.id, this.editUser);
+      await updateUser(
+        this.selectedUser.id,
+        this.editUser,
+        undefined,
+        this.selectedUser.email || memberName(this.selectedUser)
+      );
       this.isEditModalOpen = false;
       this.selectedUser = null;
       this.editUser = {};

@@ -148,7 +148,7 @@ describe('Reviewed writes during a server transition', () => {
           : Response.json({ detail }, { status: 402 });
       });
       const result = restore
-        ? updateUser('inactive', { is_active: true })
+        ? updateUser('inactive', { is_active: true }, undefined, 'Member 6')
         : createUser({ email, username: 'member', password: 'test-value' });
       const dialog = () =>
         document
@@ -156,6 +156,7 @@ describe('Reviewed writes during a server transition', () => {
           ?.shadowRoot?.querySelector('sl-dialog[open]');
       await waitUntil(() => !!dialog());
       expect(dialog()!.textContent).to.contain(detail.message);
+      expect(dialog()!.textContent).to.contain(restore ? 'Member 6' : email);
       dialog()!
         .querySelector<HTMLElement>('[data-testid=confirm-dialog-confirm]')!
         .click();

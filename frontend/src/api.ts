@@ -10324,7 +10324,8 @@ async function writeMembership(
   path: string,
   method: 'POST' | 'PATCH',
   data: import('./types').UserCreate | import('./types').UserUpdate,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  subject?: string
 ): Promise<Response> {
   const owner = reviewedWriteCurrent();
   const current = () => owner() && !signal?.aborted;
@@ -10356,7 +10357,7 @@ async function writeMembership(
     method === 'POST' ? 'Approve and add' : 'Approve and reactivate';
   if (
     !(await confirmSeat(
-      data.email ?? '',
+      subject || data.email || '',
       detail.message,
       current,
       label,
@@ -10392,13 +10393,15 @@ export async function createUser(
 export async function updateUser(
   userId: string,
   userData: import('./types').UserUpdate,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  subject?: string
 ): Promise<import('./types').User> {
   const response = await writeMembership(
     `/users/${userId}`,
     'PATCH',
     userData,
-    signal
+    signal,
+    subject || userId
   );
   if (!response.ok) {
     const errorData = await response.json().catch(() => ({}));

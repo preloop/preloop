@@ -370,7 +370,12 @@ export class PersonAccess extends LitElement {
       return;
     this.notice = 'Reactivating…';
     try {
-      await updateUser(this.memberId, { is_active: true }, signal);
+      await updateUser(
+        this.memberId,
+        { is_active: true },
+        signal,
+        person.email || person.name
+      );
       if (signal.aborted) return;
       this.notice = 'Membership reactivated.';
       accessChanged();
