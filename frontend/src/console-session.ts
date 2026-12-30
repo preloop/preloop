@@ -22,6 +22,8 @@ export interface ConsoleSession {
   enabled: boolean;
   /** The New console has a panel for setup help in this membership. */
   agentOffered?: boolean;
+  /** Whether the sidebar offers the People access directory. */
+  peopleAccess?: boolean;
   mcpCodeMode?: boolean;
   permissions: string[] | null;
   cache: ConsoleReadCache;

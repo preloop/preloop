@@ -249,7 +249,7 @@ const previousNames: Readonly<Record<string, readonly string[]>> = {
   '/console?tab=briefing': ['home briefing', 'open briefing'],
   '/console/map': ['access map', 'coverage map', 'open map'],
   '/console/inbox': ['attention'],
-  '/console/people': ['users', 'user management'],
+  '/console/people': ['users', 'user management', 'coworkers', 'directory'],
   '/console/rules': ['policies'],
   '/console/rules/policy-file': ['yaml', 'preview policy file'],
   '/console/spend': ['cost', 'costs'],

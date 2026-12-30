@@ -279,7 +279,7 @@ function opted(slot: LoadingSlot): LoadingRenderer | null {
       ? people
         ? peopleShape(session.permissions, path.endsWith('/invitations'))
         : path === '/console/people/roles'
-          ? rolesShape([])
+          ? rolesShape(session.permissions, false)
           : undefined
       : undefined;
   const shape =

@@ -355,7 +355,7 @@ export class RolesView extends LitElement {
     const permissions = this.session?.permissions ?? null;
     if (this.session && !this.session.enabled)
       return html`<a href="/console/settings/users">Manage members</a>`;
-    const shape = rolesShape(this.enforced ? permissions : []);
+    const shape = rolesShape(this.session ? permissions : [], this.enforced);
     if (
       this.session &&
       (this.session.cache.disposed || !hasPermission(permissions, 'view_users'))
