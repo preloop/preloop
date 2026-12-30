@@ -147,6 +147,8 @@ export interface PlanChangeOptions {
     month_usage_usd?: number | null;
     month_reserved_usd?: number | null;
     month_remaining_usd?: number | null;
+    trial_remaining_usd?: number | null;
+    prepaid_credits_enabled?: boolean;
     extra_spending_enabled?: boolean;
     extra_spending_cap_usd?: number;
     coverage?: 'known' | 'unknown';

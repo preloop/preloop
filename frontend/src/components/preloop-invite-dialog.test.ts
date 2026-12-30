@@ -571,7 +571,8 @@ describe('PreloopInviteDialog', () => {
       await dialog['validation'];
       await dialog.handleSendInvitations();
       await dialog['checkout']();
-      expect(dialog['teamRequired']).to.equal(true);
+      expect(dialog['planLimit']).to.equal(true);
+      expect(dialog['teamRequired']).to.equal(false);
       expect(dialog['loadFailed']).to.equal(true);
       expect(
         fetchStub.withArgs('/api/v1/billing/create-checkout-session').called
@@ -695,6 +696,20 @@ describe('PreloopInviteDialog', () => {
     const alert = element.shadowRoot!.querySelector('sl-alert[role="alert"]');
     expect(alert?.textContent).to.contain('bob');
     expect(alert?.textContent).to.contain('not an email address');
+  });
+
+  it('sends a paid account to plan changes when all places are taken', async () => {
+    fetchStub = createFetchStub({
+      refusal: { code: 'seat_limit_reached', plan_id: 'team' },
+    });
+    const el = await mount();
+    el['emailsText'] = 'member@example.com';
+    el['selectedRoleIds'] = ['role-1'];
+    await el.handleSendInvitations();
+    await el.updateComplete;
+    expect(
+      el.shadowRoot!.querySelector('.error-alert a')?.getAttribute('href')
+    ).to.contain('/plan');
   });
 
   for (const refusal of [

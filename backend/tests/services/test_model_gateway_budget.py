@@ -1041,3 +1041,29 @@ def test_observed_account_with_its_own_model_is_never_asked(
 
     assert result.hard_limit_exceeded is False
     resolver.assert_not_called()
+
+
+@pytest.mark.parametrize("trial", [False, True])
+def test_prepaid_meter_owns_included_limit(
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+    trial: bool,
+) -> None:
+    """Paid overage is checked by the atomic meter at physical dispatch."""
+    from preloop.services import billing_enforcement
+
+    if trial:
+        _trial(db_session, test_user)
+    services = billing_enforcement.get_plugin_manager()._services
+    monkeypatch.setitem(services, "hosted_refusals", lambda _: True)
+    meter = Mock()
+    meter.covers_included_limit.return_value = True
+    monkeypatch.setitem(services, "hosted_spend", meter)
+    model = _hosted_model(db_session, test_user)
+    service = ModelGatewayBudgetService(
+        db_session, ModelGatewayAuthContext(token="test-token", user=test_user)
+    )
+    result = service.preflight_check(model, {"model": "openai/gpt-5", "input": "Hi"})
+    assert not result.hard_limit_exceeded
+    meter.covers_included_limit.assert_called_once()

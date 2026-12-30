@@ -275,7 +275,6 @@ export class InvitationManagementView extends LitElement {
 
     if (
       !this.directory &&
-      isNewConsole() &&
       this.featureEnabled &&
       new URLSearchParams(location.search).get('dialog') === 'invite' &&
       this.editPermissions.allows('invite_users')
