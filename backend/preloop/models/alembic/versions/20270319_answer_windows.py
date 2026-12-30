@@ -7,29 +7,27 @@ down_revision = "20270320_note_revision"
 branch_labels = None
 depends_on = None
 
-# Both lookups use account and time. A first matching edit is sufficient.
-_UNTOUCHED = """
-    SELECT 1 FROM audit_log AS saved
-    WHERE saved.account_id = route.account_id
-      AND saved.timestamp >= route.created_at - interval '1 day'
-      AND saved.timestamp <= (statement_timestamp() AT TIME ZONE 'UTC') + interval '1 day'
-      AND saved.action = 'configuration_change'
-      AND saved.status = 'success'
-      AND saved.details ->> 'migration' IS NULL
-      AND (
-        (saved.resource_id IN ('approval_workflow', 'approval_route')
-         AND coalesce(saved.details #>> '{new_value,id}',
-                      saved.details #>> '{old_value,id}') = route.id::text
-         AND (saved.details -> 'new_value' ? 'timeout_seconds'
-              OR saved.details -> 'old_value' ? 'timeout_seconds')
-         AND (NOT (saved.details ? 'old_value')
-              OR saved.details #> '{old_value,timeout_seconds}' IS DISTINCT FROM
-                 saved.details #> '{new_value,timeout_seconds}'))
-        OR (saved.resource_id = 'policy'
-            AND (saved.details #> '{new_value,objects,timeouts}' ? route.name
-                 OR saved.details #> '{new_value,objects,timeout_seconds}' ? route.name))
-      )
-    ORDER BY saved.timestamp DESC, saved.id DESC LIMIT 1
+# Historic audit summaries omit timeouts. Only a saved policy transition
+# from another explicit value to 300 establishes an intentional override.
+_EDITED = """
+    SELECT 1 FROM (
+        SELECT saved.version_number, saved.created_by_user_id,
+               item ->> 'timeout_seconds' AS seconds,
+               lag(item ->> 'timeout_seconds') OVER (
+                   ORDER BY saved.version_number, saved.id
+               ) AS previous_seconds
+        FROM policy_snapshot AS saved
+        CROSS JOIN LATERAL jsonb_array_elements(
+            nullif(saved.snapshot_data -> 'approval_workflows', 'null'::jsonb)
+        ) AS item
+        WHERE saved.account_id = route.account_id
+          AND saved.created_at >= route.created_at
+          AND saved.created_at <= statement_timestamp() AT TIME ZONE 'UTC'
+          AND item ->> 'name' = route.name
+    ) AS history
+    WHERE created_by_user_id IS NOT NULL
+      AND seconds = '300' AND previous_seconds <> '300'
+    ORDER BY version_number DESC LIMIT 1
 """
 
 # The timestamp ties a downgrade to exactly the version written by upgrade.
@@ -52,7 +50,7 @@ def _move(*, restore: bool) -> None:
     condition = (
         f"route.timeout_seconds IS NULL AND EXISTS ({_MIGRATED})"
         if restore
-        else f"route.timeout_seconds = 300 AND NOT EXISTS ({_UNTOUCHED})"
+        else f"route.timeout_seconds = 300 AND NOT EXISTS ({_EDITED})"
     )
     before, after = ("NULL::int", "300") if restore else ("300", "NULL::int")
     action = "restore" if restore else "inherit"
