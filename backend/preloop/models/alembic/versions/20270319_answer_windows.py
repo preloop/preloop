@@ -3,7 +3,7 @@
 from alembic import op
 
 revision = "20270319_answer_windows"
-down_revision = "20270319_proposal_notices"
+down_revision = "20270320_note_revision"
 branch_labels = None
 depends_on = None
 

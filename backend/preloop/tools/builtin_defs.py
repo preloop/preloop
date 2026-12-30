@@ -8,6 +8,28 @@ from __future__ import annotations
 
 from typing import Any, Dict, List
 
+from preloop.schemas.connection_note import AgentNoteUpdate
+
+READ_NOTE = "get_connection_note"
+WRITE_NOTE = "update_connection_note"
+READ_NOTE_TOOL: dict[str, Any] = {
+    "name": READ_NOTE,
+    "source": "builtin",
+    "default_enabled": False,
+    "description": "Read the note every agent receives on its next connection.",
+    "schema": {"type": "object", "properties": {}, "additionalProperties": False},
+}
+WRITE_NOTE_TOOL: dict[str, Any] = {
+    "name": WRITE_NOTE,
+    "source": "builtin",
+    "default_enabled": False,
+    "description": (
+        "Ask a tool manager to replace the note for all agents on their next "
+        "connection. Supply a short reason. An empty note removes it."
+    ),
+    "schema": AgentNoteUpdate.model_json_schema(),
+}
+
 # Management tools are never implicit flow grants.
 FIND_OPERATIONS = "preloop_find_operations"
 CALL_OPERATION = "preloop_call"
@@ -1419,6 +1441,10 @@ BUILTIN_TOOL_ANNOTATIONS: Dict[str, Dict[str, Any]] = {
     ),
     "search_audit_log": _annotations(
         "Search audit log", read_only=True, open_world=False
+    ),
+    READ_NOTE: _annotations("Read note for agents", read_only=True, open_world=False),
+    WRITE_NOTE: _annotations(
+        "Replace note for agents", read_only=False, open_world=False, destructive=True
     ),
     "propose_policy_change": _annotations(
         "Propose policy change", read_only=False, open_world=True
