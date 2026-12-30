@@ -410,6 +410,45 @@ describe('Start: What should Preloop do first?', () => {
       );
     }
 
+    it('separates model setup, account opt-in and testing without enabling anything', async () => {
+      Object.assign(access, {
+        enabled: false,
+        reason: 'account_off',
+        can_view: true,
+      });
+      const view = await mount();
+      await waitUntil(() => !!setup(view));
+      const link = (href: string) =>
+        setup(view)?.querySelector(`a[href="${href}"]`);
+      const settings = '/console/agents/preloop_agent?tab=access';
+      expect(link('/console/models')).to.exist;
+      expect(link(settings)).to.exist;
+      expect(setup(view)!.textContent).to.contain('off for this account');
+      await click(view, 'Skip for now');
+      expect(cards(view)).to.have.length(5);
+      await click(view, 'Resume model setup');
+      Object.assign(access, {
+        model_status: 'ready',
+        model_source: 'built_in',
+        model: 'System LLM',
+      });
+      await click(view, 'Check setup');
+      await waitUntil(() => !link('/console/models'));
+      expect(link(settings)).to.exist;
+      expect(setup(view)!.textContent).not.to.contain('Test in agent');
+      Object.assign(access, {
+        enabled: true,
+        available: true,
+        reason: 'available',
+      });
+      await click(view, 'Check setup');
+      await waitUntil(
+        () => !!setup(view)?.textContent?.includes('Test in agent')
+      );
+      expect(link(settings)).not.to.exist;
+      expect(sent.every((c) => c.method === 'GET')).to.be.true;
+    });
+
     it('explains an invalid default and lets the owner proceed manually', async () => {
       access.model_status = 'incompatible';
       const view = await mount();
@@ -430,7 +469,12 @@ describe('Start: What should Preloop do first?', () => {
     for (const [label, change] of Object.entries({
       member: { can_manage: false },
       'no model edit permission': { can_choose_model: false },
-      disabled: { enabled: false, reason: 'account_off' },
+      disabled: { enabled: false, reason: 'instance_off' },
+      'account off without agent access': {
+        enabled: false,
+        reason: 'account_off',
+        can_view: false,
+      },
       'system fallback': {
         available: true,
         reason: 'available',

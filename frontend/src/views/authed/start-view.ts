@@ -159,6 +159,7 @@ export class StartView extends LitElement {
   @state() private agentClosed: string | null = null;
   @state() private modelSetup?: {
     status?: string;
+    accountOff?: boolean;
     ready?: boolean;
     message: string;
   };
@@ -778,18 +779,29 @@ export class StartView extends LitElement {
       this.agentHere() &&
       currentConsoleSession()?.cache === session?.cache;
     try {
-      const access = await recordRead<AgentAccess & { model_status?: string }>(
-        '/agent/eligibility',
-        signal
-      );
+      const access = await recordRead<
+        AgentAccess & { model_status?: string; can_view?: boolean }
+      >('/agent/eligibility', signal);
       if (!current()) return;
-      if (!access.enabled || !access.can_manage || !access.can_choose_model) {
+      // Account policy is checked before the model. A ready model still
+      // requires a separate, reviewed opt-in on the Access tab.
+      const accountOff =
+        access.reason === 'account_off' &&
+        access.enabled === false &&
+        access.can_view === true;
+      if (!access.can_manage || !access.can_choose_model) {
         this.modelSetup = undefined;
-      } else if (access.reason === 'no_model' && access.available === false) {
+      } else if (
+        access.available === false &&
+        (accountOff || (access.enabled && access.reason === 'no_model'))
+      ) {
         this.modelSetup = {
+          accountOff,
           status: access.model_status,
           message: this.modelSetup
-            ? 'Still no usable default. Review the settings in Models.'
+            ? access.model_status === 'ready'
+              ? 'The model is ready. The agent is still off.'
+              : 'Still no usable default. Review the settings in Models.'
             : '',
         };
       } else if (
@@ -818,6 +830,7 @@ export class StartView extends LitElement {
   private renderModelSetup(): unknown {
     const setup = this.modelSetup;
     if (!setup || !this.agentHere() || !this.outcomes?.can_edit) return nothing;
+    const needsModel = !setup.ready && setup.status !== 'ready';
     const toggle = this.scoped(() => {
       if (setup.ready) {
         this.modelSetup = undefined;
@@ -836,7 +849,7 @@ export class StartView extends LitElement {
         ${setup.ready ? 'Test the Preloop agent' : 'Set up the Preloop agent (optional)'}
       </h2>
       ${
-        setup.ready
+        !needsModel
           ? nothing
           : html`<p>
                 ${modelGuidance(setup.status)} In Models,
@@ -851,6 +864,21 @@ export class StartView extends LitElement {
                 may charge for tests and conversations.
               </p>`
       }
+      ${
+        setup.accountOff
+          ? html`<p>
+              The agent is off for this account. Once a model is ready, open
+              <a
+                href="/console/agents/preloop_agent?tab=access"
+                target="_blank"
+                rel="noopener"
+                >Agent access</a
+              >
+              in a new tab to review permissions and costs and turn it on for
+              eligible members. You can also leave it off and continue below.
+            </p>`
+          : nothing
+      }
       <div role="status">${setup.message}</div>
       <div class="model-actions">
         ${
@@ -859,14 +887,12 @@ export class StartView extends LitElement {
                 'Reply with OK to confirm the connection. Do not use any tools.',
                 'Test in agent'
               )
-            : html` <a href="/console/models" target="_blank" rel="noopener"
-                  >Open Models in a new tab</a
-                >
+            : html`${needsModel ? html`<a href="/console/models" target="_blank" rel="noopener">Open Models in a new tab</a>` : nothing}
                 <sl-button
                   size="small"
                   ?loading=${this.checkingModel}
                   @click=${this.scoped(this.checkDefault)}
-                  >Check default</sl-button
+                  >${setup.accountOff ? 'Check setup' : 'Check default'}</sl-button
                 >`
         }
         <sl-button size="small" variant="text" @click=${toggle}
