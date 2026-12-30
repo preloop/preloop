@@ -1,6 +1,7 @@
 """Upgrade an existing console without losing preferences or policy reviews."""
 
 from datetime import UTC, datetime, timedelta
+from importlib import import_module
 from types import ModuleType
 
 import pytest
@@ -42,6 +43,17 @@ def test_repair_missing_proposals_once(
         "ix_policy_queue": ["account_id", "status", "expires_at"],
         "ix_policy_author": ["account_id", "author", "created_at"],
     }
+    # Apply the subsequent delivery migration before using the current model.
+    notices = import_module("preloop.models.alembic.versions.20270319_proposal_notices")
+    with Operations.context(MigrationContext.configure(connection)):
+        notices.upgrade()
+    assert any(
+        index["name"] == "ix_policy_notice_due"
+        and index["column_names"] == ["notice_at"]
+        for index in inspect(connection).get_indexes(
+            "policy_proposal", schema="console_repair"
+        )
+    )
     proposal = policy_proposal.create(
         db_session,
         account_id=test_user.account_id,
@@ -61,6 +73,7 @@ def test_repair_missing_proposals_once(
     db_session.expire_all()
     saved = policy_proposal.fetch(db_session, test_user.account_id, proposal_id)
     assert saved is not None and saved.review == {"summary": {"added": 0}}
+    assert saved.notice_at is not None and saved.delivery is None
     current = console_preference.get(db_session, test_user)
     assert current.revision == original_revision
     assert current.frame is not None and current.frame.new_console is True

@@ -8,7 +8,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from preloop.models import models
-from preloop.models.crud import crud_audit_log
+from preloop.models.crud import crud_audit_log, crud_user_role
 
 Proposal = models.PolicyProposal
 
@@ -50,7 +50,7 @@ def create(
     db: Session, *, replaces: models.PolicyProposal | None = None, **fields: Any
 ) -> models.PolicyProposal:
     """Publish the immutable document and its audit record together."""
-    row = Proposal(**fields)
+    row = Proposal(**fields, notice_at=datetime.now(UTC))
     db.add(row)
     db.flush()
     if replaces is not None:
@@ -61,6 +61,7 @@ def create(
             replaces.status = "withdrawn"
             replaces.decided_by = UUID(row.proposer["user_id"])
             replaces.decided_at = datetime.now(UTC)
+            replaces.notice_at = replaces.decided_at
             audit(db, replaces, "withdrawn")
     audit(db, row, "proposed")
     db.commit()
@@ -80,6 +81,7 @@ def expire(db: Session, account: UUID) -> None:
     ).all()
     for row in rows:
         row.status = "expired"
+        row.notice_at = datetime.now(UTC)
         audit(db, row, row.status)
     if rows:
         db.commit()
@@ -228,6 +230,7 @@ def finish(
     row.status = status
     row.decided_by = actor
     row.decided_at = datetime.now(UTC)
+    row.notice_at = row.decided_at
     audit(db, row, status, actor)
     db.commit()
 
@@ -237,3 +240,88 @@ def fail_import(db: Session, row: models.PolicyProposal, actor: UUID) -> None:
     db.rollback()
     audit(db, row, "apply_failed", actor)
     db.commit()
+
+
+def is_owner(db: Session, account: models.Account, user: models.User) -> bool:
+    """Match the owner requirement for reviewing a personal rule."""
+    return user.id == account.primary_user_id or any(
+        role.is_system_role
+        and role.name == "owner"
+        and role.account_id in (None, account.id)
+        for role in crud_user_role.get_user_roles(db, user_id=user.id)
+    )
+
+
+def still_pending(db: Session, account: UUID, pid: UUID) -> bool:
+    """Check for a decision made while delivering to another recipient."""
+    return (
+        db.scalar(
+            select(Proposal.id).where(
+                Proposal.id == pid,
+                Proposal.account_id == account,
+                Proposal.status == "pending",
+                Proposal.expires_at > datetime.now(UTC),
+            )
+        )
+        is not None
+    )
+
+
+def due_notice(db: Session, now: datetime) -> models.PolicyProposal | None:
+    """Lock one due proposal without waiting on a decision or another replica."""
+    return db.scalar(
+        select(Proposal)
+        .where(Proposal.notice_at <= now)
+        .order_by(Proposal.notice_at)
+        .limit(1)
+        .with_for_update(skip_locked=True)
+        .execution_options(populate_existing=True)
+    )
+
+
+def receipt_statuses(
+    db: Session, account: UUID, pending: dict[str, dict[str, str]]
+) -> dict[str, str]:
+    """Look up only this proposal's outstanding outbox primary keys."""
+    result = {}
+    for model in (models.ChatWork, models.WebhookDelivery):
+        ids = [
+            UUID(key)
+            for key, item in pending.items()
+            if (item["channel"] == "webhook") == (model is models.WebhookDelivery)
+        ]
+        if ids:
+            result.update(
+                {
+                    str(key): status
+                    for key, status in db.execute(
+                        select(model.id, model.status).where(
+                            model.account_id == account, model.id.in_(ids)
+                        )
+                    )
+                }
+            )
+    return result
+
+
+def audit_delivery(
+    db: Session,
+    row: models.PolicyProposal,
+    phase: str,
+    channel: str,
+    sent: int,
+    failed: int,
+) -> None:
+    """Record transport outcomes without destinations, policy text or credentials."""
+    event = "notification" if channel else "no_reviewer_notified"
+    crud_audit_log.log_action(
+        db,
+        account_id=row.account_id,
+        user_id=UUID(row.proposer["user_id"]),
+        action=f"policy_proposal_{event}",
+        resource_type="policy_proposal",
+        resource_id=str(row.id),
+        status="success" if sent and not failed else "failure",
+        details=dict(phase=phase, channel=channel, sent=sent, failed=failed),
+        commit=False,
+    )
