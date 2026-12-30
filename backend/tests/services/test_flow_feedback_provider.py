@@ -330,6 +330,7 @@ def gitlab_fixture(
         "sha": "head",
         "state": "opened",
         "blocking_discussions_resolved": True,
+        "author": {"id": 19},
     }
     if head_pipeline is not None:
         mr["head_pipeline"] = head_pipeline
@@ -1174,7 +1175,13 @@ async def test_gitlab_close_during_gate_reads_stops_feedback(
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "approved_ids, expected",
-    [([], False), ([17], False), ([17, 17], False), ([17, 18], True)],
+    [
+        ([], False),
+        ([17], False),
+        ([17, 17], False),
+        ([17, 18], True),
+        ([17, 19], False),
+    ],
 )
 async def test_gitlab_configured_approval_minimum_is_enforced(
     approved_ids: list[int], expected: bool

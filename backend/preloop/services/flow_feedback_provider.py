@@ -19,6 +19,7 @@ from preloop.models.crud.oauth_app_installation import crud_oauth_app_installati
 from preloop.services.managed_credentials import tracker_credential_source
 from preloop.services.review_publication import is_review_start_notice
 from preloop.sync.trackers import create_tracker_client
+from preloop.sync.trackers.gitlab import independent_approvals_met
 from preloop.sync.exceptions import TrackerPermissionError, TrackerResponseError
 from preloop.utils.platform_review_marker import is_incomplete_platform_review
 from sqlalchemy.orm import Session
@@ -1099,16 +1100,9 @@ class FeedbackProvider:
             or jobs_truncated
         ):
             state.blocked_reason = "provider_page_limit"
-        approved_by = {
-            str(item["user"]["id"])
-            for item in approvals.get("approved_by", [])
-            if (item.get("user") or {}).get("id") is not None
-        }
-        state.reviews_passed = (
-            approvals.get("approvals_left", 1) == 0
-            and len(approved_by) >= int(self.thread.policy.get("required_approvals", 0))
-            and bool(mr.get("blocking_discussions_resolved", False))
-        )
+        state.reviews_passed = independent_approvals_met(
+            mr, approvals, minimum=int(self.thread.policy.get("required_approvals", 0))
+        ) and bool(mr.get("blocking_discussions_resolved", False))
         await self._gitlab_traces(get, repo, failed)
         state.feedback = self._comments(notes, "comment", sha) + [
             receipt("ci", item, head_sha=sha) for item in failed

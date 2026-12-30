@@ -76,7 +76,12 @@ def gitlab_api(monkeypatch: pytest.MonkeyPatch) -> tuple[dict, list]:
 
 
 @pytest.mark.asyncio
-async def test_open_merge_requests(gitlab_api: tuple[dict, list]) -> None:
+@pytest.mark.parametrize(
+    ("author_id", "decision"), [(2, "APPROVED"), ("3", None), (None, None)]
+)
+async def test_open_merge_requests(
+    gitlab_api: tuple[dict, list], author_id: object, decision: str | None
+) -> None:
     """Map all four attention reasons, approvals, and claim timestamps."""
     routes, calls = gitlab_api
     row = {
@@ -84,7 +89,7 @@ async def test_open_merge_requests(gitlab_api: tuple[dict, list]) -> None:
         "state": "opened",
         "web_url": f"{ORIGIN}/gitlab/{REPO}/-/merge_requests/11",
         "title": "Fix check",
-        "author": {"username": "jane-doe"},
+        "author": {"username": "jane-doe", "id": author_id},
         "labels": ["in-progress"],
         "sha": "abc",
         "target_branch": "main",
@@ -161,7 +166,7 @@ async def test_open_merge_requests(gitlab_api: tuple[dict, list]) -> None:
         "changes_requested",
     ]
     assert first.label_applied_at == {"in-progress": NOW}
-    assert (approved.review_decision, approved.mergeable) == ("APPROVED", "MERGEABLE")
+    assert (approved.review_decision, approved.mergeable) == (decision, "MERGEABLE")
     assert [query["page"] for path, query, _ in calls if path == "/merge_requests"] == [
         "1",
         "2",
