@@ -663,6 +663,14 @@ def test_control_receipts_and_revoked_owner_scope(
     )
     held = state()
     assert held["controller"] == "you" and held["can_release"]
+    colleague = _colleague(db_session, test_user.account_id)
+    agent.owner_user_id = colleague.id
+    db_session.commit()
+    claimed = client.get(RESOLVE, params={"session_id": target}).json()
+    assert claimed["owner_name"] == "Jane Doe"
+    assert claimed["controller_name"] == "You"
+    agent.owner_user_id = test_user.id
+    db_session.commit()
     assert before["version"] != held["version"]
     release = command("release")
     assert state()["can_release"]
@@ -1273,3 +1281,207 @@ def test_native_session_routes(
     agent.control_last_heartbeat_at = datetime.now(UTC)
     db_session.commit()
     assert control()["controller"] == "local"
+
+
+def test_session_people_and_hosts(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    test_viewer_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Prefer the worker and endpoint over enrollment and respect membership."""
+    from preloop.services import session_reader
+
+    agent, _ = _setup_controllable_agent(
+        client, db_session, test_user, session_source_id="example-machine"
+    )
+    agent.owner_user_id = test_user.id
+    agent.enrollment_hostname = "enrolled"
+    session = crud_runtime_session.get(db_session, agent.runtime_session_id)
+    assert session
+
+    def read() -> dict[str, Any]:
+        """Resolve the same session after each change."""
+        db_session.commit()
+        return dict(client.get(RESOLVE, params={"session_id": str(session.id)}).json())
+
+    assert read()["owner_name"] == "You"
+    assert read()["machine"] == "enrolled"
+    child = _session(
+        db_session,
+        test_user,
+        parent_session_id=session.id,
+        runtime_principal_type="managed_agent",
+        runtime_principal_id=str(agent.id),
+    )
+    db_session.commit()
+    nested = client.get(RESOLVE, params={"session_id": str(child.id)}).json()
+    assert nested["same_controller_as_parent"] and nested["same_machine_as_parent"]
+    other = _colleague(db_session, test_user.account_id)
+    agent.owner_user_id = other.id
+    session.desktop_endpoint_id = "desktop"
+    db_session.add(
+        models.DesktopEndpoint(
+            account_id=test_user.account_id,
+            managed_agent_id=agent.id,
+            endpoint_id="desktop",
+            hostname="current",
+        )
+    )
+    assert read()["owner_name"] == "Jane Doe"
+    assert read()["machine"] == "current"
+    nested = client.get(RESOLVE, params={"session_id": str(child.id)}).json()
+    assert nested["same_owner_as_parent"] and not nested["same_machine_as_parent"]
+    db_session.add(
+        models.SessionSpawn(
+            account_id=test_user.account_id,
+            runtime_session_id=session.id,
+            ticket_hash=uuid4().hex,
+            ticket_expires_at=datetime.now(UTC),
+            alias="task",
+            host="worker",
+        )
+    )
+    assert read()["machine"] == "worker"
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            session_reader,
+            "user_holds_permission",
+            lambda db, user, name: name not in {"view_users", "view_agents"},
+        )
+        row = read()
+        assert not row["owner_name"] and not row["machine"]
+    other.full_name = "hidden@example.com"
+    assert not read()["owner_name"]
+    agent.owner_user_id = test_viewer_user.id
+    assert not read()["owner_name"]
+    agent.owner_user_id = None
+    assert not read()["owner_name"]
+
+
+def test_session_runner_visibility(
+    client: TestClient,
+    db_session: Session,
+    thread: models.FlowConversation,
+    test_viewer_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only a visible runner may replace the hosted label."""
+    from preloop.models.crud import crud_flow_execution
+    from preloop.plugins import account_hooks
+    from preloop.services import session_reader
+
+    run = db_session.get(models.FlowExecution, thread.execution_id)
+    assert run
+
+    def place() -> str | None:
+        """Read location through the public page."""
+        db_session.commit()
+        name = client.post(QUERY, json={}).json()["items"][0]["machine"]
+        assert name is None or isinstance(name, str)
+        return name
+
+    assert place() is None
+    monkeypatch.setattr(
+        "preloop.services.runner_service.is_hosted_instance", lambda: True
+    )
+    crud_flow_execution.update(
+        db_session, run, {"agent_session_reference": "container:example"}
+    )
+    assert place() == "Preloop hosted"
+    crud_flow_execution.update(
+        db_session, run, {"agent_session_reference": f"runner:queued:pool:{run.id}"}
+    )
+    assert place() is None
+    runner = models.FlowRunner(
+        account_id=thread.account_id, name="Build pool", token_hash=uuid4().hex
+    )
+    db_session.add(runner)
+    db_session.flush()
+    crud_flow_execution.update(
+        db_session, run, {"agent_session_reference": f"runner:{runner.id}:{run.id}"}
+    )
+    assert place() == "Build pool"
+    crud_flow_execution.update(
+        db_session, run, {"agent_session_reference": None, "runner_id": runner.id}
+    )
+    assert place() == "Build pool"
+    runner.account_id = test_viewer_user.account_id
+    assert place() is None
+    monkeypatch.setattr(
+        account_hooks,
+        "extra_visible_ids",
+        lambda db, account, kind: (
+            [runner.id] if kind == account_hooks.VISIBLE_RUNNER else []
+        ),
+    )
+    assert place() == "Build pool"
+    with monkeypatch.context() as patch:
+        patch.setattr(session_reader, "filter_viewable", lambda *args: [])
+        assert place() is None
+    monkeypatch.setattr(
+        session_reader,
+        "user_holds_permission",
+        lambda db, user, name: name != "view_flows",
+    )
+    assert place() is None
+
+
+@pytest.mark.parametrize("source", ["codex", "flow_execution"])
+def test_session_context_batch(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    thread: models.FlowConversation,
+    source: str,
+) -> None:
+    """Raw flow runs and unknown agents each use one lookup at both sizes."""
+    from sqlalchemy import event
+
+    runner = models.FlowRunner(
+        account_id=test_user.account_id, name="Test pool", token_hash=uuid4().hex
+    )
+    db_session.add(runner)
+    db_session.flush()
+    for _ in range(50):
+        session = _session(db_session, test_user, prompt="")
+        if source == "flow_execution":
+            run = models.FlowExecution(
+                id=uuid4(),
+                flow_id=thread.flow_id,
+                status="SUCCEEDED",
+                runner_id=runner.id,
+            )
+            db_session.add(run)
+            session.session_source_type = source
+            session.session_source_id = str(run.id)
+    db_session.commit()
+    expected = "Test pool" if source == "flow_execution" else None
+
+    def count(size: int) -> int:
+        """Count statements on the test connection."""
+        statements: list[str] = []
+        connection = db_session.connection()
+
+        def capture(*args: Any) -> None:
+            """Record each statement."""
+            statements.append(args[2])
+
+        event.listen(connection, "before_cursor_execute", capture)
+        try:
+            rows = client.post(
+                QUERY, json={"limit": size, "filters": {"source": source}}
+            ).json()["items"]
+            assert len(rows) == size
+            assert all(
+                row["machine"] == expected and not row["owner_name"] for row in rows
+            )
+            assert sum("AS session_labels (" in sql for sql in statements) == 1
+            return len(statements)
+        finally:
+            event.remove(connection, "before_cursor_execute", capture)
+
+    # Warm the authenticated user after the fixture commit expires it.
+    count(1)
+    assert count(1) == count(50) > 0

@@ -6,6 +6,7 @@ import type { SessionRow } from '../session-reader-api';
 import { subagentSummary } from './session-subagents';
 import type { SessionSubagents } from './session-subagents';
 import './session-table';
+import { sessionFacts } from './session-facts';
 import type { SessionTable } from './session-table';
 
 const row = (
@@ -144,6 +145,60 @@ describe('session-subagents', () => {
     failing = false;
     [...el.shadowRoot!.querySelectorAll('button')].at(-1)!.click();
     await waitUntil(() => text(el).includes('Check the changelog'));
+  });
+
+  it('shows the holder and machine, keeping ownership in details', async () => {
+    const current = row('a', 'Review', {
+      source: 'codex',
+      owner_name: 'You',
+      controller_name: 'Jane Doe',
+      machine: 'workstation',
+    });
+    const child = row('b', 'Inspect', {
+      ...current,
+      id: 'b',
+      same_controller_as_parent: true,
+      machine: 'worker',
+    });
+    const table = await fixture<SessionTable>(
+      html`<session-table .rows=${[current, child]}></session-table>`
+    );
+    await waitUntil(
+      () => table.shadowRoot!.querySelectorAll('tr.data').length === 2
+    );
+    const [first, second] = table.shadowRoot!.querySelectorAll('.subject');
+    expect(first!.textContent).to.include('Jane Doe · workstation');
+    expect(second!.textContent).to.include('worker');
+    expect(second!.textContent).not.to.include('Jane Doe');
+    const details = await fixture(
+      html`<div>${sessionFacts(current, undefined, false)}</div>`
+    );
+    for (const label of ['You', 'Jane Doe', 'workstation'])
+      expect(details.textContent).to.include(label);
+    const old = await fixture(
+      html`<div>
+        ${sessionFacts({ ...row('c', 'Old', { source: 'codex' }), control: null } as unknown as SessionRow, undefined, false)}
+      </div>`
+    );
+    expect(old.textContent).to.include('Not reported');
+    expect(old.textContent).not.to.include('Another member or unassigned');
+  });
+
+  it('names the local owner when only the parent has a takeover', async () => {
+    const child = row('child', 'Inspect', {
+      source: 'codex',
+      owner_name: 'You',
+      same_owner_as_parent: true,
+      same_controller_as_parent: false,
+      parent: { id: 'root', title: 'Review' },
+    });
+    child.control.controller = 'local';
+    const details = await fixture(
+      html`<div>${sessionFacts(child, undefined, false)}</div>`
+    );
+    expect(details.textContent).not.to.include('Owner');
+    expect(details.textContent).to.include('In control');
+    expect(details.textContent).to.include('You');
   });
 
   it('folds subagents inside the parent row and links a lone one back', async () => {

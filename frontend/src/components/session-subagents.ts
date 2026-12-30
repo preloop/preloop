@@ -10,6 +10,7 @@ import {
 } from '../session-reader-api';
 import consoleStyles from '../styles/console-styles.css?inline';
 import { formatAbsoluteTime, formatRelativeTime } from '../utils/date';
+import { sessionLabels } from '../utils/session-labels';
 import { sessionTitle } from '../utils/session-title';
 import { sessionCaseHref, sessionEntryMode } from '../utils/session-window';
 import { statusBadge } from '../utils/status-badge';
@@ -117,6 +118,13 @@ export class SessionSubagents extends LitElement {
       p {
         margin: 0;
       }
+      .row small {
+        display: block;
+        font-size: var(--console-text-meta);
+        color: var(--console-meta-color);
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
       @media (max-width: 767px), (pointer: coarse) {
         button,
         .row {
@@ -217,7 +225,7 @@ export class SessionSubagents extends LitElement {
                 <a
                   href=${sessionCaseHref(row.id, { mode: sessionEntryMode(row) })}
                   title=${sessionTitle(row)}
-                  >${sessionTitle(row)}</a
+                  >${sessionTitle(row)}${sessionLabels(row) ? html`<small>${sessionLabels(row)}</small>` : nothing}</a
                 >
                 ${subagentState(row)}
                 <time

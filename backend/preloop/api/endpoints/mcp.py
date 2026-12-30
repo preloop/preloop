@@ -3415,7 +3415,12 @@ async def update_pull_request(
     ):
         return unchanged()
 
-    def record_receipt(provider: str, head_sha: Any, review_id: Any) -> None:
+    def record_receipt(
+        provider: str,
+        head_sha: Any,
+        review_id: Any,
+        submitted_action: Optional[str] = None,
+    ) -> None:
         if not review_action:
             return
         _record_review_receipt(
@@ -3425,7 +3430,7 @@ async def update_pull_request(
             provider=provider,
             repository=receipt_repository,
             pull_request=pr_number,
-            review_action=review_action,
+            review_action=submitted_action or review_action,
             head_sha=head_sha,
             provider_review_id=review_id,
         )
@@ -3512,6 +3517,9 @@ async def update_pull_request(
 
         # Track GitLab-specific limitations encountered during the request
         gitlab_warnings: list[str] = []
+        # What GitHub accepted differently from the requested review.
+        github_review_warning: Optional[str] = None
+        submitted_review_action = review_action
 
         # Handle review action if provided
         if review_action:
@@ -3596,8 +3604,16 @@ async def update_pull_request(
                 )
                 result_id = review_result.get("id")
                 result_url = review_result.get("html_url")
+                github_review_warning = review_result.get("warning")
+                if review_result.get("downgraded_from"):
+                    submitted_review_action = "comment"
                 logger.info(f"Successfully submitted review for PR {pr_number}")
-                record_receipt("github", review_result.get("commit_id"), result_id)
+                record_receipt(
+                    "github",
+                    review_result.get("commit_id"),
+                    result_id,
+                    submitted_review_action,
+                )
 
             else:  # GitLab
                 if review_action_lower == "approve":
@@ -3922,7 +3938,7 @@ async def update_pull_request(
         actions_failed = []
 
         if review_action:
-            actions_taken.append(f"review ({review_action})")
+            actions_taken.append(f"review ({submitted_review_action})")
         if has_updates:
             actions_taken.append("metadata update")
         if add_reaction:
@@ -3959,6 +3975,9 @@ async def update_pull_request(
         # Add warnings for GitLab limitations
         if gitlab_warnings:
             message += f". Note: {'; '.join(gitlab_warnings)}"
+
+        if github_review_warning:
+            message += f". Note: {github_review_warning}"
 
         return UpdatePullRequestResponse(
             pull_request_id=str(result_id) if result_id else pr_number,

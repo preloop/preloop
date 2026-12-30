@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Sessions show who has control and which machine or runner the session uses.
+
 - **An unanswered question can end with a default.** An agent can pass
   `default_option` to `ask_user`: the option it goes ahead with when nobody
   answers within `timeout_seconds`. The console, email, push and chat messages
@@ -826,6 +828,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the next upgrade. Rendering is unchanged while it is unset.
 
 ### Fixed
+
+- **A review of your own GitHub pull request is now posted.** GitHub refuses
+  approve and request changes from the pull request's author, so
+  `update_pull_request` failed. The review and its inline comments are now
+  submitted as a comment, and the response says the verdict neither approves nor
+  blocks the pull request.
 
 - **The classic Agents page stays fast with hundreds of agents (#3749).** Each
   **Load more agents** click froze the list and cards for longer than the last,
