@@ -782,7 +782,17 @@ def test_halt_or_denied_edit_after_claim_never_starts(
 
 @pytest.mark.parametrize("kind", ["github", "gitlab"])
 @pytest.mark.parametrize(
-    "case", ["id", "path", "partial", "ambiguous", "inactive", "foreign", "reused"]
+    "case",
+    [
+        "id",
+        "path",
+        "partial",
+        "unselected",
+        "ambiguous",
+        "inactive",
+        "foreign",
+        "reused",
+    ],
 )
 def test_ci_repair(
     client: TestClient,
@@ -808,7 +818,8 @@ def test_ci_repair(
     github = kind == "github"
     event = "pull_request_opened" if github else "merge_request_opened"
     flow.trigger_event_source = str(tracker.id)
-    flow.trigger_event_types = [event]
+    # A flow that only CI starts selects no tracker events.
+    flow.trigger_event_types = [] if case == "unselected" else [event]
     flow.allowed_mcp_tools = ["get_pull_request", "update_pull_request"]
     url = f"https://example.com/{project.slug}/{'pull' if github else '-/merge_requests'}/7"
     repo: dict[str, Any] = {
@@ -861,7 +872,7 @@ def test_ci_repair(
     ) as connect:
         changes = {"prompt_template": "updated"}
         plan = _preview(client, run, changes)
-        if case in {"id", "path", "partial"}:
+        if case in {"id", "path", "partial", "unselected"}:
             assert plan["can_retry"], plan["blockers"]
             assert connect.await_args.args[1] == project.id
             assert _apply(client, run, plan, changes).json()["child_execution_id"]
@@ -882,6 +893,13 @@ def test_ci_repair(
             == starter.calls[-2]["trigger_event_data"]
             == details
         )
+        if case == "unselected":
+            # An event the tracker delivered still needs its trigger.
+            details["tracker_id"] = str(tracker.id)
+            delivered = _execution(db_session, flow, details=details)
+            plan = _preview(client, delivered, changes)
+            assert not plan["can_retry"]
+            assert "no longer selected" in plan["blockers"][0]
 
 
 @pytest.mark.parametrize(

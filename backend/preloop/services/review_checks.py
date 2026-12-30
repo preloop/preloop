@@ -448,13 +448,6 @@ async def repair_check(
         if event.get("project_id") and str(event["project_id"]) != str(pid):
             blockers.append(stale)
             return result
-        if (
-            not isinstance(binding, CiReviewBinding)
-            and event_type
-            and event_type not in (flow.trigger_event_types or [])
-        ):
-            blockers.append("This event is no longer selected. Wait for a fresh event.")
-            return result
     else:
         try:
             pid = UUID(str(event.get("project_id")))
