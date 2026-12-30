@@ -3417,6 +3417,17 @@ describe('Needs you: Home in one request', () => {
     expect(reads()).to.deep.equal(['/home']);
   });
 
+  it('falls back to the badge endpoint when the opening read times out', async () => {
+    const held = Promise.withResolvers<Response>();
+    answers['/home'] = () => held.promise;
+    beginHomeInbox(cache, new AbortController().signal);
+    const header = renewInboxCounts({}, undefined, cache);
+    await waitUntil(() => reads().includes('/home'));
+    held.resolve(failure(504)());
+    expect((await header).waiting).to.equal(2);
+    expect(reads()).to.deep.equal(['/home', '/count']);
+  });
+
   it('prioritises the shared Home read', async () => {
     const el = await mount();
     await waitUntil(() => shown(el) === 2);

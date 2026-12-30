@@ -562,6 +562,7 @@ def test_agent_tied_and_zero_cost_pages(
     amounts = (0, 0.125, 0.125, 0)
     for i, agent in enumerate(agents):
         agent.last_seen_at = at
+        agent.display_name = f"Agent {i}"
         for j in (0, 1):
             receipt = _seed(db_session, test_user, "paid")
             receipt.runtime_principal_type = "managed_agent"
@@ -574,7 +575,11 @@ def test_agent_tied_and_zero_cost_pages(
     db_session.flush()
 
     pages = []
-    for sort, order in (("last-active", [0, 1, 2, 3]), ("spend", [1, 2, 0, 3])):
+    for sort, order in (
+        ("last-active", [0, 1, 2, 3]),
+        ("spend", [1, 2, 0, 3]),
+        ("name", [3, 2, 1, 0]),
+    ):
         url = URL + f"/page?tab=agents&sort={sort}&direction=desc&limit=2"
         first = client.get(url).json()
         last = client.get(url + "&cursor=" + first["next_cursor"]).json()
@@ -584,7 +589,7 @@ def test_agent_tied_and_zero_cost_pages(
         assert [row["spend"] for row in rows] == [2 * amounts[i] for i in order]
         assert [row["model"] for row in rows] == [f"model-{i}-1" for i in order]
         pages.append({row["id"]: row for row in rows})
-    assert pages[0] == pages[1]
+    assert pages[0] == pages[1] == pages[2]
 
 
 @pytest.mark.parametrize("own_only", [False, True])
@@ -674,7 +679,7 @@ def test_flow_page_matches_receipt_visibility(
                 return result
             params["cursor"] = page["next_cursor"]
 
-    for sort in ("last-run", "spend"):
+    for sort in ("last-run", "runs", "failures", "name", "spend"):
         with monkeypatch.context() as patch:
             patch.setattr(inventory, "_usage", legacy)
             expected = rows(sort)

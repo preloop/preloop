@@ -11,7 +11,7 @@ import {
 } from './console-session';
 import type { ConsoleReadCache } from './console-read-cache';
 import type { ConsoleScope } from './console-read-cache';
-import { sameScope } from './console-read-cache';
+import { readStatus, sameScope } from './console-read-cache';
 import {
   canPreviewPolicies,
   policyPreview,
@@ -674,8 +674,17 @@ export async function renewInboxCounts(
     readInboxCounts(filters, signal, cache, async (request) => {
       // The header can reach its wait limit before the Home strip mounts.
       if (inboxCountKey(filters).filters.params) return null;
-      const home = await cache?.joinBegun<HomeInbox | null>(homeQuery, request);
-      return home?.counts ?? null;
+      try {
+        const home = await cache?.joinBegun<HomeInbox | null>(
+          homeQuery,
+          request
+        );
+        return home?.counts ?? null;
+      } catch (error) {
+        request?.throwIfAborted();
+        if ([401, 403].includes(readStatus(error) ?? 0)) throw error;
+        return null;
+      }
     })
   );
 }
