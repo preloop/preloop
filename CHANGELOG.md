@@ -827,6 +827,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A pull or merge request the tracker cannot find is answered as not found.**
+  Reading or updating one returned a server error and reported a product error.
+  The tools now return 404 with the repository and number, and say that it may
+  not exist or the connected account may not have access to it.
+
 - **The classic Agents page stays fast with hundreds of agents (#3749).** Each
   **Load more agents** click froze the list and cards for longer than the last,
   about 6 seconds at 1,000 agents. The list and cards now draw only the agents

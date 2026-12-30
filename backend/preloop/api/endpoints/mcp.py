@@ -907,6 +907,37 @@ def _normalize_url(url: str) -> str:
     return normalized
 
 
+def _tracker_not_found(
+    error: Exception, action: str, target: str
+) -> Optional[HTTPException]:
+    """The refusal for a provider 404, or None for any other failure.
+
+    Providers answer 404 both for something that does not exist and for
+    something the connected account may not see, so the caller is told both.
+
+    Args:
+        error: The failure of the provider call.
+        action: What was attempted, for the log and the error detail.
+        target: The repository and number acted on.
+
+    Returns:
+        A 404 to raise, or None when the provider did not answer 404.
+    """
+    from preloop.sync.exceptions import TrackerResponseError
+
+    if not isinstance(error, TrackerResponseError) or error.status_code != 404:
+        return None
+    logger.warning(f"Not found on the tracker: could not {action} {target}")
+    return HTTPException(
+        status_code=404,
+        detail=(
+            f"Failed to {action} {target}: not found. Check the repository and "
+            "number; it may not exist, or the connected account may not have "
+            f"access to it. {error}"
+        ),
+    )
+
+
 async def _run_bitbucket(
     action: str, call: Awaitable[_ToolResult], provider: str = "Bitbucket"
 ) -> _ToolResult:
@@ -929,6 +960,8 @@ async def _run_bitbucket(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     except Exception as e:
+        if refusal := _tracker_not_found(e, action, f"on {provider}"):
+            raise refusal from e
         logger.error(f"{provider}: failed to {action}: {type(e).__name__}")
         raise HTTPException(
             status_code=502,
@@ -3173,6 +3206,10 @@ async def get_pull_request(
             )
 
     except Exception as e:
+        if refusal := _tracker_not_found(
+            e, "get pull request/merge request", f"{project_path}#{pr_number}"
+        ):
+            raise refusal from e
         logger.error(
             f"Error getting pull request/merge request {pr_number}: {type(e).__name__}"
         )
@@ -3918,6 +3955,10 @@ async def update_pull_request(
     except HTTPException:
         raise
     except Exception as e:
+        if refusal := _tracker_not_found(
+            e, "update pull request/merge request", f"{project_path}#{pr_number}"
+        ):
+            raise refusal from e
         logger.error(
             f"Error updating pull request/merge request {pr_number}: {type(e).__name__}"
         )
