@@ -4150,7 +4150,7 @@ def _platform_review_with_links(
             if isinstance(number, int) and not isinstance(number, bool):
                 links["pull_request_url"] = f"{repo}/pull/{number}"
                 review_id = record.get("review_id")
-                if record.get("review") == "posted" and review_id:
+                if record.get("review") in ("posted", "incomplete") and review_id:
                     links["review_url"] = (
                         f"{repo}/pull/{number}#pullrequestreview-{review_id}"
                     )

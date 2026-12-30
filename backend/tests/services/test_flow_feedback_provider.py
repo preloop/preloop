@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from preloop.utils.platform_review_marker import review_marker
 from preloop.services.flow_feedback_provider import (
     FeedbackProvider,
     bounded_text,
@@ -1286,6 +1287,15 @@ async def test_github_commented_summary_preserves_previous_verdict(
                     "user": {"id": 43, "type": "Bot"},
                     "state": "COMMENTED",
                     "body": "implementer self-summary",
+                },
+                {
+                    # Trusted, but its findings are provisional: no repair.
+                    "id": 54,
+                    "user": {"id": 42, "type": "Bot"},
+                    "state": "COMMENTED",
+                    "commit_id": "head",
+                    "body": review_marker("e1", "head", "f" * 32, incomplete=True)
+                    + "\n\nIncomplete Preloop review",
                 },
                 {
                     "id": 53,

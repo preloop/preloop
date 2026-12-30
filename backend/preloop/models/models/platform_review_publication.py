@@ -29,6 +29,10 @@ STATE_STATUS_ONLY = "status_only"
 STATE_SKIPPED = "skipped"
 #: An attempt ended without completing; ``reason`` says why.
 STATE_FAILED = "failed"
+#: ``review_state`` only: the run ended incomplete and what it found is on the
+#: provider as a comment that says so. Never a delivered review: ``state``
+#: stays ``status_only`` or ``skipped``.
+REVIEW_INCOMPLETE = "incomplete"
 
 
 class PlatformReviewPublication(Base):
@@ -68,7 +72,8 @@ class PlatformReviewPublication(Base):
     pull_request: Mapped[str] = mapped_column(String(64), nullable=False)
     #: Reviewed commit of the execution's own binding.
     head_sha: Mapped[str] = mapped_column(String(64), nullable=False)
-    #: ``posted`` or ``skipped`` once the review step was decided.
+    #: ``posted``, ``incomplete`` (a marked comment, not a review) or
+    #: ``skipped`` once the review step was decided.
     review_state: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
     #: ``comment``, ``approve`` or ``request_changes``.
     review_action: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)

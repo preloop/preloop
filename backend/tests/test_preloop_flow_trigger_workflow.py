@@ -26,6 +26,7 @@ import yaml  # type: ignore[import-untyped]
 from preloop.api.endpoints.flows import RESERVED_TRIGGER_KEYS
 from preloop.services.prompt_resolvers.base import ResolverContext
 from preloop.services.prompt_resolvers.trigger_event import TriggerEventResolver
+from preloop.utils.platform_review_marker import review_marker
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "preloop-flow-trigger.yml"
@@ -579,6 +580,14 @@ def test_fast_admission_dedups_only_on_bot_reviews(tmp_path: Path) -> None:
         tmp_path / "b", fast="success", reviews=[_review("Bot", "COMMENTED")]
     )
     assert "reviewed=true" in bot
+    # An incomplete review does not stand in for the review of this head.
+    marker = review_marker("e1", HEAD_SHA, "f" * 32, incomplete=True)
+    _, incomplete = _run_fast_admission(
+        tmp_path / "i",
+        fast="success",
+        reviews=[_review("Bot", "COMMENTED", body=marker + "\n\nIncomplete")],
+    )
+    assert "reviewed=true" not in incomplete
     _, dispatched = _run_fast_admission(
         tmp_path / "d",
         fast="success",
