@@ -15,6 +15,21 @@ function hasCases(suite) {
   return !!suite && (suite.tests.length > 0 || suite.suites.some(hasCases));
 }
 
+// A lazy import awaited by a test is reported on that case, even if the
+// session has no browser logs or top-level errors.
+function* failedCases(suite) {
+  if (!suite) return;
+  for (const test of suite.tests) {
+    if (!test.passed && !test.skipped) yield test;
+  }
+  for (const child of suite.suites) yield* failedCases(child);
+}
+
+function localImportError(error) {
+  return (!error?.name || error.name === 'TypeError') &&
+    error?.message?.replace(/^TypeError: /, '').search(loopbackModuleFetch) === 0;
+}
+
 /**
  * Only browser startup and local module transport failures qualify.
  *
@@ -24,9 +39,11 @@ function hasCases(suite) {
  */
 export function sessionOutcome(session, lostModule = () => false) {
   if (session.passed === true) return 'passed';
-  if (session.errors.some(({ message }) =>
-    loopbackNetworkChange.test(message) ||
-    message.replace(/^TypeError: /, '').search(loopbackModuleFetch) === 0
+  const failures = [...failedCases(session.testResults)];
+  if (failures.length && !session.errors.length &&
+      failures.every(test => localImportError(test.error))) return 'retry';
+  if (session.errors.some(error =>
+    loopbackNetworkChange.test(error.message) || localImportError(error)
   )) return 'retry';
   if (session.logs?.some(args => args.some(
     value => typeof value === 'string' && loopbackModuleFetch.test(value)

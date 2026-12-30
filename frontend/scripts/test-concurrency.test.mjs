@@ -154,6 +154,28 @@ test('browser startup or loopback transport failures qualify for a session retry
   }), 'failed');
 });
 
+test('a local lazy import can fail inside a nested test case', async () => {
+  const { sessionOutcome } = await import('./ci-browser-tests.mjs');
+  const local = 'Failed to fetch dynamically imported module: http://localhost:4321/route.ts';
+  const failure = (message, name = 'TypeError') => ({
+    passed: false, skipped: false, error: { name, message },
+  });
+  const result = (...tests) => sessionOutcome({
+    passed: false,
+    errors: [],
+    testResults: {
+      tests: [{ passed: true }, { passed: false, skipped: true }],
+      suites: [{ tests, suites: [] }],
+    },
+  });
+  assert.equal(result(failure(local)), 'retry');
+  assert.equal(result(failure('TypeError: ' + local)), 'retry');
+  assert.equal(result(failure(local.replace('http://localhost:4321', 'https://example.com'))), 'failed');
+  assert.equal(result(failure(local, 'AssertionError')), 'failed');
+  assert.equal(result(failure(local), failure('expected 1 to equal 2', 'AssertionError')), 'failed');
+  assert.equal(result(failure(local), { passed: false }), 'failed');
+});
+
 test('a hung page qualifies only when that page lost a module to the network', async () => {
   const { sessionOutcome } = await import('./ci-browser-tests.mjs');
   const hung = {
