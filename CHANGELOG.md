@@ -829,6 +829,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The agent page and session list work after a model is renamed.** In an
+  account that sees a renamed model, the page of an agent with a session
+  answered 500. The session list added every usage row of the deployment to
+  each session, so its request, token and cost totals were too high and the
+  list could exceed the statement timeout.
+
 - **Opening one session no longer checks every session of the account.** On an
   account with a built-in agent, the session page decided which sessions are
   private for the whole account, and could exceed the statement timeout. It now
