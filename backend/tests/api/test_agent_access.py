@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from preloop.models import models
 from preloop.models.crud import console_preference, crud_account, tool_sets
-from tests.api.test_console_inbox import workflow
+from tests.api.console_inbox_support import workflow
 from tests.api.test_effective_access import _server
 
 ROOT = "/api/v1/account/agents/with-access"

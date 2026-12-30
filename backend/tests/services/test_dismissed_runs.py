@@ -14,7 +14,7 @@ from preloop.models.crud.flow_execution import FlowExecution
 from preloop.services import approval_park
 from preloop.services.flow_child_wait import resume_parent_if_ready
 from preloop.utils.approval_closure import DISMISSED, closure
-from tests.api.test_console_inbox import workflow
+from tests.api.console_inbox_support import workflow
 from tests.bound_session import bound_session_factory
 from tests.park_chain import make_chain, make_flow
 

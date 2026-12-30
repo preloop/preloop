@@ -16,7 +16,7 @@ from preloop.models import models
 from preloop.models.crud import console_inbox as crud
 from preloop.plugins import account_hooks
 from preloop.services import worker_inbox
-from tests.api.test_console_inbox import EVERYTHING, request, workflow
+from tests.api.console_inbox_support import EVERYTHING, request, workflow
 from tests.api.test_console_inbox_workers import add, key, parent  # noqa: F401
 
 HOME = "/api/v1/console/inbox/home"

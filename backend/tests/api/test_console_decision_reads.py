@@ -12,7 +12,7 @@ from preloop.models import models
 from preloop.models.crud import crud_chat, owner_consent
 from preloop.models.crud.console_inbox import read_counts
 from sqlalchemy.orm import Session
-from tests.api.test_console_inbox import (
+from tests.api.console_inbox_support import (
     COUNT,
     INBOX,
     ids,
