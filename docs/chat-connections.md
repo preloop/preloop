@@ -145,8 +145,12 @@ user, through the same endpoint as the console, so permissions, eligibility and
 sign-in requirements still apply. The post then shows the outcome in place of
 the buttons. If Preloop refuses the vote, the buttons come back with a notice.
 
-Approve is left out when the post shortens or withholds a value. Questions,
-policy holds and runner consent keep their text prompt and links.
+When a post hides, shortens or omits arguments, it names them and marks the
+post as a summary. You can still **Approve** or **Deny** the full call from
+the post. Choose **Open in Preloop** to review the request first. If another
+approver changes the arguments, the old **Approve** button records no vote.
+Questions, policy holds, runner consent and external decisions keep their own
+prompts.
 
 Mattermost sends a press from its **server**, not from the member's device. The
 server needs outbound HTTPS to `/api/v1/chat/ingress/{connection_id}` on this

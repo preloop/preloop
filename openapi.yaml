@@ -92597,6 +92597,9 @@ components:
             - console
             - mobile
             - slack
+            - mattermost
+            - discord
+            - teams
             - email
             - cli
             - terminal
@@ -92905,6 +92908,9 @@ components:
             - console
             - mobile
             - slack
+            - mattermost
+            - discord
+            - teams
             - email
             - cli
             - terminal

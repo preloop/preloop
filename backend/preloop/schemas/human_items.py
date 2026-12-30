@@ -20,7 +20,16 @@ from preloop.route_fields import RouteFields
 ItemKind = Literal["decide", "act", "provide"]
 Urgency = Literal["now", "today", "whenever"]
 AnsweredVia = Literal[
-    "console", "mobile", "slack", "email", "cli", "terminal", "default"
+    "console",
+    "mobile",
+    "slack",
+    "mattermost",
+    "discord",
+    "teams",
+    "email",
+    "cli",
+    "terminal",
+    "default",
 ]
 
 

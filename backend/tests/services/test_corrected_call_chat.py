@@ -45,12 +45,13 @@ def correct(f: SimpleNamespace, request: models.ApprovalRequest, count: int) -> 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("summary", [False, True])
 async def test_mattermost_press_covers_the_version_of_its_card(
-    mattermost: SimpleNamespace, real_app: FastAPI
+    mattermost: SimpleNamespace, real_app: FastAPI, summary: bool
 ) -> None:
     """A press on the older card decides nothing and says why."""
     f = mattermost
-    request = mm.make_request(f)
+    request = mm.make_request(f, {"count": 2, "text": "private"} if summary else None)
     await mm.deliver(f, real_app, request)
     await mm.press(f, real_app, mm.buttons(f)["Approve"])
     correct(f, request, 1)
@@ -59,7 +60,9 @@ async def test_mattermost_press_covers_the_version_of_its_card(
     f.db.refresh(request)
     assert request.status == "pending" and not request.responses
     (attachment,) = f.edits[-1]["attachments"]
-    assert attachment["text"] == mattermost_approvals.CHANGED
+    assert mattermost_approvals.CHANGED in attachment["text"]
+    if summary:
+        assert "This is a summary." in attachment["text"]
     assert [a["name"] for a in attachment["actions"]] == ["Approve", "Deny"]
 
 
