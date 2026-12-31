@@ -422,7 +422,15 @@ jobs:
         continue-on-error: true
         run: mypy --follow-imports=skip --ignore-missing-imports scripts/ci_select.py scripts/run_backend_shard.py
 
+      # Lint runs even when the frontend matrix is skipped or reused. Check
+      # the entire TypeScript tree here and keep the writing hook local.
+      - name: Check TypeScript formatting
+        working-directory: frontend
+        run: npm run format:check
+
       - name: Run pre-commit
+        env:
+          SKIP: frontend-format
         run: pre-commit run --all-files
 
       - name: Test CI efficiency guards
@@ -1361,9 +1369,9 @@ jobs:
       - name: Install dependencies
         run: npm ci --prefer-offline
 
-      - name: Check formatting and types
+      - name: Check frontend types
         if: matrix.kind == 'checks'
-        run: npm run format:check && npm run typecheck
+        run: npm run typecheck
 
       - name: Production build
         if: matrix.kind == 'checks'
