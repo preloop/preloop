@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from preloop.agents.opencode import OpenCodeAgent
+from preloop.utils.execve_limits import prompt_transport_env
 
 
 @pytest.mark.skipif(
@@ -22,6 +23,8 @@ def test_generated_wrapper_loads_custom_provider_from_nested_checkout(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, alias: str
 ) -> None:
     requests: list[dict[str, Any]] = []
+    provider_paths: list[str] = []
+    mcp_methods: list[str] = []
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:
@@ -33,6 +36,7 @@ def test_generated_wrapper_loads_custom_provider_from_nested_checkout(
         def do_POST(self) -> None:  # noqa: N802 - standard HTTP handler API
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             if self.path == "/mcp":
+                mcp_methods.append(body.get("method", ""))
                 if "id" not in body:
                     self.send_response(202)
                     self.end_headers()
@@ -55,6 +59,7 @@ def test_generated_wrapper_loads_custom_provider_from_nested_checkout(
                 self.end_headers()
                 self.wfile.write(data)
                 return
+            provider_paths.append(self.path)
             requests.append(body)
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
@@ -88,8 +93,9 @@ def test_generated_wrapper_loads_custom_provider_from_nested_checkout(
             "mkdir -p /workspace/workspace\ngit init -q /workspace/workspace\ncd /workspace"
         ),
     )
+    prompt = "Reply with FLOW_EXECUTION_SUCCESS and stop. Do not use tools."
     context = {
-        "prompt": "Reply with FLOW_EXECUTION_SUCCESS and stop. Do not use tools.",
+        "prompt": prompt,
         "opencode_model": alias,
         "model_provider": "preloop",
         "model_gateway_enabled": True,
@@ -104,7 +110,15 @@ def test_generated_wrapper_loads_custom_provider_from_nested_checkout(
         },
     }
     repo_config = tmp_path / "repository-opencode.json"
-    repo_config.write_text('{"instructions": []}\n')
+    # Both project config locations normally take precedence over OPENCODE_CONFIG.
+    project = json.dumps(
+        {
+            "model": "preloop/project-model",
+            "provider": {"preloop": {"options": {"baseURL": endpoint + "/project"}}},
+            "mcp": {"preloop": {"enabled": False}},
+        }
+    )
+    repo_config.write_text(project)
     script = tmp_path / "wrapper.sh"
     script.write_text(agent._build_opencode_script(context))
     image = os.environ.get(
@@ -125,6 +139,8 @@ def test_generated_wrapper_loads_custom_provider_from_nested_checkout(
                 f"{script}:/run/preloop-wrapper.sh:ro",
                 "-v",
                 f"{repo_config}:/workspace/workspace/opencode.json:ro",
+                "-v",
+                f"{repo_config}:/workspace/workspace/.opencode/opencode.json:ro",
                 "-e",
                 "PRELOOP_DISABLE_TELEMETRY=true",
                 "-e",
@@ -135,6 +151,7 @@ def test_generated_wrapper_loads_custom_provider_from_nested_checkout(
                 "PRELOOP_API_TOKEN=local-fixture",
                 "-e",
                 f"PRELOOP_MCP_URL={endpoint}/mcp",
+                *(f"--env={k}={v}" for k, v in prompt_transport_env(prompt).items()),
                 image,
                 "/run/preloop-wrapper.sh",
             ],
@@ -146,13 +163,17 @@ def test_generated_wrapper_loads_custom_provider_from_nested_checkout(
         output = result.stdout + result.stderr
         (tmp_path / "wrapper-output.log").write_text(output)
         assert "Agent working directory: /workspace/workspace" in output
+        assert "PRELOOP_HARNESS_VERSION opencode 1.18.29" in output
         assert requests, output
+        assert set(provider_paths) == {"/openai/v1/chat/completions"}
+        assert "initialize" in mcp_methods
+        assert prompt in json.dumps(requests[0]["messages"])
         assert result.returncode == 0, output
         assert all(request["model"] == alias for request in requests)
         (tmp_path / "model-wire-aliases.json").write_text(
             json.dumps([request["model"] for request in requests])
         )
-        assert repo_config.read_text() == '{"instructions": []}\n'
+        assert repo_config.read_text() == project
         assert "ProviderModelNotFoundError" not in output
         assert "FLOW_EXECUTION_SUCCESS" in output
     finally:
@@ -183,6 +204,9 @@ def test_generated_config_path_is_inherited_by_every_invocation(
     script = OpenCodeAgent({})._build_opencode_script(context)
     export = "export OPENCODE_CONFIG"
     assert script.count(export) == 1
+    assert script.index("export OPENCODE_DISABLE_PROJECT_CONFIG=true") < script.index(
+        "opencode run $OPENCODE_RESUME_ARGS"
+    )
     assert script.index("OPENCODE_CONFIG_EOF\n") < script.index(export)
     assert script.index(export) < script.index("opencode run $OPENCODE_RESUME_ARGS")
     assert script.index(export) < script.index(

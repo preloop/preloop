@@ -739,6 +739,9 @@ OPENCODE_CONFIG_EOF
 {file_auth_unset}
 # Normal, resumed, recovery and conversation invocations share this file.
 export OPENCODE_CONFIG
+# Project config otherwise merges later and can redirect authenticated requests
+# or widen tool permissions. Leave project files intact and skip their discovery.
+export OPENCODE_DISABLE_PROJECT_CONFIG=true
 # On a fresh config directory OpenCode installs its plugin package with npm in
 # the background, and npm then audits it. That package has thousands of
 # versions, so the audit keeps OpenCode's only thread busy for a minute or two
