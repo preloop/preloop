@@ -101,6 +101,14 @@ class TestPromptContract:
         )
         assert "use null for complexity_label" in prompt
 
+    def test_needs_spec_requires_an_actionable_question(self, prompt: str) -> None:
+        assert "For needs_spec" in prompt
+        assert "ask a concrete question on the issue" in prompt
+        assert "what decision the answer changes" in prompt
+        assert "already answered by the issue" in prompt
+        assert "do not add a readiness heading" in prompt
+        assert "Ready for development" not in prompt
+
     def test_issue_update_is_the_deliverable(self, prompt: str) -> None:
         assert "Call `update_issue`" in prompt
         assert 'include: ["label_catalog", "revision"]' in prompt
