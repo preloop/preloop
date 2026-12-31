@@ -3852,13 +3852,15 @@ async def update_pull_request(
                         "(inline diff positioning not available)"
                     )
                     for comment in review_comments:
-                        await _post_gitlab_review_note(
+                        discussion = await _post_gitlab_review_note(
                             tracker_client,
                             discussion=True,
                             mr_iid=pr_number,
                             body=f"**{comment['path']}:{comment['line']}**\n\n"
                             f"{comment['body']}",
                         )
+                        # Findings-only reviews have no separate verdict note.
+                        gitlab_review_id = gitlab_review_id or discussion.get("id")
                 record_receipt("gitlab", None, gitlab_review_id)
 
         # Handle PR/MR metadata updates

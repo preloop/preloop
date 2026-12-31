@@ -985,3 +985,33 @@ async def test_gitlab_premature_notice_cannot_publish(
     tracker.create_mr_note.assert_not_awaited()
     tracker.create_mr_discussion.assert_not_awaited()
     assert not _receipts(db_session, test_user, execution)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["comment", "request_changes"])
+async def test_gitlab_findings_only_receipt(
+    db_session: Session, test_user: User, action: str
+) -> None:
+    """Keep the first discussion ID for review setup and cost attribution."""
+    _project(db_session, test_user, tracker_type="gitlab")
+    execution = _execution(db_session, test_user)
+    tracker = AsyncMock(tracker_type="gitlab")
+    tracker.unapprove_merge_request.return_value = {"id": 7}
+    tracker.create_mr_discussion.side_effect = [{"id": "d1"}, {"id": "d2"}]
+    await _call(
+        db_session,
+        test_user,
+        tracker,
+        execution,
+        review_action=action,
+        review_comments=[
+            {"path": "example.py", "line": line, "body": "Check empty inputs."}
+            for line in (7, 12)
+        ],
+    )
+    assert tracker.create_mr_discussion.await_count == 2
+    tracker.create_mr_note.assert_not_awaited()
+    tracker.approve_merge_request.assert_not_awaited()
+    [receipt] = _receipts(db_session, test_user, execution)
+    assert receipt.provider_review_id == "d1"
+    assert receipt.review_action == action
