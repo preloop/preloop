@@ -745,6 +745,14 @@ def _find_pr_project(
     )
 
 
+def _require_gitlab_write_host(project: Project, target: str) -> None:
+    """Allow aliases for lookup but never redirect a GitLab MR write."""
+    from preloop.services.issue_lookup import _tracker_host
+
+    if _tracker_host(project.organization.tracker) != urlparse(target).netloc.lower():
+        raise HTTPException(404, "GitLab project host does not match.")
+
+
 def _resolve_pull_request_target(
     db: Session,
     current_user: Any,
@@ -2792,13 +2800,7 @@ async def add_comment(
                 db, current_user, _parse_pr_identifier(target), target
             )
             if target.startswith("http"):
-                from preloop.services.issue_lookup import _tracker_host
-
-                if (
-                    _tracker_host(project_obj.organization.tracker)
-                    != urlparse(target).netloc.lower()
-                ):
-                    raise HTTPException(404, "GitLab project host does not match.")
+                _require_gitlab_write_host(project_obj, target)
         elif project_path:
             project_obj = crud_project.get_by_slug_or_identifier(
                 db,
@@ -3300,6 +3302,7 @@ async def get_pull_request(
                 description=mr_data.get("description"),
                 state=mr_data.get("state", ""),
                 author=mr_data.get("author"),
+                gitlab_independent_reviewer=mr_data.get("gitlab_independent_reviewer"),
                 assignees=mr_data.get("assignees", []),
                 reviewers=mr_data.get("reviewers", []),
                 labels=mr_data.get("labels", []),
@@ -3376,6 +3379,22 @@ async def _change_gitlab_approval(
             "taking further action. Do not replay this review.",
             status_code=502,
         ) from None
+
+
+def _gitlab_review_notice(body: str) -> bool:
+    """Recognize standalone progress and legacy pre-summary announcements."""
+    from preloop.services.review_publication import is_review_start_notice
+
+    text = re.sub(r"<!-- preloop-review:reviewed-sha:[a-fA-F0-9]{40} -->", "", body)
+    text = " ".join(text.replace("*", "").casefold().split())
+    return is_review_start_notice(text) or bool(
+        re.match(
+            r"^(?:💬 )?(?:(?:preloop )?(?:code )?review complete\b|"
+            r"preloop (?:has reviewed|has suggestions for) this (?:pr|mr)\b"
+            r".*see the (?:pinned )?summary comment\b)",
+            text,
+        )
+    )
 
 
 async def _post_gitlab_review_note(
@@ -3480,6 +3499,9 @@ async def update_pull_request(
     platform: Optional[Literal["github", "gitlab", "bitbucket", "azure_devops"]] = (
         pr_info["platform"]
     )
+
+    if platform == "gitlab" and pr_info.get("from_url"):
+        _require_gitlab_write_host(project_obj, str(pull_request).strip())
 
     # Get tracker client
     tracker_client = await _pull_request_client(
@@ -3668,6 +3690,21 @@ async def update_pull_request(
         # Handle review action if provided
         if review_action:
             review_action_lower = review_action.lower()
+
+            # Older reviewer prompts advertise a later summary in a separate
+            # GitLab note. That write can outlive a denied or timed-out summary.
+            if (
+                receipt_execution_id
+                and platform == "gitlab"
+                and review_body
+                and _gitlab_review_notice(review_body)
+            ):
+                raise HTTPException(
+                    status_code=400,
+                    detail="No review was submitted. Omit the announcement. "
+                    "Submit the verdict with findings or a factual assessment. "
+                    "Publish the summary separately.",
+                )
 
             # Validate every finding before a GitLab vote or discussion can land.
             for idx, comment in enumerate(review_comments or []):
@@ -4533,6 +4570,7 @@ async def update_comment(
 
     # Detect platform and parse target
     project_path = None
+    gitlab_target = None
     pr_mr_number = None
     platform: Optional[Literal["github", "gitlab", "bitbucket", "azure_devops"]] = None
 
@@ -4570,12 +4608,12 @@ async def update_comment(
                 project_path = bb["project_path"]
                 logger.info(f"Detected Bitbucket PR: {project_path}#{pr_mr_number}")
         elif platform == "gitlab" and "/merge_requests/" in target:
-            mr_parts = target.split("/merge_requests/")
-            pr_mr_number = mr_parts[-1].rstrip("/").split("?")[0].split("#")[0]
-            url_path = mr_parts[0].split("://")[1].split("/")
-            if len(url_path) >= 3:
-                project_path = "/".join(url_path[1:]).rstrip("/-")
-                logger.info(f"Detected GitLab MR: {project_path}#{pr_mr_number}")
+            gitlab_target = _parse_pr_key_from_url(target)
+            if not gitlab_target:
+                raise HTTPException(400, "Invalid GitLab merge request reference.")
+            gitlab_target["from_url"] = True
+            pr_mr_number = gitlab_target["pr_number"]
+            project_path = gitlab_target["project_path"]
     # Parse slug format: owner/repo#123
     elif "/" in target and "#" in target:
         slug_parts = target.split("#")
@@ -4603,12 +4641,15 @@ async def update_comment(
             detail="Could not parse project path from target identifier.",
         )
 
-    # Find the project
-    project_obj = crud_project.get_by_slug_or_identifier(
-        db,
-        slug_or_identifier=project_path,
-        account_id=str(current_user.account_id),
-    )
+    if gitlab_target:
+        project_obj = _find_pr_project(db, current_user, gitlab_target, target)
+        _require_gitlab_write_host(project_obj, target)
+    else:
+        project_obj = crud_project.get_by_slug_or_identifier(
+            db,
+            slug_or_identifier=project_path,
+            account_id=str(current_user.account_id),
+        )
     if not project_obj:
         raise HTTPException(
             status_code=404,
