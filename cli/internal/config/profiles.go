@@ -173,11 +173,13 @@ func (f *fileConfig) profile(name string) (Profile, bool) {
 // resolve turns the stored file into the effective Config for sel.
 func (f *fileConfig) resolve(sel selection) *Config {
 	profile, _ := f.profile(sel.profile)
+	configuredURL := normalizeAPIURL(profile.APIURL)
 	cfg := &Config{
-		APIURL:    normalizeAPIURL(profile.APIURL),
-		Runner:    f.Runner,
-		Discovery: f.Discovery,
-		Profile:   sel.profile,
+		APIURL:           configuredURL,
+		ConfiguredAPIURL: configuredURL,
+		Runner:           f.Runner,
+		Discovery:        f.Discovery,
+		Profile:          sel.profile,
 	}
 	if cfg.APIURL == "" {
 		cfg.APIURL = DefaultAPIURL

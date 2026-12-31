@@ -327,6 +327,38 @@ class CRUDToolAccessRule(CRUDBase[ToolAccessRule]):
             rule.priority = position if position < index else position + 1
         return index
 
+    def stage_blanket_removal(
+        self,
+        db: Session,
+        *,
+        config: ToolConfiguration,
+        rule_id: UUID,
+        expected_action: str,
+    ) -> None:
+        """Lock and remove one confirmed rule in the preset transaction.
+
+        Args:
+            db: Session holding the configuration lock.
+            config: Account and executor that own the rule.
+            rule_id: Identifier shown in the confirmation.
+            expected_action: Reviewed every-call outcome.
+
+        Raises:
+            ValueError: The rule changed since review.
+        """
+        row = self.get(
+            db, id=rule_id, account_id=str(config.account_id), for_update=True
+        )
+        if (
+            row is None
+            or row.tool_configuration_id != config.id
+            or not row.is_enabled
+            or row.action != expected_action
+            or (row.condition_expression or "").strip() not in {"", "true"}
+        ):
+            raise ValueError("The every-call rule changed. Review the preset again.")
+        db.delete(row)
+
     def stage_every_call_action(
         self,
         db: Session,

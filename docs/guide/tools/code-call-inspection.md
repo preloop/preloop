@@ -8,18 +8,34 @@ covers every request in the snippet, including branches that might never run.
 
 ## Add a rule
 
-Open **API Catalog**, open the server's actions menu and choose **Write
-rules for multiple tools**. You can also choose **Add a rule** in the execute tool’s decision ladder on **Tools**. Under **Inspection presets**, expand **Example
-calls** under a preset to see how reads, updates, deletes and an indirect call
-would be decided. Existing higher-priority rules match first.
+Choose **Inspect scripts on this tool** to decide each script separately.
+It applies to one execute tool. Other tools keep their rules.
+
+- **Classic** · In **Tools**, choose **Protect scripts** on the server or
+  **Add a rule** on the execute tool.
+- **New** · In **Rules**, choose **Write a rule** and select the execute
+  tool in **Match**. Start a new rule without a caller or tool class.
+
+Under **Script inspection presets**, expand **Example calls** to check
+the outcomes. Choose **Add** to save. If an earlier rule matches every
+call, review its action and choose **Remove and save** to replace it in
+the same step. **Cancel** leaves the rules unchanged. Earlier conditional
+rules still match first.
+
+To review other tools at the same time, choose [**Review server preset**](external-mcp.md#let-reads-run-without-approval)
+and select **Inspect scripts on this tool** beside the executor before
+applying. Check the preview. If it says **Every script needs approval**,
+even a GET will wait for approval.
 
 | Preset | Decision |
 | --- | --- |
-| Reads run, writes need approval | Allow a completely understood set of GET, HEAD and OPTIONS requests. Ask for approval otherwise. |
+| Inspect scripts on this tool | Allow a completely understood set of GET, HEAD and OPTIONS requests. Ask for approval otherwise. |
 | Every call needs approval | Ask for approval on every invocation. |
 | Deny deletes, approve other writes | Block a snippet with a recognized DELETE, require approval for other writes and allow reads. |
 
-Anything Preloop cannot read for certain is treated as a write. Approval rules
+The first rule asks for approval for writes or unreadable scripts
+(`code.writes`). That includes scripts longer than 8,192 characters.
+The second allows verified read-only scripts (`code.read_only`). Approval rules
 use the tool's route or the account default. An approval needs a configured
 route before the gateway can release the call.
 
@@ -92,7 +108,7 @@ keeps its static prefix and remains a read. For example, after a GET to
 `/accounts`, a GET to `/accounts/${id}/storage/kv/namespaces` is reported as
 `GET /accounts/{…}/storage/kv/namespaces`. A PUT to that path remains a write.
 The inspector follows ordinary operations on response data. This example
-can run under **Reads run, writes need approval**. It lists zones, defaults
+can run under **Inspect scripts on this tool**. It lists zones, defaults
 to an empty list and builds a local result object.
 
 ```javascript
@@ -122,10 +138,10 @@ through an alias, using a computed call, passing results to an unknown
 function or shadowing a built-in requires review. The inspector also holds
 indirect writes, prototype access, getters, setters, proxies and custom
 conversion hooks. If it cannot establish where an object or key came from,
-it asks for review under the reads preset.
+it asks for review under **Inspect scripts on this tool**.
 
 The fetch profile has no trusted API origin. An absolute fetch URL
-therefore requires review under the reads-and-writes preset, even for GET.
+therefore requires review under **Inspect scripts on this tool**, even for GET.
 Use a root-relative path for a request to the injected API. When a tool has no inspection profile, conditions using `code`
 match deny and approval rules and skip allow rules.
 

@@ -337,7 +337,7 @@ describe('Connecting a server by its address', () => {
     );
     await el.updateComplete;
     await waitUntil(() => words(el).includes('5 tools'));
-    expect(words(el)).to.include('Review Ask for all');
+    expect(words(el)).to.include('Review server preset');
     expect(sent.some((row) => row.path.endsWith('/scan'))).to.be.false;
   });
 
