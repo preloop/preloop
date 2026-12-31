@@ -1835,7 +1835,7 @@ def assemble_report(
                 }
             )
     for issue in issues:
-        if str(issue.get("status") or "").lower() in _CLOSED_STATES:
+        if str(issue.get("status") or "").lower() in _CLOSED_STATES | {"removed"}:
             continue
         touched = _parse_time(issue.get("updated_at"))
         if touched is None:

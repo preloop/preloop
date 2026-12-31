@@ -8,6 +8,8 @@ import pytest
 from sqlalchemy.orm import Session
 
 from preloop.models import models
+from preloop.models.crud import delivery_report_policy
+from preloop.services.delivery_report import assemble_report
 from preloop.sync.exceptions import TrackerConnectionError
 from preloop.sync.scanner import core
 from preloop.sync.trackers.linear import LinearTracker
@@ -106,22 +108,33 @@ def test_repair_existing_duplicate(db_session: Session, scope: Scope) -> None:
     scanner, _, projects = scope
     with patch.object(core.crud_issue_embedding, "create_embeddings"):
         original, _ = scanner.ingest_issue(db_session, projects[0], issue())
-        db_session.add(
-            models.Issue(
-                project_id=projects[1].id,
-                tracker_id=scanner.tracker.id,
-                external_id="one",
-                title="Duplicate",
-                created_at=original.created_at + timedelta(seconds=1),
-            )
+        duplicate = models.Issue(
+            project_id=projects[1].id,
+            tracker_id=scanner.tracker.id,
+            external_id="one",
+            title="Duplicate",
+            key="APP-1",
+            created_at=original.created_at + timedelta(seconds=1),
+            meta_data={"preloop_triage": {"state": "confirmed"}},
         )
+        db_session.add(duplicate)
+        db_session.flush()
+        duplicate_id = duplicate.id
+        group = models.IssueSet(name="Example", issue_ids=[str(duplicate.id)])
+        db_session.add(group)
         db_session.commit()
         moved, _ = scanner.ingest_issue(db_session, projects[1], issue("next"))
         assert moved.id == original.id
         assert moved.project_id == projects[1].id
+        archived = db_session.get(models.Issue, duplicate_id)
+        assert archived is not None
+        assert archived.status == "removed" and archived.key is None
+        assert archived.meta_data["preloop_triage"] == {"state": "confirmed"}
+        assert archived.meta_data["superseded_by"] == str(moved.id)
+        assert group.issue_ids == [str(archived.id)]
         assert (
             db_session.query(models.Issue)
-            .filter_by(tracker_id=scanner.tracker.id)
+            .filter_by(tracker_id=scanner.tracker.id, external_id="one")
             .one()
             .id
             == original.id
@@ -145,3 +158,43 @@ async def test_manual_snapshot_keeps_unchanged_rows(
                 )
                 assert original.status == "open"
                 assert original.meta_data["labels"] == ["new"]
+
+
+def test_removed_issues_leave_report_facts(db_session: Session, scope: Scope) -> None:
+    """A missing issue cannot trigger inactivity alerts or count as completed."""
+    scanner, _, projects = scope
+    now = datetime.now(timezone.utc)
+    for status in ("removed", "open"):
+        db_session.add(
+            models.Issue(
+                tracker_id=scanner.tracker.id,
+                project_id=projects[0].id,
+                external_id=status,
+                key=status,
+                title=status,
+                status=status,
+            )
+        )
+    db_session.flush()
+    facts = delivery_report_policy.issue_facts(
+        db_session, account_id=scanner.tracker.account_id, start=None, end=now
+    )
+    assert [row["key"] for row in facts] == ["open"]
+
+
+def test_removed_issue_cannot_trigger_alert() -> None:
+    """Also ignore removed issues supplied directly to the report assembler."""
+    now = datetime.now(timezone.utc)
+    inputs = [
+        dict(
+            key=status,
+            status=status,
+            updated_at=(now - timedelta(days=365)).isoformat(),
+        )
+        for status in ("removed", "open")
+    ]
+    report = assemble_report(
+        window={"from": None, "to": now.isoformat()}, pull_requests=[], issues=inputs
+    )
+    assert [row["ref"] for row in report["open_past_window"]] == ["open"]
+    assert report["closed_issues"] == []
