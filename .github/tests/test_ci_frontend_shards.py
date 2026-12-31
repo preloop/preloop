@@ -50,6 +50,31 @@ def test_frontend_budget_rejects_an_indivisible_file() -> None:
         plan(["src/slow.test.ts"], {"src/slow.test.ts": 260.0})
 
 
+def test_typescript_format_is_checked_once_in_required_lint() -> None:
+    """Keep the read-only format gate even when the frontend matrix is skipped."""
+    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]
+    assert "lint" in jobs["fast"]["needs"]
+    assert "lint" in jobs["ci"]["needs"]
+    lint = jobs["lint"]["steps"]
+    checks = [
+        step
+        for job in ("lint", "test-frontend")
+        for step in jobs[job]["steps"]
+        if "npm run format" in step.get("run", "")
+    ]
+    (check,) = checks
+    assert check in lint
+    assert check["run"] == "npm run format:check"
+    assert check["working-directory"] == "frontend"
+    assert "if" not in check and not check.get("continue-on-error")
+    (commit,) = [
+        step for step in lint if step.get("run") == "pre-commit run --all-files"
+    ]
+    assert commit["env"]["SKIP"] == "frontend-format"
+    package = json.loads((ROOT / "frontend/package.json").read_text())
+    assert package["scripts"]["format:check"] == 'prettier --check "src/**/*.ts"'
+
+
 def test_frontend_matrix_keeps_build_config_fleet_map_and_csp() -> None:
     """All frontend checks remain in the matrix result consumed by CI."""
     jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]
@@ -62,11 +87,12 @@ def test_frontend_matrix_keeps_build_config_fleet_map_and_csp() -> None:
     assert frontend["timeout-minutes"] == 10
     steps = {step["name"]: step for step in frontend["steps"] if "name" in step}
     checks = [
-        "Check formatting and types",
+        "Check frontend types",
         "Production build",
         "Run frontend config and fleet-map tests",
     ]
     assert all(steps[name]["if"] == "matrix.kind == 'checks'" for name in checks)
+    assert steps["Check frontend types"]["run"] == "npm run typecheck"
     assert steps["CSP violation sweep"]["if"] == "matrix.kind == 'csp'"
     assert steps["Run browser tests"]["if"] == "matrix.kind == 'browser'"
     assert steps["Run browser tests"]["env"]["PRELOOP_TEST_CONCURRENCY"] == "2"

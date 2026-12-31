@@ -64,7 +64,10 @@ repos:
         name: Generate OpenAPI schema
         entry: python scripts/generate_openapi.py
         language: system
-        types: [python] # Run when Python files are committed
+        # Test modules do not register API routes. Other Python changes
+        # and CI's all-files run still regenerate the complete schema.
+        types: [python]
+        exclude: ^(?:backend/tests|\.github/tests)/
         pass_filenames: false # The script doesn't need filenames
         stages: [pre-commit] # Run during the commit stage
 
