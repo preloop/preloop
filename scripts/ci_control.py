@@ -286,8 +286,18 @@ def approve_full(
     # A receipt written before this field existed keeps the full validation.
     if selection.get("approval_full", True) is False:
         return "the selected tests are enough; add ci:full to run every test"
-    if run["run_attempt"] > 1:
-        return "an existing rerun has no green full-selection receipt"
+    # A failed job retry also increments run_attempt. Approval can only have
+    # requested a planner rerun after a green attempt. Stop on any earlier
+    # success or uncertain history, including a failed full run after a green.
+    for attempt in range(run["run_attempt"] - 1, 0, -1):
+        previous = api.request(f"actions/runs/{run['id']}/attempts/{attempt}")
+        if (
+            not previous
+            or previous.get("run_attempt") != attempt
+            or previous.get("status") != "completed"
+            or previous.get("conclusion") != "failure"
+        ):
+            return "a prior attempt succeeded or its failure is unconfirmed"
     # Every job already passed on this exact commit; only the backend suite
     # ran a subset. Re-run only the shard planner, which re-runs its
     # dependants (the shards and the aggregate) with the whole inventory.

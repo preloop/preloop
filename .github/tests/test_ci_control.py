@@ -68,7 +68,7 @@ class Forge:
         self.dispatches: list[dict] = []
         self.pr_reads = 0
         self.race = False
-        self.existing = False
+        self.history: list[str | None] = []
         self.parents = [BASE, HEAD]
         self.planner = "success"
 
@@ -79,9 +79,16 @@ class Forge:
         if method == "POST":
             self.dispatches.append({"path": path, "data": data})
             return None
+        if path.startswith("actions/runs/2/attempts/"):
+            attempt = int(path.rsplit("/", 1)[1])
+            return {
+                "run_attempt": attempt,
+                "status": "completed",
+                "conclusion": self.history[attempt - 1],
+            }
         if path == "actions/runs/2":
             return {
-                "run_attempt": 2 if self.existing else 1,
+                "run_attempt": len(self.history) + 1,
                 "status": self.status,
                 "conclusion": self.conclusion,
             }
@@ -103,7 +110,7 @@ class Forge:
             return [
                 {
                     "id": 2,
-                    "run_attempt": 2 if self.existing else 1,
+                    "run_attempt": len(self.history) + 1,
                     "status": self.status,
                     "conclusion": self.conclusion,
                     "head_sha": HEAD,
@@ -120,9 +127,7 @@ class Forge:
             ]
         if "event=workflow_dispatch" in path:
             return (
-                [{"display_title": f"Full PR #1 {HEAD} {BASE}"}]
-                if self.existing
-                else []
+                [{"display_title": f"Full PR #1 {HEAD} {BASE}"}] if self.history else []
             )
         raise AssertionError(path)
 
@@ -132,9 +137,39 @@ def test_approved_green_reruns_only_backend_tests_once() -> None:
     forge = Forge()
     assert "full backend suite" in approve_full(forge, 1)
     assert forge.dispatches == [{"path": "actions/jobs/77/rerun", "data": {}}]
-    forge.existing = True
+    forge.history = ["success"]
     approve_full(forge, 1)
     assert len(forge.dispatches) == 1
+
+
+@pytest.mark.parametrize(
+    ("history", "expected"),
+    [
+        (["failure"], True),
+        (["failure", "failure"], True),
+        (["failure", "success"], False),
+        (["success", "failure"], False),
+        (["cancelled"], False),
+        ([None], False),
+    ],
+)
+def test_approval_after_job_retry(history: list[str | None], expected: bool) -> None:
+    """Only the first green attempt after known failures can request full CI."""
+    forge = Forge()
+    forge.history = history
+    approve_full(forge, 1)
+    assert forge.dispatches == (
+        [{"path": "actions/jobs/77/rerun", "data": {}}] if expected else []
+    )
+
+
+def test_approval_rechecks_candidate_after_job_retry() -> None:
+    """A changed head must still block dispatch after a successful retry."""
+    forge = Forge()
+    forge.history = ["failure"]
+    forge.race = True
+    assert approve_full(forge, 1) == "candidate changed before full rerun"
+    assert not forge.dispatches
 
 
 @pytest.mark.parametrize(
