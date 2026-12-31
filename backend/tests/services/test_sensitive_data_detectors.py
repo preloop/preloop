@@ -600,6 +600,10 @@ def test_benchmark_fails_when_detect_is_three_times_slower(
         "/users/00000000-0000-4000-8000-000000000000/edit",
         "user_00000000-0000-4000-8000-000000000000",
         "commit 4111111111111111aabbccddeeff00112233aabb",
+        "to 0x4111111111111111aabbccddeeff00112233aabb",
+        "to 0X4111111111111111AABBCCDDEEFF00112233AABB",
+        "key4111111111111111aabbccddeeff00112233aabb",
+        "/find?id%3Df31aeb00-4982-4407-8941-965096ee86ef%26page%3D1",
     ],
 )
 def test_digits_inside_an_identifier_are_not_personal_data(text: str) -> None:

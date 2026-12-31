@@ -461,12 +461,14 @@ _CARD_RE = re.compile(r"(?<!\d)\d(?:[ \-]?\d){12,18}(?!\d)")
 
 #: UUIDs, and hashes of 32 or more hex digits. Their digit runs look like phone,
 #: card and national numbers, and replacing part of an id makes a tool act on
-#: something else. A run of decimal digits alone is not treated as an id.
+#: something else. A run of decimal digits alone is not treated as an id. Only
+#: another hex digit continues an id, so ``0x`` and other prefixes may touch it,
+#: and so may an escape such as ``%3D``.
 _IDENTIFIER_RE = re.compile(
-    r"(?<![0-9A-Za-z])(?:"
+    r"(?:(?<![0-9A-Fa-f])|(?<=%[0-9A-Fa-f]{2}))(?:"
     r"[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}"
     r"|(?=[0-9]*[A-Fa-f])[0-9A-Fa-f]{32,}"
-    r")(?![0-9A-Za-z])"
+    r")(?![0-9A-Fa-f])"
 )
 #: Types found by the shape of their digits alone.
 _DIGIT_TYPES = frozenset({"phone", "credit_card", "national_id"})
