@@ -27,6 +27,11 @@ x-mcp-code: &mcp-code
   PRELOOP_CODE_POLICY:
   PRELOOP_CODE_FLOWS:
 
+# Agent containers reach the gateway through its published host port.
+x-agent-gateway: &agent-gateway
+  PRELOOP_EXECUTION_GATEWAY_URL: ${PRELOOP_EXECUTION_GATEWAY_URL:-}
+  PRELOOP_MODEL_GATEWAY_URL: ${PRELOOP_MODEL_GATEWAY_URL:-http://host.docker.internal:8001/openai/v1}
+
 services:
   postgres:
     image: pgvector/pgvector:pg16
@@ -77,7 +82,7 @@ services:
       nats:
         condition: service_healthy
     environment:
-      <<: *mcp-code
+      <<: [*mcp-code, *agent-gateway]
       CHAT_SLACK_OAUTH_ENABLED: ${CHAT_SLACK_OAUTH_ENABLED:-true}
       CHAT_SLACK_CLIENT_ID: ${CHAT_SLACK_CLIENT_ID:-}
       CHAT_SLACK_CLIENT_SECRET: ${CHAT_SLACK_CLIENT_SECRET:-}
@@ -219,6 +224,7 @@ services:
         condition: service_healthy
     command: ["python", "-m", "preloop.services.chat_worker"]
     environment:
+      <<: *agent-gateway
       PRELOOP_SERVICE_ROLE: chat
       PRELOOP_URL: ${PRELOOP_URL:-http://localhost:3000}
       DATABASE_URL: postgresql+psycopg://postgres:${POSTGRES_PASSWORD:-postgres}@postgres/preloop
@@ -240,7 +246,7 @@ services:
       nats:
         condition: service_healthy
     environment:
-      <<: *mcp-code
+      <<: [*mcp-code, *agent-gateway]
       DATABASE_URL: postgresql+psycopg://postgres:${POSTGRES_PASSWORD:-postgres}@postgres/preloop
       NATS_URL: nats://nats:4222
       SECRET_KEY: ${SECRET_KEY:?SECRET_KEY is required}
@@ -276,7 +282,7 @@ services:
       nats:
         condition: service_healthy
     environment:
-      <<: *mcp-code
+      <<: [*mcp-code, *agent-gateway]
       DATABASE_URL: postgresql+psycopg://postgres:${POSTGRES_PASSWORD:-postgres}@postgres/preloop
       NATS_URL: nats://nats:4222
       SECRET_KEY: ${SECRET_KEY:?SECRET_KEY is required}
