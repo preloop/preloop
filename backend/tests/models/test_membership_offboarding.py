@@ -705,7 +705,7 @@ def test_concurrent_stale_request_cannot_issue_after_offboarding(
                 context: Any,
                 executemany: bool,
             ) -> None:
-                if "FROM account" in statement and "FOR UPDATE" in statement:
+                if "FROM account" in statement and "FOR NO KEY UPDATE" in statement:
                     requesting_lock.set()
 
             event.listen(issuer.connection(), "before_cursor_execute", before_execute)
