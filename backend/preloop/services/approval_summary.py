@@ -23,6 +23,7 @@ from preloop.services.model_credentials import (
 )
 from preloop.utils.redaction import omit_generated_username, redact_dict
 from preloop.utils.reserved_arguments import RESERVED_ARGUMENTS
+from preloop.utils.visible_text import visible_text
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +40,7 @@ SUMMARY_TIMEOUT_SECONDS = 10.0
 SUMMARY_ATTEMPT_TIMEOUT_SECONDS = SUMMARY_TIMEOUT_SECONDS / 2
 SUMMARY_MAX_TOKENS = 150
 SUMMARY_MAX_CHARS = 400
+SUMMARY_ARG_MAX_CHARS = 80
 
 
 def _ask_user_question(
@@ -237,10 +239,12 @@ def fallback_approval_summary(
         if isinstance(value, (dict, list)):
             if not value:
                 continue
-            value = json.dumps(value, default=str)
+            # Inspect only the preview plus one character to detect omissions.
+            serialized = json.dumps(value, ensure_ascii=False, default=str)
+            value = visible_text(serialized[: SUMMARY_ARG_MAX_CHARS + 1])
         text = str(value)
-        if len(text) > 80:
-            text = text[:79] + "…"
+        if len(text) > SUMMARY_ARG_MAX_CHARS:
+            text = text[: SUMMARY_ARG_MAX_CHARS - 1] + "…"
         parts.append(f"{key}={text}")
     ask = f"Allow {tool_name}"
     joiner = " with "
