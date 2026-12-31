@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.0-rc.14] - 2026-12-31
+
 ### Added
 
 - **Hosted flows check out git submodules.** After the clone, every submodule
@@ -433,6 +435,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   shows which model answered and why the gateway skipped earlier choices.
 
 ### Changed
+
+- The daily CLI check-in sends the origin of a configured self-hosted server
+  (scheme, host and optional port) and a self-hosted flag. It excludes the
+  path, query, credentials and token fingerprint for self-hosted servers.
+  Set `PRELOOP_DISABLE_TELEMETRY=true` on the client to turn it off.
 
 - The daily version check sends a fixed list of metadata fields. Other values
   stored on the instance record stay in the installation.
