@@ -616,7 +616,7 @@ class TrackerClient:
                 )
 
             if current_updated_at < xformed_issue_data["updated_at"] or (
-                self.tracker_type == "linear"
+                "linear" in (xformed_issue_data.get("meta_data") or {})
                 and current_updated_at == xformed_issue_data["updated_at"]
                 and (current_issue_model.meta_data or {}).get("linear")
                 != xformed_issue_data["meta_data"]["linear"]
