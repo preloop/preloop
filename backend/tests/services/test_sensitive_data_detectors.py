@@ -13,6 +13,7 @@ import re
 import statistics
 import sys
 import time
+import uuid
 from types import SimpleNamespace
 
 import pytest
@@ -588,3 +589,60 @@ def test_benchmark_fails_when_detect_is_three_times_slower(
     assert scans == 3 * (1 + _SAMPLE_COUNT)
     assert failure is not None, "three-times-slower detect was accepted"
     assert "3.00x the interleaved regex baseline" in failure
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # Digit runs across the groups read as a phone or a card number.
+        "session_id = '01a2c8c1-1234-7890-8123-54f90882e87c'",
+        "id in ('5a44efb4-0000-4000-8000-000000000000')",
+        "/users/00000000-0000-4000-8000-000000000000/edit",
+        "user_00000000-0000-4000-8000-000000000000",
+        "commit 4111111111111111aabbccddeeff00112233aabb",
+    ],
+)
+def test_digits_inside_an_identifier_are_not_personal_data(text: str) -> None:
+    """Replacing part of an id sends a tool a call about something else."""
+    assert detect(text) == []
+
+
+def test_random_identifiers_are_never_changed() -> None:
+    """Cover digit layouts nobody thought to list."""
+    source = random.Random(20261231)
+    for _ in range(5000):
+        value = str(uuid.UUID(int=source.getrandbits(128), version=4))
+        assert detect(f"id='{value}' or '{value.replace('-', '')}'") == [], value
+
+
+def test_personal_data_next_to_an_identifier_is_still_found() -> None:
+    """The id is skipped, not the text around it."""
+    row = "01a2c8c1-1234-7890-8123-54f90882e87c"
+    text = f"{row}, +1 415-555-2671, 4111 1111 1111 1111, {row}"
+    assert [text[m.start : m.end] for m in detect(text)] == [
+        "+1 415-555-2671",
+        "4111 1111 1111 1111",
+    ]
+
+
+def test_an_identifier_stays_visible_to_other_types() -> None:
+    """Some secrets are ids, so an account's own pattern must still match one."""
+    row = "01a2c8c1-1234-7890-8123-54f90882e87c"
+    config = DetectorConfig(
+        types=("key",), custom_patterns=(CustomPattern("key", r"01a2[\w-]+"),)
+    )
+    assert [m.type for m in detect(f"key {row}", config)] == ["key"]
+
+
+@pytest.mark.parametrize("stamp", ["1767200000", "1795176247512", "1795176247512000"])
+def test_unix_timestamps_are_not_phone_or_card_numbers(stamp: str) -> None:
+    """Seconds, milliseconds and microseconds since 1970, written bare."""
+    assert detect(f'{{"after": {stamp}}}') == []
+
+
+@pytest.mark.parametrize(
+    "number", ["4155552671", "14155552671", "+491701234567", "4111111111111111"]
+)
+def test_bare_phone_and_card_numbers_are_still_found(number: str) -> None:
+    """Only shapes no phone or bank card has are skipped."""
+    assert [m.length for m in detect(f"to {number}")] == [len(number)]
