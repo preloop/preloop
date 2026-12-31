@@ -29,15 +29,17 @@ one, highest precedence first:
 | `PRELOOP_MODEL_GATEWAY_URL` | An explicit URL used when no dedicated execution gateway is configured |
 | `PRELOOP_MODEL_GATEWAY_URL_K8S` | The in-cluster URL. The chart renders this on the API and worker pods |
 | `PRELOOP_API_SERVICE_HTTP_ENDPOINT` under Kubernetes | The API Service, with the gateway Service substituted (below) |
-| `http://host.docker.internal:8000/openai/v1` | The compose and single-node default |
+| `http://host.docker.internal:8000/openai/v1` | The single-node fallback |
 
-In the release Compose file, host port `8000` is the API service
-(`PRELOOP_SERVICE_ROLE=api`) and the gateway is published on host port `8001`.
-If agent containers on a Compose install get `404` from `/openai/v1`, set
-`PRELOOP_MODEL_GATEWAY_URL=http://host.docker.internal:8001/openai/v1` in the
-`environment` of the services that launch agents. The release Compose file
-does not forward this variable from `.env`, so add it with a Compose override
-file.
+Both development and release Compose set `PRELOOP_MODEL_GATEWAY_URL` to
+`http://host.docker.internal:8001/openai/v1` when it is unset or empty.
+The gateway listens on port `8000` inside its container and publishes host
+port `8001`. Host port `8000` belongs to the API.
+
+If you change the published port or use another gateway, set
+`PRELOOP_MODEL_GATEWAY_URL` in the Compose `.env` file to a URL reachable
+from agent containers. Compose also forwards `PRELOOP_EXECUTION_GATEWAY_URL`,
+which takes precedence when set.
 
 ## In a Kubernetes deployment: the gateway Service, not the API Service
 
