@@ -269,9 +269,16 @@ describe('ApprovalView in the new console', () => {
 
     afterEach(() => clock?.restore());
 
-    async function approve() {
+    const reads = () =>
+      fetchStub
+        .getCalls()
+        .filter((call) =>
+          String(call.args[0]).endsWith('/cases/approval/req-1')
+        ).length;
+
+    async function approve(isQuestion = false) {
       const data = caseOf();
-      stubFetch(request(), data);
+      stubFetch(request({ is_question: isQuestion }), data);
       const { view, frame } = await mount();
       clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
       data.status = 'approved';
@@ -285,14 +292,9 @@ describe('ApprovalView in the new console', () => {
         });
       update();
       await clock.tickAsync(0);
-      expect(text(frame.shadowRoot)).to.include('No result was recorded');
-      const reads = () =>
-        fetchStub
-          .getCalls()
-          .filter((call) =>
-            String(call.args[0]).endsWith('/cases/approval/req-1')
-          ).length;
-      return { data, view, frame, reads, update };
+      if (!isQuestion)
+        expect(text(frame.shadowRoot)).to.include('No result was recorded');
+      return { data, view, frame, update };
     }
 
     for (const [status, message] of [
@@ -300,7 +302,7 @@ describe('ApprovalView in the new console', () => {
       ['failed', 'The call was let through and failed.'],
     ]) {
       it('shows a late ' + status + ' receipt and stops reading', async () => {
-        const { data, frame, reads } = await approve();
+        const { data, frame } = await approve();
         data.receipt.state = 'running';
         await clock.tickAsync(1000);
         expect(text(frame.shadowRoot)).to.include('The call is running.');
@@ -314,8 +316,33 @@ describe('ApprovalView in the new console', () => {
       });
     }
 
+    it('does not check for a tool result after answering a question', async () => {
+      await approve(true);
+      const initial = reads();
+      await clock.tickAsync(60000);
+      expect(reads()).to.equal(initial);
+    });
+
+    it('does not check again when opening a historical approval', async () => {
+      stubFetch(
+        request({ status: 'approved' }),
+        caseOf({
+          status: 'approved',
+          can_decide: false,
+          receipt: { state: 'missing', status: null, summary: null },
+        })
+      );
+      clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const view = await fixture<ApprovalView>(
+        html`<approval-view requestId="req-1"></approval-view>`
+      );
+      await clock.tickAsync(60000);
+      expect(view['caseData']?.receipt.state).to.equal('missing');
+      expect(reads()).to.equal(1);
+    });
+
     it('keeps an unknown outcome after a bounded wait', async () => {
-      const { frame, reads } = await approve();
+      const { frame } = await approve();
       const initial = reads();
       await clock.tickAsync(60000);
       expect(reads() - initial).to.equal(5);
@@ -323,7 +350,7 @@ describe('ApprovalView in the new console', () => {
     });
 
     it('leaves execution to the caller when a poll is required', async () => {
-      const { data, frame, reads } = await approve();
+      const { data, frame } = await approve();
       const initial = reads();
       data.receipt.state = 'awaiting_poll';
       await clock.tickAsync(60000);
@@ -332,7 +359,7 @@ describe('ApprovalView in the new console', () => {
     });
 
     it('stops checking when disconnected', async () => {
-      const { view, reads } = await approve();
+      const { view } = await approve();
       const initial = reads();
       view.remove();
       await clock.tickAsync(60000);
