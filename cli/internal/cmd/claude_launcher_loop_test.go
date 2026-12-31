@@ -129,20 +129,35 @@ func TestRunClaudeLauncherLoopRespawnsOnceOnRelease(t *testing.T) {
 // tty. Setpgid on the TUI child put it in a background group and it stopped
 // on SIGTTIN before drawing anything.
 func TestStartClaudeTUIStaysInLauncherProcessGroup(t *testing.T) {
+	// Run sleep directly so the isolated PATH needs no shell utilities and
+	// terminating the TUI cannot leave a grandchild behind.
+	sleep, err := exec.LookPath("sleep")
+	if err != nil {
+		t.Fatal(err)
+	}
 	binDir := t.TempDir()
-	script := filepath.Join(binDir, "claude")
-	if err := os.WriteFile(script, []byte("#!/bin/sh\nsleep 30\n"), 0o755); err != nil {
+	if err := os.Symlink(sleep, filepath.Join(binDir, "claude")); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", binDir)
 
-	child, err := startClaudeTUI(nil, "")
+	child, err := startClaudeTUI([]string{"30"}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	childDone := make(chan error, 1)
-	go func() { childDone <- child.Wait() }()
-	defer func() { _ = terminateProcess(child, childDone) }()
+	childDone := make(chan error)
+	go func() {
+		_ = child.Wait()
+		close(childDone)
+	}()
+	// Terminating a same-group child must signal only the child. Wait for
+	// it to be reaped even if termination falls back to Kill.
+	defer func() {
+		if err := terminateProcess(child, childDone); err != nil {
+			t.Errorf("terminate: %v", err)
+		}
+		<-childDone
+	}()
 
 	pgid, err := syscall.Getpgid(child.Process.Pid)
 	if err != nil {
@@ -154,12 +169,6 @@ func TestStartClaudeTUIStaysInLauncherProcessGroup(t *testing.T) {
 			pgid,
 			syscall.Getpgrp(),
 		)
-	}
-
-	// Terminating a same-group child must signal only the child, and must
-	// not take down this (launcher) process with a group-wide SIGTERM.
-	if err := terminateProcess(child, childDone); err != nil {
-		t.Fatalf("terminate: %v", err)
 	}
 }
 
