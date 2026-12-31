@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+import re
 import subprocess
 
 import pytest
@@ -368,3 +369,30 @@ def test_coverage_commands(
     if fail not in ("combine", "xml"):
         expected.append("report --fail-under=88" if full else "report")
     assert calls.read_text().splitlines() == expected
+
+
+def test_schema_hook_excludes_only_test_trees_and_still_runs_in_ci() -> None:
+    """Test-only commits need no app build. Mixed changes and CI still do."""
+    config = yaml.safe_load((ROOT / ".pre-commit-config.yaml").read_text())
+    hook = next(
+        entry
+        for repo in config["repos"]
+        for entry in repo["hooks"]
+        if entry["id"] == "generate-openapi"
+    )
+    assert hook["types"] == ["python"]
+    excluded = re.compile(hook.get("exclude", "^$"))
+    assert excluded.search("backend/tests/api/test_access_requests.py")
+    assert excluded.search(".github/tests/test_ci_efficiency.py")
+    for path in (
+        "backend/preloop/api/app.py",
+        "backend/preloop/models/schemas/flow.py",
+        "scripts/generate_openapi.py",
+        "backend/tests_support.py",
+        "other/backend/tests/example.py",
+    ):
+        assert not excluded.search(path)
+
+    lint = workflow("ci.yml")["jobs"]["lint"]
+    (step,) = [s for s in lint["steps"] if s.get("run") == "pre-commit run --all-files"]
+    assert "generate-openapi" not in step.get("env", {}).get("SKIP", "").split(",")
