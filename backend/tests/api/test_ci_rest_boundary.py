@@ -274,6 +274,8 @@ def test_route_inventory_includes_lazy_hidden_and_new_routes(app: Any) -> None:
     assert actual["DELETE /api/v1/ai-models/{model_id}/credentials"] == "deny"
     assert actual["GET /api/v1/fleet/code-activity"] == "deny"
     assert actual["GET /api/v1/delivery-reports/attention"] == "deny"
+    assert actual["GET /api/v1/delivery-reports/velocity"] == "deny"
+    assert actual["PUT /api/v1/delivery-reports/velocity/people"] == "deny"
     assert actual["POST /api/v1/users/{user_id}/sessions/revoke-all"] == "deny"
     assert actual["POST /api/v1/chat/setup"] == "deny"
     assert actual["POST /api/v1/chat/setup/{draft_id}/finish"] == "deny"

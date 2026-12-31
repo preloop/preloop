@@ -198,6 +198,7 @@ export async function getReviewerWeek(
 }
 
 export interface DeliveryReportDocument {
+  velocity_path?: string;
   pull_request_cost?: import('./pull-request-cost').Coverage & {
     per_pull_request: import('./pull-request-cost').Average;
   };

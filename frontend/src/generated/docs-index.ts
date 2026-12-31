@@ -2489,6 +2489,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Operator maintenance',
       'Local acceptance tests',
       'Weekly reviewer assessment',
+      'Weekly velocity',
     ],
     excerpt:
       'Delivery Report (backend/presets/022-delivery-report.yaml, slug delivery-report) is a scheduled flow with tracker writes off by default. See what landed, what the available evidence supports against stated criteria, and…',

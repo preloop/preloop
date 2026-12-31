@@ -5,6 +5,7 @@ import json
 import logging
 from datetime import UTC, datetime, time, timedelta
 from typing import Any
+from urllib.parse import urlencode
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -46,6 +47,7 @@ class ScheduleDraft(BaseModel):
     at: str = Field(default="09:00", pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
     zone: str = "UTC"
     email: bool = False
+    velocity: bool = False
     review: str | None = None
     sample_project: str | None = Field(default=None, max_length=512)
 
@@ -236,6 +238,15 @@ def _weekly_report(
     )
     reports.freeze_cost(db, schedule.account_id, report)
     report["project"] = draft.project
+    if draft.velocity:
+        day = end.astimezone(UTC).date()
+        report["velocity_path"] = "/console/reports/delivery?" + urlencode(
+            {
+                "tab": "velocity",
+                "repository": draft.project,
+                "week_end": (day - timedelta(days=day.weekday())).isoformat(),
+            }
+        )
     # The account-wide distribution worker must never resend a project report.
     report["distribution"] = {"status": "project_schedule"}
     return report
@@ -336,6 +347,14 @@ def deliver_due(db: Session, now: datetime) -> bool:
         attempts = 0
         if person.email and person.email_verified:
             link = report_url(receipt.execution_id)
+            if draft.velocity and report and report.get("velocity_path"):
+                from preloop.config import settings
+
+                link += (
+                    "\n\nWeekly velocity for this repository\n"
+                    + str(settings.preloop_url).rstrip("/")
+                    + report["velocity_path"]
+                )
             stop = opt_out_url(
                 user_id=person.id, account_id=row.account_id, email=person.email
             )

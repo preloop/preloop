@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import math
 import re
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal, Optional, cast
 from uuid import UUID
 
@@ -28,7 +28,7 @@ from preloop.schemas.delivery_report import (
     DeliveryReportDetail,
     DeliveryReportList,
 )
-from preloop.services import delivery_report_actions, delivery_report_views
+from preloop.services import delivery_report_actions, delivery_report_views, velocity
 from preloop.services.delivery_report_actions import (
     ActionContext,
     ReportActionError,
@@ -104,6 +104,66 @@ def report_reader(
     if not permitted(db, user, "view_flows"):
         raise HTTPException(403, "An admin can grant the required access.")
     return user
+
+
+class PersonGrouping(BaseModel):
+    """Owner consent to show weekly work grouped by the current assignee."""
+
+    enabled: bool
+
+
+@router.put("/velocity/people")
+def set_person_grouping(
+    body: PersonGrouping,
+    user: models.User = Depends(report_reader),
+    db: Session = Depends(get_db_session),
+) -> dict[str, bool]:
+    """Change this account's opt-in. Core members do not implicitly own it."""
+    from preloop.models.crud import crud_account
+    from preloop.models.crud.policy_proposal import is_owner
+
+    account = get_account_or_404(db, user)
+    if not is_owner(db, account, user):
+        raise HTTPException(403, "Account owner required.")
+    crud_account.update(db, db_obj=account, obj_in={"velocity_by_person": body.enabled})
+    return {"enabled": body.enabled}
+
+
+@router.get("/velocity")
+def weekly_velocity(
+    group: velocity.Grouping = "codebase",
+    section: velocity.Section = "all",
+    week_end: date | None = None,
+    repository: str | None = Query(None, max_length=512),
+    user: models.User = Depends(report_reader),
+    db: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Read two completed UTC weeks within the caller's current tracker scope."""
+    from preloop.models.crud.policy_proposal import is_owner
+    from preloop.models.crud.velocity import people_enabled
+    from preloop.tools.utils import run_async
+
+    account = get_account_or_404(db, user)
+    if own_work_user_id(db, user) is not None or not all(
+        permitted(db, user, action) for action in ("view_projects", "view_issues")
+    ):
+        raise HTTPException(403, "Account report and issue access required.")
+    if group == "person" and not account.velocity_by_person:
+        raise HTTPException(403, "Person grouping is off.")
+    today = datetime.now(UTC).date()
+    latest = today - timedelta(days=today.weekday())
+    stop = week_end or latest
+    if stop.weekday() or stop > latest or stop < latest - timedelta(weeks=12):
+        raise HTTPException(422, "Choose a Monday within the past twelve weeks.")
+    end = datetime.combine(stop, datetime.min.time(), UTC)
+    owner = is_owner(db, account, user)
+    data = run_async(
+        velocity.collect(db, user, end, group, repository, section=section)
+    )
+    enabled = people_enabled(db, user.account_id)
+    if group == "person" and not enabled:
+        raise HTTPException(403, "Person grouping is off.")
+    return {**data, "owner": owner, "people": enabled, "end": stop.isoformat()}
 
 
 @router.get("/schedules")
@@ -413,6 +473,7 @@ def week_summary(
             "window",
             "summary",
             "reviewer_week",
+            "velocity_path",
             "spend",
             "proposal_actions",
             "delta",

@@ -631,3 +631,55 @@ The service bounds each fact projection to 1,000 rows and the spend input to
 that would silently drop observed heads or attempts. Other forges, reconstruction
 of historical trigger decisions, non-gateway spend and automatic reviewer
 configuration changes are outside this first slice.
+
+## Weekly velocity
+
+In New, open **Reports → Delivery → Velocity**. Connect a
+[Linear tracker](../linear-tracker.md) for issues. Connect GitHub or GitLab
+projects for merged pull requests and CI. The numbers use synced issues and
+live forge data, including work that never ran through Preloop. No model or
+assessment is needed. A reader needs account-wide work visibility, report,
+project and issue access. Tracker scope and project permissions still apply.
+
+The two columns compare completed Monday-to-Monday weeks in UTC. Expand a
+value for its evidence. **Export CSV** saves the visible groups, coverage
+and source links. **Schedule report** uses the existing project delivery
+schedule, including its recipients, time zone, Inbox and optional email.
+Enable the velocity link to include a repository view for the last completed
+week. Opening that link checks permissions again and reads live data.
+Links support the latest week and the prior twelve weekly boundaries.
+
+- **Issues** count creations, completions and the open backlog at each
+  boundary. Cancellations leave the backlog without counting as completions.
+  Linear's latest timestamps cannot reconstruct every reopen or historical
+  reassignment.
+- **Timing** uses one sample per merged pull request. The total is elapsed
+  hours from issue creation to merge. The phases use the recorded start,
+  PR creation and merge times. Missing or reversed intervals drop only the
+  affected sample. Coverage shows the sample count over all merged PRs in
+  the group. With fewer than two samples, the report withholds percentiles.
+- **Linking** requires a unique issue from an attachment URL, an exact issue
+  key in the branch or title, or a closing phrase such as `Fixes APP-42`
+  in the description. Conflicts and missing links count as unlinked.
+- **Groups** use current Linear team or, when the account owner opts in,
+  current assignee. Person grouping is off by default. It is not a
+  performance score. Repository issue counts cover issues linked to merges
+  in the compared weeks. A shared issue may appear in multiple repositories.
+- **CI** uses the CI health adapters and statistics. Success counts passed
+  runs over passed plus failed runs. Queue time measures jobs. Run time
+  measures run creation to the last job finish. Runner minutes sum job
+  durations. A flaky job both passed and failed on the same commit in the
+  same workflow and repository. No CI time is assigned to people or teams.
+
+The report looks up open issues and issues closed within a year before the
+selected week end. It stops above 10,000 candidates in one Linear project.
+Issues marked removed after a full Linear sync leave the backlog without
+counting as completed. An old link, missing permission or interrupted sync
+can leave a PR unlinked.
+
+Issue and pull request metrics appear first. CI loads separately for runs
+created during the two displayed weeks. Each repository contributes up to
+1,000 updated PRs and 500 CI runs. Repositories share a CI request budget.
+If time or requests run out, the report keeps the runs already listed and
+shows how many have job data. Check that coverage before comparing job
+durations, flaky jobs or runner minutes.
