@@ -363,6 +363,7 @@ const CANVAS_CARD_HALF_WIDTH = 160;
 const CANVAS_CARD_HALF_HEIGHT = 118;
 const CANVAS_CARD_GAP = 48;
 
+const AGENT_PAGE_SIZE = 50;
 const AGENT_SNAPSHOT_LIMIT = 25;
 const AGENT_GATEWAY_SNAPSHOT_KEY = 'agents-gateway-v1';
 
@@ -2274,7 +2275,7 @@ export class AgentsView extends LitElement {
     this.error = null;
 
     const params: ManagedAgentListParams = {
-      limit: 50,
+      limit: AGENT_PAGE_SIZE,
     };
 
     const selectedAgentKinds = this.agentKinds.filter((k) => k !== 'flows');
@@ -2607,7 +2608,7 @@ export class AgentsView extends LitElement {
     }
   }
 
-  private initializeNodePositions(forceReset = false) {
+  private initializeNodePositions(forceReset = false, appendPage = false) {
     if (!this.agents) return;
     const items = this.getCanvasItems({ includeExiting: false });
 
@@ -2619,7 +2620,7 @@ export class AgentsView extends LitElement {
         JSON.stringify(currentAgentIds) !==
           JSON.stringify(this.previousAgentIds));
 
-    if (hasMembershipChanged) {
+    if (hasMembershipChanged && !appendPage) {
       forceReset = true;
     }
 
@@ -2690,7 +2691,29 @@ export class AgentsView extends LitElement {
     const isFirstTime = Object.keys(newPositions).length === 0;
     const isFullLayout = forceReset || isFirstTime;
 
-    if (isFullLayout) {
+    if (appendPage) {
+      // Preserve dragged nodes. The generated slots never overlap each
+      // other, so only check them against the previous pages.
+      const occupied = Object.values(newPositions);
+      const stepX = CANVAS_CARD_HALF_WIDTH * 2 + CANVAS_CARD_GAP;
+      const stepY = CANVAS_CARD_HALF_HEIGHT * 2 + CANVAS_CARD_GAP;
+      let count = items.length + 16;
+      let free: Array<{ x: number; y: number }>;
+      do {
+        free = this.getCompactCanvasCandidates(count, items.length).filter(
+          (slot) =>
+            !occupied.some(
+              (pos) =>
+                Math.abs(pos.x - slot.x) < stepX &&
+                Math.abs(pos.y - slot.y) < stepY
+            )
+        );
+        count *= 2;
+      } while (free.length < unpositionedAgents.length);
+      unpositionedAgents.forEach((agent, index) => {
+        newPositions[agent.id] = free[index];
+      });
+    } else if (isFullLayout) {
       // Recompute the entire layout to fit the canvas viewport.
       newPositions = this.computeFittedLayout(items);
     } else {
@@ -2707,6 +2730,15 @@ export class AgentsView extends LitElement {
       'preloop.agents.canvas_layout_version',
       CANVAS_LAYOUT_VERSION
     );
+    if (appendPage) {
+      // Nothing moved. Avoid animating every node and resetting pan/zoom.
+      if (this.animatePositionFrameId !== null) {
+        cancelAnimationFrame(this.animatePositionFrameId);
+        this.animatePositionFrameId = null;
+      }
+      this.nodePositions = newPositions;
+      return;
+    }
     this.animateNodePositions(newPositions);
 
     requestAnimationFrame(() => {
@@ -4646,7 +4678,7 @@ export class AgentsView extends LitElement {
         total: page.total,
         items: [...rows.values()],
       };
-      this.initializeNodePositions(false);
+      this.initializeNodePositions(false, this.effectiveView === 'canvas');
       await this.updateComplete;
       if (place) await this.rowWindow?.restore(place, 1);
     } catch (error) {
@@ -4672,7 +4704,7 @@ export class AgentsView extends LitElement {
   }
 
   /**
-   * What follows the last agent while the server has more. It keeps its
+   * The canvas uses a toolbar button. The scroll marker keeps its
    * height, so the page does not jump as loading starts and ends.
    */
   private renderLoadMore() {
@@ -4682,6 +4714,15 @@ export class AgentsView extends LitElement {
       this.moreAgentsEnded
     )
       return nothing;
+    if (this.effectiveView === 'canvas') {
+      return html`<sl-button
+        slot="actions"
+        size="small"
+        ?loading=${this.loadingMoreAgents}
+        @click=${this.loadMoreAgents}
+        >${this.moreAgentsFailed ? 'Retry loading agents' : 'Load more agents'}</sl-button
+      >`;
+    }
     return html`<div class="load-more">
       ${this.loadingMoreAgents ? html`<sl-spinner aria-hidden="true"></sl-spinner>` : nothing}
       <span role="status"
@@ -5506,6 +5547,12 @@ export class AgentsView extends LitElement {
 
   private renderCanvas() {
     const items = this.getCanvasItems({ includeExiting: false });
+    const viewport =
+      items.length > AGENT_PAGE_SIZE
+        ? this.shadowRoot?.querySelector('.canvas-viewport')
+        : null;
+    const width = viewport?.clientWidth || window.innerWidth;
+    const height = viewport?.clientHeight || window.innerHeight;
     return html`
       <div
         style="position: relative; flex: 1; min-height: 500px; display: flex; flex-direction: column; overflow: visible; z-index: 10;"
@@ -5691,7 +5738,7 @@ export class AgentsView extends LitElement {
                   const offsetX = (-pos.y / distance) * 8;
                   const offsetY = (pos.x / distance) * 8;
 
-                  return html`
+                  const lines = html`
                     <svg
                       class="connection-line ${
                         this.nodeAnimationState[item.id] || ''
@@ -5743,7 +5790,22 @@ export class AgentsView extends LitElement {
                         opacity="${mcpEnabled ? '1' : '0.55'}"
                       />
                     </svg>
-
+                  `;
+                  // Lines can cross the viewport even when the card is outside.
+                  const x = this.translateX + pos.x * this.scale;
+                  const y = this.translateY + pos.y * this.scale;
+                  const margin = 2 * CANVAS_CARD_HALF_WIDTH * this.scale;
+                  if (
+                    items.length > AGENT_PAGE_SIZE &&
+                    item.id !== this.draggingNodeId &&
+                    (x < -margin ||
+                      x > width + margin ||
+                      y < -margin ||
+                      y > height + margin)
+                  )
+                    return lines;
+                  return html`
+                    ${lines}
                     <div
                       class="agent-node ${
                         this.nodeAnimationState[item.id] || ''
@@ -6570,6 +6632,7 @@ export class AgentsView extends LitElement {
                       <sl-option value="last_24_hours">Last 24 hours</sl-option>
                       <sl-option value="last_7_days">Last 7 days</sl-option>
                     </sl-select>
+                    ${this.effectiveView === 'canvas' ? this.renderLoadMore() : nothing}
                     <span slot="count">${this.resultsLabel}</span>
                     ${this.renderKindFilterNotice()}
                     ${

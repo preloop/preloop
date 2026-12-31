@@ -1,5 +1,5 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
-import { setViewport } from '@web/test-runner-commands';
+import { sendKeys, setViewport } from '@web/test-runner-commands';
 import sinon from 'sinon';
 import { exampleAgent, settleAgents } from '../../test-helpers/agents-page';
 import { loadShoelaceTokens } from '../../utils/test-shoelace-theme';
@@ -13,7 +13,7 @@ interface Read {
   query: string | null;
 }
 
-describe('Agents page loading on scroll', () => {
+describe('Agents page loading', () => {
   let fetchStub: sinon.SinonStub;
   let viewport: { width: number; height: number };
   let page: HTMLElement;
@@ -44,6 +44,9 @@ describe('Agents page loading on scroll', () => {
         reads.push(read);
         return (await answer(read)) || served(read);
       }
+      if (url.pathname.endsWith('/gateway-usage/summary')) {
+        return Response.json({ token_usage: { total_tokens: 0 } });
+      }
       return Response.json(
         url.pathname.endsWith('/discovery-candidates')
           ? { items: [], total: 0, truncated: false }
@@ -73,7 +76,10 @@ describe('Agents page loading on scroll', () => {
     });
   }
 
-  async function mount(view: 'list' | 'cards', height = 900): Promise<void> {
+  async function mount(
+    view: 'list' | 'cards' | 'canvas',
+    height = 900
+  ): Promise<void> {
     localStorage.setItem('preloop.agents.view_mode', view);
     page = await fixture(
       html`<div style="height: ${height}px; width: 1400px; overflow-y: auto">
@@ -110,6 +116,55 @@ describe('Agents page loading on scroll', () => {
     answer = (read) => (match(read) ? gate : undefined);
     return release;
   }
+
+  const canvasButton = () =>
+    root.querySelector<HTMLElement>('sl-button[slot="actions"]');
+
+  it('pages the canvas by keyboard without moving existing nodes', async () => {
+    fleet = fleet.slice(0, 101);
+    await mount('canvas');
+    await waitUntil(() => !el['animatePositionFrameId']);
+    expect(offsets()).to.deep.equal([0]);
+    const button = canvasButton();
+    expect(button?.textContent?.trim()).to.equal('Load more agents');
+    const moved = { x: 123, y: -456 };
+    el['nodePositions']['agent-0'] = moved;
+    const release = hold(({ offset }) => offset === 50);
+    button!.focus();
+    await sendKeys({ press: 'Enter' });
+    await waitUntil(() => el['loadingMoreAgents']);
+    release();
+    await waitUntil(() => loaded() === 100);
+    await settle();
+    expect(el['nodePositions']['agent-0']).to.deep.equal(moved);
+    expect(root.querySelectorAll('.agent-node').length).to.be.lessThan(100);
+    expect(root.activeElement).to.equal(button);
+    await sendKeys({ press: 'Space' });
+    await waitUntil(() => loaded() === 101);
+    await settle();
+    expect(offsets()).to.deep.equal([0, 50, 100]);
+    expect(canvasButton()).to.be.null;
+    const last = el['nodePositions']['agent-100'];
+    el['translateX'] = 300 - last.x * el['scale'];
+    el['translateY'] = 300 - last.y * el['scale'];
+    await settle();
+    expect(root.querySelector('.canvas-content')?.textContent).to.include(
+      'Example agent 100'
+    );
+  });
+
+  it('retries the same canvas page after a failed read', async () => {
+    await mount('canvas');
+    answer = () => new Response('{}', { status: 500 });
+    canvasButton()!.click();
+    await waitUntil(
+      () => canvasButton()?.textContent?.trim() === 'Retry loading agents'
+    );
+    answer = () => undefined;
+    canvasButton()!.click();
+    await waitUntil(() => loaded() === 100);
+    expect(offsets()).to.deep.equal([0, 50, 50]);
+  });
 
   for (const view of ['list', 'cards'] as const)
     describe(view, () => {
