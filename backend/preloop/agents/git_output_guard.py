@@ -1,0 +1,152 @@
+"""Check Git objects for execution credentials before publication."""
+
+import hashlib
+import inspect
+import json
+from typing import Any
+
+from preloop.utils.execution_credentials import matching_prefix
+
+
+def git_output_guard(context: dict[str, Any], target: str = "") -> str:
+    """Render a standalone check, including secrets unset by file-based harnesses.
+
+    Args:
+        context: Trusted execution launch data.
+        target: Validated local branch to push, or empty for HEAD exports.
+
+    Returns:
+        Shell that exits on a match or incomplete inspection.
+    """
+    values = {
+        str(context[key])
+        for key in ("account_api_token", "model_gateway_token", "model_api_key")
+        if context.get(key)
+    }
+    values.update(
+        item["token"]
+        for item in (context.get("git_credentials_map") or {}).values()
+        if isinstance(item, dict) and item.get("token")
+    )
+    fingerprints = [
+        (matching_prefix(raw), len(raw), hashlib.sha256(raw).hexdigest())
+        for raw in sorted(
+            {v.encode() for value in values for v in (value, json.dumps(value)[1:-1])}
+        )
+    ]
+    return (
+        "_pl_checked_head=$(python3 -I - 2>/dev/null <<'PRELOOP_CHECK_GIT'\n"
+        "from __future__ import annotations\n"
+        + inspect.getsource(_check_objects)
+        + f"\nprint(_check_objects({fingerprints!r}, {target!r}))\n"
+        + "PRELOOP_CHECK_GIT\n) || { "
+        "echo 'Git publication refused: credential check failed' >&2; exit 1; }\n"
+        '[ -n "$_pl_checked_head" ] || exit 1\n'
+    )
+
+
+def _check_objects(fingerprints: list[tuple[str, int, str]], target: str) -> str:
+    """Scan all local objects reachable from the revision being published.
+
+    Args:
+        fingerprints: Prefix, byte count and digest of each launch secret.
+        target: Expected local branch, if pushing by name.
+
+    Returns:
+        Inspected commit ID for a final check after verification.
+
+    Raises:
+        SystemExit: A credential matched or the object stream was incomplete.
+    """
+    import hashlib
+    import os
+    import re
+    import subprocess
+    import tempfile
+
+    git = ["git", "--no-replace-objects"]
+    secrets = {
+        value.encode()
+        for name, value in os.environ.items()
+        if value
+        and (
+            name.endswith("_API_KEY")
+            or (name.startswith("PRELOOP_") and re.search(r"_TOKEN(?:_[0-9]+)?$", name))
+        )
+    }
+    # A restored checkout can contain a previous execution's runtime key.
+    # CRUDApiKey.create_runtime_key uses token_urlsafe(32) after flow_.
+    runtime_key = re.compile(
+        rb"(?<![A-Za-z0-9_-])flow_[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])"
+    )
+
+    def resolve(ref: str) -> str:
+        """Require a resolvable local ref."""
+        return subprocess.check_output(
+            git + ["rev-parse", "--verify", ref], text=True
+        ).strip()
+
+    # Git otherwise walks up to a parent repository on a missing checkout.
+    if subprocess.check_output(git + ["rev-parse", "--show-prefix"]) != b"\n":
+        raise SystemExit(1)
+    head = resolve("HEAD")
+    if target and resolve("refs/heads/" + target) != head:
+        raise SystemExit(1)
+    checks = [(bytes.fromhex(p), n, d) for p, n, d in fingerprints]
+    overlap = max([50] + [len(s) for s in secrets] + [n for _, n, _ in checks]) - 1
+
+    def check(data: bytes) -> None:
+        """Confirm prefix matches without putting secret literals in the script."""
+        if (b"flow_" in data and runtime_key.search(data)) or any(
+            s in data for s in secrets
+        ):
+            raise SystemExit(1)
+        for prefix, length, digest in checks:
+            i = data.find(prefix)
+            while i >= 0:
+                if hashlib.sha256(data[i : i + length]).hexdigest() == digest:
+                    raise SystemExit(1)
+                i = data.find(prefix, i + 1)
+
+    # Spool IDs only. Checking both Git exit codes avoids a pipeline that
+    # accepts an incomplete traversal. No filenames or object data go to logs.
+    with tempfile.TemporaryFile() as ids:
+        subprocess.run(
+            git
+            + [
+                "rev-list",
+                "--objects",
+                "--no-object-names",
+                head,
+                "--not",
+                "--remotes=origin",
+            ],
+            stdout=ids,
+            check=True,
+        )
+        ids.seek(0)
+        with subprocess.Popen(
+            git + ["cat-file", "--batch"],
+            stdin=ids,
+            stdout=subprocess.PIPE,
+        ) as proc:
+            stream = proc.stdout
+            if stream is None:
+                raise SystemExit(1)
+            for line in stream:
+                _, _, size = line.split()
+                remaining = int(size)
+                tail = b""
+                while remaining:
+                    chunk = stream.read(min(remaining, 1024 * 1024))
+                    if not chunk:
+                        raise SystemExit(1)
+                    remaining -= len(chunk)
+                    data = tail + chunk
+                    check(data)
+                    tail = data[-overlap:] if overlap else b""
+                if stream.read(1) != b"\n":
+                    raise SystemExit(1)
+            if proc.wait():
+                raise SystemExit(1)
+    return head

@@ -1,0 +1,151 @@
+"""Exercise the shared publication shell with local Git repositories."""
+
+import os
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from preloop.agents.container import ContainerAgentExecutor
+
+DUMMY = "synthetic-runtime-value-123456"
+
+
+def git(repo: Path, *args: str) -> str:
+    """Run Git locally with a synthetic identity."""
+    return subprocess.check_output(
+        ["git", "-c", "user.name=Tester", "-c", "user.email=t@example.com", *args],
+        cwd=repo,
+        text=True,
+    ).strip()
+
+
+@pytest.mark.parametrize("mode", ["push", "isolated", "restored", "moved", "clean"])
+def test_publication_history(tmp_path: Path, mode: str) -> None:
+    """A later removal must not hide a leak or destroy tracked config."""
+    repo = tmp_path / "workspace"
+    repo.mkdir()
+    remote = tmp_path / "remote.git"
+    git(repo, "init", "-q", "--bare", str(remote))
+    git(repo, "init", "-q", "-b", "main")
+    git(repo, "remote", "add", "origin", str(remote))
+    config = repo / "opencode.json"
+    config.write_text("{}")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "base")
+    git(repo, "push", "-q", "origin", "main")
+    git(repo, "checkout", "-qb", "topic")
+    value = "example" if mode in {"clean", "moved"} else DUMMY
+    if mode == "restored":
+        value = "flow_" + "Z9a_" * 10 + "xyz"
+    config.write_text('{"apiKey":"' + value + '"}')
+    git(repo, "commit", "-qam", "edit")
+    config.write_text('{"theme":"dark"}')
+    git(repo, "commit", "-qam", "update")
+    executor = ContainerAgentExecutor("codex", {}, "test-image", use_kubernetes=False)
+    shell = executor._prepare_git_post_execution_commands(
+        {
+            "account_api_token": DUMMY,
+            "_git_target_branch": "topic",
+            "_git_source_branch": "main",
+            "git_clone_config": {
+                "enabled": True,
+                "publication_mode": "isolated" if mode == "isolated" else "legacy",
+                "repositories": [
+                    {
+                        "repository_url": "https://example.com/org/repo.git",
+                        "clone_path": "/workspace",
+                    }
+                ],
+            },
+        }
+    ).replace("/workspace", str(repo))
+    if mode == "moved":
+        shell = shell.replace(
+            'echo "Wrote git recovery',
+            'git update-ref refs/heads/topic HEAD~1\n  echo "Wrote git recovery',
+        )
+    assert DUMMY not in shell
+    result = subprocess.run(
+        ["bash", "-c", shell],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        env={"PATH": os.environ["PATH"], "HOME": str(tmp_path)},
+    )
+    assert DUMMY not in result.stdout + result.stderr
+    pushed = git(remote, "branch", "--list", "topic")
+    if mode == "clean":
+        assert result.returncode == 0 and pushed
+    elif mode == "moved":
+        assert result.returncode != 0 and not pushed
+        return
+    else:
+        assert result.returncode != 0 and not pushed
+        assert not (repo / "evidence/branch.bundle").exists()
+        assert not (repo / "evidence/branch.patch").exists()
+    assert config.read_text() == '{"theme":"dark"}'
+
+
+def test_cache_exclusion(tmp_path: Path) -> None:
+    """Broad staging keeps tracked bytecode and unrelated cache contents."""
+    git(tmp_path, "init", "-q")
+    cache = tmp_path / "pkg" / "__pycache__"
+    cache.mkdir(parents=True)
+    tracked = cache / "tracked.pyc"
+    tracked.write_bytes(b"old")
+    git(tmp_path, "add", "-f", ".")
+    git(tmp_path, "commit", "-qm", "base")
+    tracked.write_bytes(b"new")
+    (cache / "generated.pyc").write_bytes(b"generated")
+    (cache / "notes.txt").write_text("notes")
+    executor = ContainerAgentExecutor("codex", {}, "test-image", use_kubernetes=False)
+    commands = executor._evidence_exclude_commands(
+        {
+            "git_clone_config": {
+                "enabled": True,
+                "repositories": [
+                    {
+                        "clone_path": str(tmp_path),
+                        "repository_url": "https://example.com/org/repo.git",
+                    }
+                ],
+            }
+        }
+    )
+    shell = " && ".join(commands)
+    assert subprocess.run(["bash", "-c", "false && " + shell], cwd=tmp_path).returncode
+    subprocess.run(["bash", "-c", shell], cwd=tmp_path, check=True)
+    git(tmp_path, "add", "-A")
+    assert git(tmp_path, "diff", "--cached", "--name-only").splitlines() == [
+        "pkg/__pycache__/notes.txt",
+        "pkg/__pycache__/tracked.pyc",
+    ]
+
+
+@pytest.mark.parametrize("case", ["binary", "error", "message", "branch"])
+def test_guard_fails_closed(tmp_path: Path, case: str) -> None:
+    """Cover raw object inspection, wrong push refs and unreadable objects."""
+    from preloop.agents.git_output_guard import git_output_guard
+
+    git(tmp_path, "init", "-q", "-b", "topic")
+    payload = b"\0" * (1024 * 1024 - 3) + DUMMY.encode() if case == "binary" else b"ok"
+    (tmp_path / "file").write_bytes(payload)
+    git(tmp_path, "add", ".")
+    git(tmp_path, "commit", "-qm", DUMMY if case == "message" else "test")
+    if case == "error":
+        oid = git(tmp_path, "rev-parse", "HEAD:file")
+        (tmp_path / ".git/objects" / oid[:2] / oid[2:]).unlink()
+    shell = git_output_guard(
+        {"model_gateway_token": DUMMY}, "other" if case == "branch" else "topic"
+    )
+    result = subprocess.run(
+        ["bash", "-c", shell + "echo published"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        env={"PATH": os.environ["PATH"], "HOME": str(tmp_path)},
+    )
+    assert result.returncode != 0
+    assert result.stdout == ""
+    assert result.stderr == "Git publication refused: credential check failed\n"

@@ -472,6 +472,17 @@ class TestProtectedDefaultBranch:
 
 
 class TestPublishFailureDegradesTheRun:
+    def test_report_with_launch_credential_is_refused(
+        self, repo: PublishingRepo
+    ) -> None:
+        """A blocked report still records a failure marker."""
+        token = "synthetic-report-secret"
+        repo.write_report("Report " + token)
+        result = repo.run(account_api_token=token)
+        assert repo.outcome(result)["reason"] == "push_failed"
+        assert not any(line.startswith("push") for line in repo.git_commands())
+        assert token not in result.stdout + result.stderr
+
     def test_a_refused_push_is_recorded_and_the_artifact_survives(
         self, tmp_path: pathlib.Path
     ) -> None:

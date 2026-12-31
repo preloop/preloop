@@ -349,6 +349,7 @@ def build_report_publication_shell(
     git_user_email: str,
     push_auth_shell: str,
     pull_request_shell: str,
+    publication_guard: str = "",
 ) -> str:
     """Build the post-execution block that lands the document as a pull request.
 
@@ -360,6 +361,7 @@ def build_report_publication_shell(
             never checked out for writing, never committed to and never pushed.
         git_user_name: commit author name (``git_clone_config.git_user_name``).
         git_user_email: commit author email.
+        publication_guard: Credential check before pushing the report commit.
         push_auth_shell: credential helper reinstall emitted by the caller.
         pull_request_shell: the flow's existing create-or-find pull request
             block, built for head ``plan.branch`` and base ``base_branch``.
@@ -457,6 +459,13 @@ _preloop_report_publish() {{
     return 1
   fi
   COMMIT_COUNT=1
+  if ! (
+    :
+{publication_guard}
+  ); then
+    PRELOOP_REPORT_REASON=push_failed
+    return 1
+  fi
   if ! git push origin "HEAD:refs/heads/{branch}" >>{log} 2>&1; then
     PRELOOP_REPORT_REASON=push_failed
     return 1
