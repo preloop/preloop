@@ -45,7 +45,7 @@ inputs:
       Preloop CLI version to install. Pinned on purpose: an action that
       follows "latest" changes what your pipeline runs without a commit.
     required: false
-    default: 0.15.0
+    default: 1.0.2
 
 outputs:
   execution-id:
