@@ -27,7 +27,7 @@ from preloop.models.crud import (
     crud_tool_configuration,
 )
 from preloop.tools.builtin_defs import CALL_OPERATION
-from tests.api.test_access_requests import member
+from tests.api.access_request_support import member
 from tests.endpoints.test_approval_decision_routing import api as api_fixture
 from tests.permission_helpers import grant_permission
 from tests.services import agent_test_support

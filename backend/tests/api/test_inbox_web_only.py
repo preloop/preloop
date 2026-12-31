@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from preloop.api.endpoints import console_inbox as api
 from preloop.models import models
 from preloop.models.crud import access_request, policy_proposal, server_request
-from tests.api.test_access_requests import member, refusal
+from tests.api.access_request_support import member, refusal
 from tests.api.test_phone_console_reads import DECIDING, PAIRED, api_key
 
 INBOX = "/api/v1/console/inbox"

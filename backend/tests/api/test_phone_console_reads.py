@@ -24,7 +24,7 @@ from preloop.api.endpoints import (
 from preloop.models import models
 from preloop.models.crud import access_request, server_request
 from tests.api import test_console_inbox_workers as workers
-from tests.api.test_access_requests import member, refusal
+from tests.api.access_request_support import member, refusal
 from tests.api.console_inbox_support import request, workflow
 from tests.api.test_console_navigation import _seed
 from tests.api.test_console_preferences import _member, _save

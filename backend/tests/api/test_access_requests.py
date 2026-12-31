@@ -17,7 +17,8 @@ from preloop.models.crud import (
     console_inbox,
     tool_sets,
 )
-from tests.api.console_inbox_support import request, workflow
+from tests.api.access_request_support import member, refusal, selection
+from tests.api.console_inbox_support import COUNT, INBOX
 from tests.api.test_tool_sets import server
 from tests.permission_helpers import grant_permission
 
@@ -31,62 +32,6 @@ def reviewer(db_session: Session, test_user: models.User) -> models.User:
         db_session, db_obj=account, obj_in={"primary_user_id": test_user.id}
     )
     return test_user
-
-
-def selection(db: Session, user: models.User, name: str) -> models.ToolSet:
-    """Save an editable selection with built-ins off."""
-    return tool_sets.save(
-        db,
-        user.account_id,
-        user.id,
-        None,
-        name=name,
-        slug=name,
-        description="",
-        enabled=True,
-        include_builtins=False,
-        members=set(),
-    )
-
-
-def member(db: Session, owner: models.User) -> models.User:
-    """An active independent membership in this account."""
-    name = f"member-{uuid4().hex[:8]}"
-    return crud.crud_user.create(
-        db,
-        obj_in=dict(
-            username=name,
-            email=f"{name}@example.com",
-            account_id=owner.account_id,
-            is_active=True,
-            user_source="local",
-            email_verified=True,
-        ),
-    )
-
-
-def refusal(db: Session, owner: models.User) -> models.ApprovalRequest:
-    """Use a real prefixed upstream tool and a server-stamped requester."""
-    route = server(db, owner)
-    config = models.ToolConfiguration(
-        account_id=owner.account_id,
-        tool_name="desk_read",
-        tool_source="mcp",
-        upstream_name="read",
-        mcp_server_id=route.id,
-        is_enabled=True,
-    )
-    db.add(config)
-    db.flush()
-    return request(
-        db,
-        owner,
-        workflow(db, owner),
-        status="declined",
-        tool_name="desk_read",
-        tool_configuration_id=config.id,
-        rule_context={"requester_user_id": str(owner.id)},
-    )
 
 
 def test_self_scope_and_repeat(
@@ -137,10 +82,10 @@ def test_private_decision_and_inbox(
         client.get(f"/api/v1/me/effective-access?request_id={rid}").status_code == 404
     )
     assert client.post(path + "/withdraw").status_code == 404
-    rows = client.get("/api/v1/console/inbox?kind=access").json()["items"]
+    rows = client.get(f"{INBOX}?kind=access").json()["items"]
     assert len(rows) == 1 and rows[0]["evidence"]["requested"] == "read"
     assert "cus_example" not in str(rows)
-    assert client.get("/api/v1/console/inbox/count").json()["by_kind"]["access"] == 1
+    assert client.get(COUNT).json()["by_kind"]["access"] == 1
     assert not console_inbox.read_page(
         db, user, console_inbox.InboxAccess(), kind="access"
     )[0]
@@ -160,7 +105,7 @@ def test_private_decision_and_inbox(
     assert client.post(path + "/decision", json=choice).json()["state"] == "granted"
     assert client.post(path + "/decision", json=choice).status_code == 409
     assert user.tool_set_id != old.id and not old.members
-    assert not client.get("/api/v1/console/inbox?kind=access").json()["items"]
+    assert not client.get(f"{INBOX}?kind=access").json()["items"]
     decided = console_inbox.read_page(
         db, user, console_inbox.InboxAccess(), kind="access", state="decided"
     )[0]
@@ -551,7 +496,7 @@ def test_changed_saved_result_rolls_back(
     assert api.status(row["id"], owner, db)["state"] == "pending"
     assert owner.tool_set_id == old.id
     assert len(tool_sets.list_sets(db, reviewer.account_id)) == 1
-    assert client.get("/api/v1/console/inbox/count").json()["by_kind"]["access"] == 1
+    assert client.get(COUNT).json()["by_kind"]["access"] == 1
 
 
 def test_reviewer_visibility_and_stale_refusal(
@@ -573,9 +518,7 @@ def test_reviewer_visibility_and_stale_refusal(
             "preloop.services.member_scope.can_view_others_work", lambda *args: False
         )
         assert client.get(path + "/preview").status_code == 403
-        assert (
-            client.get("/api/v1/console/inbox/count").json()["by_kind"]["access"] == 0
-        )
+        assert client.get(COUNT).json()["by_kind"]["access"] == 0
         assert not client.get(f"/api/v1/person-access/{user.id}").json()[
             "can_view_activity"
         ]
@@ -657,7 +600,7 @@ def test_agent_access_review_cannot_grant_a_role(
         revision=console_preference.get(db, reviewer).revision,
         changes={"new_console": True},
     )
-    (item,) = client.get("/api/v1/console/inbox?kind=access").json()["items"]
+    (item,) = client.get(f"{INBOX}?kind=access").json()["items"]
     assert item["evidence"]["agent_access"] and not item["evidence"]["refused_case_id"]
     review = client.get(path + "/preview").json()
     assert review["agent_access"] and not review["can_grant"]
@@ -667,7 +610,7 @@ def test_agent_access_review_cannot_grant_a_role(
     result = client.post(path + "/decision", json=choice)
     assert result.status_code == 200 and result.json()["state"] == "declined"
     assert result.json()["case_id"] is None and not user.tool_set_id
-    assert not client.get("/api/v1/console/inbox?kind=access").json()["items"]
+    assert not client.get(f"{INBOX}?kind=access").json()["items"]
 
 
 def test_person_summary_carries_scoped_identity(
