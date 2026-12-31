@@ -38,7 +38,7 @@ from pathlib import Path
 import subprocess
 import sys
 import re
-from typing import Any, Callable
+from typing import Any, Callable, NamedTuple
 import urllib.request
 
 import ci_import_graph
@@ -238,18 +238,45 @@ def narrow_tests(
 def _mentions(path: str) -> list[str]:
     """Return the strings whose presence in a source file names ``path``."""
     parts = Path(path).parts
-    needles = [path]
-    if len(parts) > 2:
-        needles.append("/".join(parts[-2:]))
+    # A match for a longer path already contains its basename. Generic
+    # names need the directory, and noncanonical paths may not contain the
+    # normalized suffix (for example, two adjacent slashes).
     if parts[-1] not in GENERIC_NAMES:
-        needles.append(parts[-1])
-    return needles
+        return [parts[-1]]
+    if len(parts) > 2:
+        suffix = "/".join(parts[-2:])
+        return [suffix] if suffix in path else [path, suffix]
+    return [path]
+
+
+class _DirectIndex(NamedTuple):
+    """The graph and its lookup tables for bounded import walks."""
+
+    graph: ci_import_graph.Graph
+    by_name: dict[str, str]
+    reverse: dict[str, set[str]]
+
+
+def _direct_index(graph: ci_import_graph.Graph) -> _DirectIndex:
+    """Combine top-level and deferred references for direct selection."""
+    by_name = {ci_import_graph.module_name(path): path for path in graph}
+    known = set(by_name)
+    reverse: dict[str, set[str]] = {}
+    for kind in ("top", "lazy"):
+        for target, sources in ci_import_graph._reverse(graph, kind, known).items():
+            reverse.setdefault(target, set()).update(sources)
+    return _DirectIndex(graph, by_name, reverse)
 
 
 @functools.lru_cache(maxsize=1)
-def _graph() -> ci_import_graph.Graph:
-    """Build the repository import graph once per process."""
-    return ci_import_graph.build(ROOT, GRAPH_CACHE)
+def _checkout() -> _DirectIndex:
+    """Index the fixed checkout once per process, never an injected graph."""
+    return _direct_index(ci_import_graph.build(ROOT, GRAPH_CACHE))
+
+
+def _graph(graph: ci_import_graph.Graph | None = None) -> ci_import_graph.Graph:
+    """Use a supplied graph as-is or read the current checkout snapshot."""
+    return _checkout().graph if graph is None else graph
 
 
 _APP_TESTS: list[tuple[ci_import_graph.Graph, Callable[[str], str], set[str]]] = []
@@ -290,9 +317,8 @@ def impacted_tests(
     for path in paths:
         if any(matches(path, pattern) for pattern in SHARED_ROOTS):
             return inventory, f"shared root: {path}"
-    graph = _graph() if graph is None else graph
-    modules = changed_modules(paths, graph, read)
-    loaders = ci_import_graph.importers(graph, sorted(modules), LAZY_HOPS)
+    modules = changed_modules(paths, _graph(graph), read)
+    loaders = ci_import_graph.importers(_graph(graph), sorted(modules), LAZY_HOPS)
     # Include the PR tier's name matches, bounded deferred imports and
     # tests that reach the application through a fixture.
     direct = direct_tiers(paths, inventory, modules, graph, read)
@@ -306,7 +332,7 @@ def impacted_tests(
 
 
 def _direct_importers(
-    graph: ci_import_graph.Graph, changed: set[str], depth: int
+    graph: ci_import_graph.Graph | None, changed: set[str], depth: int
 ) -> list[set[str]]:
     """Return the files that reference a changed module, one set per hop.
 
@@ -315,7 +341,7 @@ def _direct_importers(
     which reaches about 80% of the suite from any core module.
 
     Args:
-        graph: Backend import graph.
+        graph: Supplied graph, or None to reuse the checkout index.
         changed: Dotted names of changed (or deleted) modules.
         depth: Number of hops to follow.
 
@@ -323,12 +349,8 @@ def _direct_importers(
         ``depth`` sets of repository paths; set ``i`` holds the files first
         reached at hop ``i + 1``.
     """
-    by_name = {ci_import_graph.module_name(path): path for path in graph}
-    known = set(by_name)
-    reverse: dict[str, set[str]] = {}
-    for kind in ("top", "lazy"):
-        for target, sources in ci_import_graph._reverse(graph, kind, known).items():
-            reverse.setdefault(target, set()).update(sources)
+    index = _checkout() if graph is None else _direct_index(graph)
+    by_name, reverse = index.by_name, index.reverse
     seen = set(changed)
     frontier = set(changed)
     hops: list[set[str]] = []
@@ -359,8 +381,7 @@ def direct_tests(
         changed ``conftest.py``), each sorted and disjoint from earlier tiers,
         and the reason recorded in the receipt.
     """
-    graph = _graph() if graph is None else graph
-    modules = changed_modules(paths, graph, read)
+    modules = changed_modules(paths, _graph(graph), read)
     tiers = direct_tiers(paths, inventory, modules, graph, read)
     return tiers, (
         f"direct impact: {len(modules)} changed or mentioning modules select "
@@ -383,10 +404,11 @@ def changed_modules(
         files.append(path)
     # A data file, template or doc reaches tests through whichever module
     # (or test) spells its name.
-    for path in files:
-        needles = _mentions(path)
+    needles = dict.fromkeys(needle for path in files for needle in _mentions(path))
+    if needles:
         for source in graph:
-            if any(needle in read(source) for needle in needles):
+            text = read(source)
+            if any(needle in text for needle in needles):
                 modules.add(ci_import_graph.module_name(source))
     return modules
 
@@ -395,7 +417,7 @@ def direct_tiers(
     paths: list[str],
     inventory: list[str],
     modules: set[str],
-    graph: ci_import_graph.Graph,
+    graph: ci_import_graph.Graph | None,
     read: Callable[[str], str],
 ) -> list[list[str]]:
     """Build the priority tiers shared by PRs and main's impact floor."""
@@ -411,7 +433,7 @@ def direct_tiers(
     hops = _direct_importers(graph, modules, DIRECT_DEPTH)
     extra: set[str] = set()
     if any(m == "preloop.api" or m.startswith("preloop.api.") for m in modules):
-        extra |= _app_fixture_tests(graph, read)
+        extra |= _app_fixture_tests(_graph(graph), read)
     for path in paths:
         if path.endswith("conftest.py") and path.startswith("backend/tests"):
             scope = path.rpartition("/")[0] + "/"
