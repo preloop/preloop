@@ -1121,10 +1121,9 @@ export class ConnectServer extends MCPServerForm {
       }
       <p>${this.consequence()}</p>
       ${this.connectionMode === 'per_member' ? html`<small>The discovery connection lists tools. Members connect separately to make calls. Assign service credentials to individual agents or keys in Connections.</small>` : nothing}
-      ${this.impact?.can_manage ? this.agentKeyHeaderField() : nothing}
       ${this._renderCredential()}
       ${this.server && this.server.url === this.serverUrl && this.server.auth_type === this.authType && this.authType !== 'none' ? html`<small>Leave secret fields blank to keep saved credentials.</small>` : nothing}
-      ${this.authType === 'oauth' ? html`<sl-details summary="More options">${this._oauthFields()}</sl-details>` : nothing}`;
+      ${this.authType === 'oauth' ? this.moreOptions(this._oauthFields(), !!this.impact?.can_manage) : nothing}`;
   }
   private consequence(): string {
     return this.authType === 'none'
