@@ -992,7 +992,8 @@ def _call_chart(read: Read) -> Result | None:
         for key in keys
     }
     if "sessions" in read.rights:
-        # Probe older vetoes by candidate session, never by account history.
+        # The same check as the list below the chart. Probing each session on
+        # its own took over 20 seconds with 12,000 sessions in the range.
         session = models.RuntimeSession
         at = func.coalesce(session.last_activity_at, session.started_at)
         window = read.window
@@ -1002,7 +1003,7 @@ def _call_chart(read: Read) -> Result | None:
             session.account_id == read.account,
             at >= window.since,
             at < window.until,
-            scope_history=True,
+            report=True,
         )
         sessions = dict(
             read.db.execute(
