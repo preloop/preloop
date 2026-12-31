@@ -648,6 +648,52 @@ Repository 2:
 
 Use repository cloning and PR creation when the flow needs to inspect or modify source code during execution.
 
+#### Submodules
+
+Hosted runs check out submodules after the clone and before setup commands and
+the agent. There is nothing to turn on. Each submodule is checked out at the
+commit the parent repository records, including nested ones, up to three levels.
+
+`.gitmodules` is part of the change being worked on, so Preloop does not trust
+it. A submodule is fetched only when its repository is one of these:
+
+- a repository in the flow's own list
+- for a flow that lists no repository and clones the one that triggered it,
+  an active project of your account on the same tracker
+
+Preloop then uses the URL and credential it already has for that repository,
+so `https://`, `ssh://`, `git@host:path` and relative URLs (`../library.git`)
+all work. Any other repository is left out, public ones included: fetching one
+would let a pull request make the run contact an address of its author's
+choice. For a change that comes from a fork, only repositories that the run
+already clones are used. [Read-only reviews](restricted-ci.md#submodules-in-a-read-only-review)
+have a stricter rule.
+
+A submodule that is not fetched leaves an empty directory and never fails the
+run. The run log has one line for each:
+
+```text
+Submodule "libs/codec": checked out 1f0c9e7a2b44 from github.com/acme/codec; the base commit 90ab12cd34ef is available there too.
+Submodule "libs/fonts": NOT fetched: this run may not use github.com/example/fonts. To fetch it, add the repository to the flow's repositories. ...
+```
+
+When a pull request moves a submodule, nested ones included, its previous
+commit is fetched as well, so `git -C libs/codec diff <old> <new>` shows the change.
+
+Limits: 20 submodules, 512 MiB each and 1 GiB together, two minutes per fetch
+and five minutes in total. Each is fetched without history; run
+`git fetch --unshallow` in a setup command if you need it. Git LFS files stay
+pointers. To fetch a public submodule that is not in the list, use a setup
+command such as `git submodule update --init --depth 1 -- libs/fonts`. That
+command uses the URL in the change and the run's git credential, so use it
+only where you trust everyone who can open a pull request.
+
+Persistent agents and private runners that use a host profile do not check out
+submodules. A flow started from an issue tracker through a repository binding
+may use only the bound repository, so its other submodules stay empty. To fetch
+them, list the bound repository and the submodule repositories in the flow's
+repositories instead.
+
 ---
 
 ### Custom Commands (Admin Only)

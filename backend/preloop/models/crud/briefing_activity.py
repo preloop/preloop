@@ -889,6 +889,10 @@ def _histogram(
             for key in ("calls", "errors", "work", "total", "failed_runs")
         },
     }
+    if "sessions" in read.rights and mode == "all" and kind in (None, "session"):
+        result.details["histogram"]["sessions"] = [
+            by_time[t]["sessions"] if t in by_time else None for t in read.window.starts
+        ]
     result.series = result.details["histogram"][metric]
     return result
 
@@ -987,6 +991,29 @@ def _call_chart(read: Read) -> Result | None:
         key: [by_time[t][key] if t in by_time else None for t in read.window.starts]
         for key in keys
     }
+    if "sessions" in read.rights:
+        # Probe older vetoes by candidate session, never by account history.
+        session = models.RuntimeSession
+        at = func.coalesce(session.last_activity_at, session.started_at)
+        window = read.window
+        bucket = func.date_trunc(window.granularity, at)
+        visible = read.sessions(
+            session.id,
+            session.account_id == read.account,
+            at >= window.since,
+            at < window.until,
+            scope_history=True,
+        )
+        sessions = dict(
+            read.db.execute(
+                select(bucket, func.count())
+                .where(session.id.in_(visible))
+                .group_by(bucket)
+            ).all()
+        )
+        histogram["sessions"] = [
+            sessions.get(t, 0 if t in by_time else None) for t in window.starts
+        ]
     # The first paint must not say "0 errors" while runs are failing.
     failed = _failed_runs(read)
     counts["failed_runs"] = sum(failed.values())

@@ -448,6 +448,25 @@ def _routed_to_me(db: Session, user: models.User) -> Any:
     return or_(and_(private, owner), _named_route(db, user))
 
 
+def _own_key(user: models.User) -> Any:
+    """Check the referenced key without building a set of all historical keys."""
+    row = models.ApprovalRequest
+    # Credentials may expire long before a request leaves history. Match
+    # only its issuing key, including revoked keys, within this account.
+    return (
+        select(models.ApiKey.id)
+        .where(
+            models.ApiKey.id == row.api_key_id,
+            models.ApiKey.account_id == user.account_id,
+            models.ApiKey.user_id == user.id,
+        )
+        .correlate(row)
+        .limit(1)
+        .scalar_subquery()
+        .is_not(None)
+    )
+
+
 def _approval_access(
     db: Session, user: models.User, access: InboxAccess
 ) -> tuple[Any, Any, Any]:
@@ -474,10 +493,7 @@ def _approval_access(
         ),
         else_=_routed(db, user) if access.decide_approvals else literal(False),
     )
-    keys = select(models.ApiKey.id).where(
-        models.ApiKey.user_id == user.id, models.ApiKey.account_id == user.account_id
-    )
-    own_key = and_(row.api_key_id.is_not(None), row.api_key_id.in_(keys))
+    own_key = and_(row.api_key_id.is_not(None), _own_key(user))
     key = vars(user).get("_auth_api_key")
     digest = vars(user).get("_auth_session_digest")
     same = (
@@ -2324,6 +2340,7 @@ def _grouped(
     search: str | None,
     now: datetime,
     coverage: InboxCoverage | None = None,
+    reuse_usage: bool = False,
 ) -> list[InboxEntry]:
     sources = {
         "discoveries": _discovery_entries,
@@ -2352,7 +2369,9 @@ def _grouped(
     if kind in (None, "failures", "limits"):
         entries.extend(
             entry
-            for entry in notice_entries(db, user, access, now, coverage)
+            for entry in notice_entries(
+                db, user, access, now, coverage, reuse_usage=reuse_usage
+            )
             if kind is None or entry.kind == kind
         )
     if kind in (None, "limits"):
@@ -3177,41 +3196,26 @@ def read_counts(
                 mine_flag.label("own"),
                 func.min(model.expires_at),
                 func.count(model.id).filter(_desktop_approvable(user)),
+                func.count(model.id).filter(_routed_to_me(db, user)),
                 func.count(model.id),
             )
             .group_by("question", "own")
             .all()
         )
-        for is_question, own, expiry, preview, count in rows:
+        for is_question, own, expiry, preview, named, count in rows:
             if own:
                 mine += int(count)
                 mine_by_kind["questions" if is_question else "approvals"] = int(count)
             else:
+                # Waiting rows are either routed or requested by this member.
+                # Removing requester-only groups leaves exactly the routed rows.
+                routed_to_me += int(named)
                 # Refusal-only desktop controls stay in Inbox, outside quick approval.
                 preview_count += int(preview)
                 deadline = _aware(expiry)
                 if deadline and (next_expiry is None or deadline < next_expiry):
                     next_expiry = deadline
                 by_kind["questions" if is_question else "approvals"] += int(count)
-        named = _approvals_query(
-            db,
-            user,
-            access,
-            state=WAITING,
-            kind=None,
-            search=search,
-            since=None,
-            now=moment,
-            routed_to_me=True,
-        )
-        if named is not None:
-            named_query, named_own, _ = named
-            routed_to_me = int(
-                named_query.filter(~named_own)
-                .with_entities(func.count(model.id))
-                .scalar()
-                or 0
-            )
         decided_query = _approvals_query(
             db,
             user,
@@ -3264,7 +3268,14 @@ def read_counts(
     if grouped is None:
         coverage = InboxCoverage()
         notices: Sequence[InboxEntry] = _grouped(
-            db, user, access, kind=None, search=search, now=moment, coverage=coverage
+            db,
+            user,
+            access,
+            kind=None,
+            search=search,
+            now=moment,
+            coverage=coverage,
+            reuse_usage=now is None and not search,
         )
     else:
         notices, coverage = grouped

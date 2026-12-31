@@ -53,6 +53,6 @@
     "url": "https://github.com/preloop/preloop/issues"
   },
   "dependencies": {
-    "ws": "^8.18.3"
+    "ws": "^8.23.2"
   }
 }

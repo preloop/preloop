@@ -346,7 +346,7 @@ def test_workflow_uses_trusted_code_and_overrides_cached_routes() -> None:
     assert watcher["steps"][0]["with"]["ref"] == "${{ github.workflow_sha }}"
     assert watcher["steps"][0]["with"]["persist-credentials"] is False
     assert "workflow_run.head_sha" not in str(watcher["steps"])
-    assert "run_attempt == 1" in watcher["if"]
+    assert "run_attempt <= 2" in watcher["if"]
     jobs = load_ci_jobs()
     # Only the approval rerun's own attempt may reuse private routes. The picker
     # does not re-run with failed shards, so their retry has another number.
@@ -360,7 +360,6 @@ def test_workflow_uses_trusted_code_and_overrides_cached_routes() -> None:
         f"${{{{ (fromJSON({private_attempt} && needs.pick-runner.outputs.routes "
         "|| '{}').backend[strategy.job-index] || 'ubuntu-24.04') }}"
     )
-    assert private_attempt in jobs["recover-capacity"]["if"]
     for name, job_def in jobs.items():
         for expr in [job_def.get("runs-on"), *job_def.get("with", {}).values()]:
             if ".outputs.routes" in str(expr):
@@ -608,10 +607,34 @@ def test_recovery_no_longer_starts_for_every_requested_run() -> None:
     events = workflow.get("on", workflow.get(True))
     assert events["workflow_run"]["types"] == ["completed"]
     assert "workflow_dispatch" in events
-    starter = load_ci_jobs()["recover-capacity"]
-    assert "backend-plan" in starter["needs"]
-    assert "outputs.private_backend == 'true'" in starter["if"]
-    assert "github.run_attempt == 1" in starter["if"]
+    assert "recover-capacity" not in load_ci_jobs()
+    assert (
+        "ci-hosted-recovery.yml"
+        not in (REPO_ROOT / ".github/workflows/ci.yml").read_text()
+    )
+
+
+def test_completed_approval_rerun_recovers_a_lost_private_shard_once() -> None:
+    """The completion listener also covers attempt 2, without a waiting job."""
+    done = run(status="completed", conclusion="failure", run_attempt=2)
+    api = FakeGitHub([done])
+    api.runners = []
+    api.jobs = [
+        job(
+            labels=["self-hosted", "preloop-ci", "ci-slot-05"],
+            runner_id=9,
+            status="completed",
+            conclusion="failure",
+            steps=[],
+        )
+    ]
+    recovery.recover(api, 123)
+    assert api.mutations == ["actions/runs/123/rerun-failed-jobs"]
+    api = FakeGitHub([{**done, "run_attempt": 3}])
+    api.runners = []
+    api.jobs = [job(labels=["ubuntu-24.04"], status="completed", conclusion="failure")]
+    recovery.recover(api, 123)
+    assert api.mutations == []
 
 
 @pytest.mark.parametrize("pool", ["", "aws", "dip", "local", "asg"])

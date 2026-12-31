@@ -248,8 +248,11 @@ names a repository, `workspace` is:
 | `sha` | commit to check out detached, when the trigger has one |
 | `pr_number` | pull request or merge request number, when present |
 
-Clone depth and submodules are not part of this contract. The container
-clone path does not take them from `GitCloneConfig` either. A config with
+Clone depth and submodules are not part of this contract. A persistent
+checkout and a private runner's host checkout leave submodule directories
+empty. The container clone path checks submodules out itself, without a
+setting; see [Submodules](../guide/flows/creating-flows.md#submodules).
+A config with
 more than one repository stays `clone_less`: one workspace object cannot
 name every checkout the container would make.
 

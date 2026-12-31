@@ -811,6 +811,8 @@ class CRUDAccessRule:
                 columns = [model.id, model.account_id]
                 if kind == "runner":
                     columns.append(model.labels)
+                if kind == "api_key":
+                    columns.append(models.ApiKey.user_id)
                 visible = model.account_id.in_(path)
                 if kind in ("ai_model", "mcp_server"):
                     visible = or_(visible, model.account_id.is_(None))
@@ -842,6 +844,17 @@ class CRUDAccessRule:
                             "home_account": accounts[str(account_id)],
                             "tags": tags.get((kind, key), {}),
                         }
+                        if kind == "api_key":
+                            owner = subjects.get(("user", str(row.user_id)))
+                            if owner:
+                                subject = subjects[(kind, key)]
+                                for attribute in (
+                                    "roles",
+                                    "teams",
+                                    "membership_kind",
+                                    "home_account",
+                                ):
+                                    subject[attribute] = owner[attribute]
             shared_agents = db.scalars(
                 select(models.ManagedAgent)
                 .join(
@@ -945,25 +958,25 @@ class CRUDAccessRule:
                     .where(models.RuntimeSession.account_id == account_id)
                 )
             }
-            for row in db.execute(
-                select(
-                    models.ApiKey.id,
-                    models.ApiKey.user_id,
-                    context["managed_agent_id"].as_string().label("shared_id"),
-                    shared_owner.label("shared_owner"),
-                    context["runtime_session_id"].as_string().label("runtime"),
-                ).where(models.ApiKey.account_id == account_id)
+            # All keys are policy resources, including historical owners.
+            # Only a matching agent or session can add a context binding.
+            shared = context["managed_agent_id"].as_string()
+            runtime = context["runtime_session_id"].as_string()
+            bindings = select(
+                models.ApiKey.id,
+                shared.label("shared_id"),
+                shared_owner.label("shared_owner"),
+                runtime.label("runtime"),
+            ).where(
+                models.ApiKey.account_id == account_id,
+                or_(
+                    shared.in_(list(shared_agent_ids)),
+                    runtime.in_(list(runtime_agents)),
+                ),
+            )
+            for row in (
+                db.execute(bindings) if shared_agent_ids or runtime_agents else ()
             ):
-                subject = subjects.get(("api_key", str(row.id)))
-                owner = subjects.get(("user", str(row.user_id)))
-                if subject and owner:
-                    for attribute in (
-                        "roles",
-                        "teams",
-                        "membership_kind",
-                        "home_account",
-                    ):
-                        subject[attribute] = owner[attribute]
                 shared_id = row.shared_id or ""
                 if shared_agent_ids.get(shared_id) == (row.shared_owner or ""):
                     key_agents[str(row.id)] = shared_id

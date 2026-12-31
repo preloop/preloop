@@ -2,7 +2,7 @@
 
 from typing import Any, List, Optional
 
-from sqlalchemy.orm import Query, Session, joinedload
+from sqlalchemy.orm import Query, Session, contains_eager, joinedload
 from sqlalchemy import func, or_
 
 from ..models.project import Project
@@ -267,6 +267,39 @@ class CRUDProject(CRUDBase[Project]):
         if account_id:
             query = query.filter(Tracker.account_id == account_id)
         return query.offset(skip).limit(limit).all()
+
+    def list_active_for_tracker(
+        self, db: Session, *, tracker_id: str, account_id: str, limit: int
+    ) -> List[Project]:
+        """Active projects of one tracker, with their tracker loaded.
+
+        Args:
+            db: Database session.
+            tracker_id: Tracker the projects belong to.
+            account_id: Account that must own the tracker.
+            limit: Maximum number of rows.
+
+        Returns:
+            Projects ordered by slug.
+        """
+        return (
+            db.query(Project)
+            .join(Project.organization)
+            .join(Organization.tracker)
+            .options(
+                contains_eager(Project.organization).contains_eager(
+                    Organization.tracker
+                )
+            )
+            .filter(
+                Tracker.id == tracker_id,
+                Tracker.account_id == account_id,
+                Project.is_active.is_(True),
+            )
+            .order_by(Project.slug)
+            .limit(limit)
+            .all()
+        )
 
     def get_for_tracker_by_identifier(
         self, db: Session, *, tracker_id: Any, identifier: str

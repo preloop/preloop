@@ -231,6 +231,33 @@ credential refresh. Operator-supplied images, setup commands and workspace input
 must not inject independent provider secrets; this mode narrows the credentials
 Preloop supplies, not credentials supplied separately by an administrator.
 
+### Submodules in a read-only review
+
+A hosted read-only review checks out a submodule when both are true:
+
+1. Its repository is in the flow's shared project list
+   (`git_clone_config.repositories` with `ci_project_selection: true`).
+2. The admitted base commit already uses that repository as a submodule.
+
+A pull request can therefore move a submodule to another commit and have both
+commits reviewed. It cannot add a submodule to read another project on the
+list. A new submodule is available after the pull request that adds it is
+merged. A fork pull request gets no submodules.
+
+For each such repository Preloop mints one more `contents: read` lease, limited
+to that repository. The checkout uses it and it is removed from the agent's
+environment before the agent starts. It is revoked with the other lease when
+the run ends. Restricted CI requires the project list and the trigger projects
+to match, so a listed submodule repository can have reviews of its own. An
+event flow can list a project without triggering on it.
+
+A dedicated flow has one repository and fetches no submodules. The diff
+receipt, the changed files and the clean checkout are the same with and without
+them: a submodule change is still the one-line commit change. A submodule that
+is not fetched is an empty directory, named in the run log with the reason.
+Reviews on a private runner do not fetch submodules.
+See [Submodules](creating-flows.md#submodules) for limits.
+
 ### Trigger, startup receipt and result
 
 Start a review with `POST /api/v1/flows/{flow_id}/trigger` and the CI

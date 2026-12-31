@@ -11,7 +11,10 @@ Plugins (for example MCP server findings) add sources through
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from copy import deepcopy
+from dataclasses import dataclass, replace
+from threading import Lock
+from time import monotonic
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Callable, Sequence, TypeVar
 from uuid import UUID
@@ -762,6 +765,48 @@ CORE_READERS = dict(
 )
 
 
+# Only unfiltered badge reads reuse these two week-long usage summaries.
+# Keep the cache before login folding and dismissals, and never serve its
+# rows to a page or an action. A new receipt or window change can take ten
+# seconds to reach the badge. No approval or plugin result enters the cache.
+_USAGE_TTL = 10.0
+_USAGE_LIMIT = 32
+_usage_lock = Lock()
+_usage_cache: dict[
+    tuple[UUID, UUID, InboxAccess], tuple[float, list[InboxEntry], bool]
+] = {}
+
+
+def _usage_for_count(
+    db: Session,
+    user: models.User,
+    access: InboxAccess,
+    now: datetime,
+    coverage: InboxCoverage,
+) -> list[InboxEntry]:
+    """Reuse bounded model notices for the same membership and rights."""
+    key = (user.account_id, user.id, access)
+    started = monotonic()
+    with _usage_lock:
+        cached = _usage_cache.get(key)
+    if cached and started < cached[0]:
+        coverage.partial |= cached[2]
+        return deepcopy(cached[1])
+
+    local = InboxCoverage()
+    # Caller names cannot affect a count or a dismissal.
+    unnamed = replace(access, view_agents=False, view_flows=False)
+    rows = model_failure_entries(db, user, unnamed, now, local)
+    rows.extend(zero_price_entries(db, user, access, now, local))
+    coverage.partial |= local.partial
+    snapshot = deepcopy(rows)
+    with _usage_lock:
+        if len(_usage_cache) >= _USAGE_LIMIT:
+            del _usage_cache[min(_usage_cache, key=lambda k: _usage_cache[k][0])]
+        _usage_cache[key] = (started + _USAGE_TTL, snapshot, local.partial)
+    return rows
+
+
 def notice_entries(
     db: Session,
     user: models.User,
@@ -770,10 +815,20 @@ def notice_entries(
     coverage: InboxCoverage | None = None,
     *,
     prefixes: set[str] | None = None,
+    reuse_usage: bool = False,
 ) -> list[InboxEntry]:
     """Read relevant core notices and all plugins, whose IDs are open-ended."""
     entries: list[InboxEntry] = []
     for prefix, read in CORE_READERS.items():
+        if (
+            reuse_usage
+            and prefixes is None
+            and coverage is not None
+            and prefix in ("model", "pricing")
+        ):
+            if prefix == "model" and access.view_cost:
+                entries.extend(_usage_for_count(db, user, access, now, coverage))
+            continue
         if prefixes is None or prefix in prefixes:
             entries.extend(read(db, user, access, now, coverage))
     if not _SOURCES:

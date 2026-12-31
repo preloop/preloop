@@ -6,6 +6,7 @@ import { ConsoleReadCache } from '../console-read-cache';
 import { setConsoleSession } from '../console-session';
 import './person-access';
 import './team-access-dialog';
+import '../views/authed/access-directory';
 
 const json = (value: unknown, status = 200): Response =>
   new Response(JSON.stringify(value), {
@@ -88,7 +89,12 @@ describe('person-access role and membership work', () => {
     localStorage.setItem('accessToken', 'test-only');
     setConsoleSession({
       enabled: true,
-      permissions: ['view_users', 'assign_roles', 'manage_users'],
+      permissions: [
+        'view_users',
+        'assign_roles',
+        'manage_users',
+        'manage_account',
+      ],
       cache: new ConsoleReadCache({
         person: 'p',
         effectivePerson: 'p',
@@ -104,6 +110,96 @@ describe('person-access role and membership work', () => {
     localStorage.clear();
     invalidateApiCaches();
     history.replaceState({}, '', '/');
+  });
+
+  function reader(permissions: string[]): void {
+    setConsoleSession({
+      enabled: true,
+      permissions,
+      cache: new ConsoleReadCache({
+        person: 'p',
+        effectivePerson: 'self',
+        account: 'a',
+        scope: 'account',
+        accessRevision: '2',
+      }),
+    });
+  }
+
+  it('keeps the existing self view for a directory reader', async () => {
+    reader(['view_users']);
+    const calls = stub({
+      ...member(),
+      id: 'self',
+      self: true,
+      can_manage: false,
+    });
+    const page = await fixture(
+      html`<person-access memberId="self"></person-access>`
+    );
+    await waitUntil(() => page.shadowRoot!.querySelector('.facts'));
+    expect(calls).to.include('GET /person-access/self');
+    expect(calls).not.to.include('GET /users/self');
+  });
+
+  for (const allowed of [false, true]) {
+    it(
+      allowed
+        ? 'rejects a coworker reply for a different account'
+        : 'skips coworker reads without view_users',
+      async () => {
+        reader(allowed ? ['view_users'] : ['view_teams']);
+        const fetch = sinon
+          .stub(window, 'fetch')
+          .callsFake(async () =>
+            json({ id: 'm', account_id: 'other', email: 'other@example.com' })
+          );
+        const page = await fixture(
+          html`<person-access memberId="m"></person-access>`
+        );
+        await waitUntil(() => page.shadowRoot!.querySelector('[role=alert]'));
+        expect(fetch.callCount).to.equal(allowed ? 1 : 0);
+        expect(page.shadowRoot!.textContent).not.to.include(
+          'other@example.com'
+        );
+      }
+    );
+  }
+
+  it('opens a coworker without reading access, activity or devices', async () => {
+    reader(['view_users', 'view_teams']);
+    history.replaceState({}, '', '/console/people/m?tab=devices&preview=1');
+    const fetch = sinon.stub(window, 'fetch').callsFake(async () =>
+      json({
+        id: 'm',
+        account_id: 'a',
+        display_name: 'Member 01',
+        is_active: true,
+        email: 'member@example.com',
+        last_login: 'private',
+      })
+    );
+    const related = sinon.spy();
+    const page = await fixture(
+      html`<person-access
+        memberId="m"
+        @related-request=${related}
+      ></person-access>`
+    );
+    await waitUntil(() => fetch.called);
+    expect(
+      fetch.getCalls().map((call) => String(call.args[0]).split('/v1').pop())
+    ).to.eql(['/users/m']);
+    await waitUntil(() =>
+      page.shadowRoot!.textContent!.includes('member@example.com')
+    );
+    expect(related.called).to.be.false;
+    expect(page.shadowRoot!.textContent).not.to.contain('private');
+    expect(
+      page.shadowRoot!.querySelector('console-route-skeleton')!.shadowRoot!
+        .textContent
+    ).to.contain('Member 01');
+    expect(more(page)).to.be.empty;
   });
 
   it('keeps direct and inherited roles separate, including duplicate names', async () => {
@@ -333,9 +429,68 @@ describe('person-access role and membership work', () => {
 
 describe('team-access-dialog roles', () => {
   afterEach(() => {
+    history.replaceState({}, '', '/');
     setConsoleSession(null);
     sinon.restore();
     localStorage.clear();
+  });
+
+  it('lets a teams-only reader inspect the team without member or management links', async () => {
+    localStorage.setItem('accessToken', 'local');
+    history.replaceState({}, '', '/console/people/teams?team=t');
+    setConsoleSession({
+      enabled: true,
+      permissions: ['view_teams'],
+      cache: new ConsoleReadCache({
+        person: 'p',
+        effectivePerson: 'm',
+        account: 'a',
+        scope: 'account',
+        accessRevision: '1',
+      }),
+    });
+    const fetch = sinon.stub(window, 'fetch').callsFake(async (input) => {
+      const url = String(input);
+      if (url.includes('/teams/t/review'))
+        return json({
+          name: 'Engineering',
+          controls: false,
+          roles: [],
+          members: [{ id: 'one', name: 'Member 01', remaining: [], roles: [] }],
+        });
+      return json({
+        can_manage: false,
+        items: [],
+        next_cursor: null,
+        total: 0,
+        matched: 0,
+      });
+    });
+    const page = await fixture(
+      html`<access-directory teams></access-directory>`
+    );
+    const root = page.shadowRoot!;
+    await waitUntil(() =>
+      root
+        .querySelector('team-access-dialog')
+        ?.shadowRoot?.textContent?.includes('Member 01')
+    );
+    const shell = root.querySelector('console-route-skeleton')!.shadowRoot!;
+    expect(
+      [...shell.querySelectorAll('nav a')].map((a) => a.textContent)
+    ).to.eql(['Teams']);
+    expect(shell.querySelector('.primary, .more a')).to.be.null;
+    expect(
+      root.querySelector('team-access-dialog')!.shadowRoot!.querySelector('a')
+    ).to.be.null;
+    const paths = fetch
+      .getCalls()
+      .map((call) => new URL(String(call.args[0]), location.origin).pathname)
+      .filter((path) => path.includes('/api/'));
+    expect([...new Set(paths)].sort()).to.eql([
+      '/api/v1/team-directory',
+      '/api/v1/teams/t/review',
+    ]);
   });
 
   it('asks the page to open the role dialog instead of the old page', async () => {

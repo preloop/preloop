@@ -392,6 +392,8 @@ describe('Add descriptors', () => {
     const { pages, actions } = launchers(access());
     for (const [query, href] of Object.entries({
       users: '/console/people',
+      coworkers: '/console/people',
+      directory: '/console/people',
       policies: '/console/rules',
       overview: '/console',
       cost: '/console/spend',
@@ -419,6 +421,8 @@ describe('Add descriptors', () => {
     const reader = launchers(access(['view_runtime_sessions']));
     for (const query of [
       'users',
+      'coworkers',
+      'directory',
       'policies',
       'budget',
       'connections',
@@ -581,8 +585,10 @@ describe('Add descriptors', () => {
     const member = access(['view_users']);
     member.capability = allowed.capability;
     expect(
-      findGroups('access', launchers(member).pages, [])[0].results[0].href
-    ).to.equal('/console/people/access');
+      findGroups('access', launchers(member).pages, []).flatMap((group) =>
+        group.results.map((row) => row.href)
+      )
+    ).not.to.include('/console/people/access');
     const { pages, actions } = launchers(allowed);
     for (const [query, path] of Object.entries({
       access: 'people/access',

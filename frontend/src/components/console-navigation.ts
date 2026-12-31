@@ -102,6 +102,14 @@ const perm =
   (a: NavAccess): boolean =>
     a.can(permissions);
 
+/** Account assignments and hierarchy grants have separate managers. */
+export function showPeopleAccess(access: NavAccess): boolean {
+  return (
+    (access.feature('user_management') && access.can(['manage_account'])) ||
+    (access.capability('account_hierarchy') && access.can(['manage_users']))
+  );
+}
+
 /** Fixed order on every surface. */
 const TREE: readonly EntrySpec[] = [
   { id: 'home', label: 'Home', icon: 'house', href: '/console' },
@@ -168,11 +176,7 @@ const TREE: readonly EntrySpec[] = [
       {
         label: 'Access',
         href: '/console/people/access',
-        // The grants list is served to people who may manage users.
-        allowed: (a) =>
-          (a.feature('user_management') &&
-            a.can(['manage_account', 'view_users'])) ||
-          (a.capability('account_hierarchy') && a.can(['manage_users'])),
+        allowed: showPeopleAccess,
       },
     ],
   },
