@@ -303,6 +303,7 @@ async def receive_webhook(
                     organization_id, raw_body, headers, db, plan
                 )
             if tracker_type.lower() == "linear":
+                from preloop.models.crud import linear_refresh
                 from preloop.sync.trackers.linear import verify_delivery
 
                 try:
@@ -325,9 +326,11 @@ async def receive_webhook(
                 if not tracker.is_active:
                     return {"status": "ignored"}
                 # A delivery is only a wake-up. Never import unscoped payloads.
-                plan.queue_task(
-                    "poll_tracker_on_demand", str(tracker.id), force_update=False
-                )
+                data = json.loads(raw_body).get("data")
+                team = data.get("teamId") if isinstance(data, dict) else None
+                if not isinstance(team, str) or not 0 < len(team) <= 64:
+                    team = None
+                linear_refresh.enqueue(db, tracker_id, team)
                 return {"status": "queued"}
             if tracker_type.lower() == "jira":
                 return _prepare_shared_jira_webhook(

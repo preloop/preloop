@@ -75,6 +75,22 @@ DATA_BACKFILL_INTERVAL_MINUTES = 15
 APPROVAL_EXPIRY_INTERVAL_SECONDS = 30
 
 
+async def publish_linear_refreshes() -> None:
+    """Dispatch only due Linear refreshes, leaving failed publications retryable."""
+    from preloop.models.crud import linear_refresh
+    from preloop.services.db_executor import run_db_async
+
+    for tracker_id in await run_db_async(linear_refresh.claim_due):
+        try:
+            ack = await event_bus_service.publish_task(
+                "poll_tracker_on_demand", tracker_id, force_update=False
+            )
+            if ack is None:
+                logger.error("Linear refresh publication was not acknowledged")
+        except Exception:
+            logger.error("Failed to publish Linear refresh")
+
+
 def shutdown_scheduler():
     """Function to shut down the scheduler."""
     global scheduler
@@ -280,6 +296,14 @@ async def run_scheduler_async(
         _publish_feedback_tick,
         trigger=IntervalTrigger(seconds=15),
         id="flow_feedback_reconciliation",
+        replace_existing=True,
+        misfire_grace_time=30,
+    )
+
+    scheduler.add_job(
+        publish_linear_refreshes,
+        trigger=IntervalTrigger(seconds=15),
+        id="linear_refreshes",
         replace_existing=True,
         misfire_grace_time=30,
     )
