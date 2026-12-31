@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -3767,6 +3768,59 @@ func TestDiscoverAgentsFindsInstalledOpenClawWithoutConfig(t *testing.T) {
 		return
 	}
 	t.Fatalf("expected OpenClaw to be discovered from install markers, got %#v", discovered)
+}
+
+func TestRestoreAgentFromBackupPrivateConfig(t *testing.T) {
+	for _, name := range []string{"missing", "existing", "symlink", "dangling"} {
+		t.Run(name, func(t *testing.T) {
+			home := testenv.SetHome(t, t.TempDir())
+			agent := AgentConfig{Name: "OpenClaw", ConfigPath: filepath.Join(home, "openclaw.json")}
+			state := &localEnrollmentState{ConfigExisted: true, BackupPath: filepath.Join(home, "backup")}
+			backup := []byte("{\r\n  \"example\": true\r\n}\r\n")
+			if err := os.WriteFile(state.BackupPath, backup, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if name == "existing" || name == "symlink" {
+				if err := os.WriteFile(agent.ConfigPath, []byte(`{"managed":"longer than backup"}`), 0644); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chmod(agent.ConfigPath, 0644); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			target := agent.ConfigPath
+			if name == "symlink" || name == "dangling" {
+				agent.ConfigPath = filepath.Join(home, "linked.json")
+				if err := os.Symlink(filepath.Base(target), agent.ConfigPath); err != nil {
+					t.Skipf("symlinks unavailable: %v", err)
+				}
+			}
+			if _, err := restoreAgentFromBackup(agent, state); err != nil {
+				t.Fatal(err)
+			}
+			file, err := os.Open(target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer file.Close()
+			got, err := io.ReadAll(file)
+			if err != nil || !bytes.Equal(got, backup) {
+				t.Fatalf("restore did not preserve backup bytes: %v", err)
+			}
+			info, err := file.Stat()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if runtime.GOOS == "windows" {
+				if !privateHookFile(file, info) {
+					t.Fatal("restored config has a non-private ACL")
+				}
+			} else if mode := info.Mode().Perm(); mode != 0600 {
+				t.Fatalf("restored mode = %04o, want 0600", mode)
+			}
+		})
+	}
 }
 
 func TestRestoreAgentFromBackupRemovesSynthesizedConfig(t *testing.T) {
