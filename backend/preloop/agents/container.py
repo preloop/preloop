@@ -32,6 +32,7 @@ from preloop.agents.docker_lifecycle import (
 )
 from preloop.services.upstream_identity import instance_id
 from preloop.agents.docker_workspace import own_workspace
+from preloop.agents.git_output_guard import GUARD_SECRET, git_output_guard
 from preloop.agents.resources import docker_memory_bytes
 from preloop.services.native_result import (
     NATIVE_RESULT_BUNDLE_PATH,
@@ -5263,12 +5264,15 @@ class ContainerAgentExecutor(AgentExecutor):
         Returns an empty dict when the flow clones nothing or has no token.
         """
 
+        env = {}
+        if GUARD_SECRET in execution_context:
+            env[GUARD_SECRET] = execution_context[GUARD_SECRET]
         if execution_context.get(SETUP_CONTEXT_KEY):
-            return {}
+            return env
         credentials: Dict[int, GitCredential] = (
             execution_context.get(self.GIT_CREDENTIALS_CONTEXT_KEY) or {}
         )
-        env = dict(execution_context.get("_publication_refresh_env") or {})
+        env.update(execution_context.get("_publication_refresh_env") or {})
         env.update(
             build_credential_env(credentials[index] for index in sorted(credentials))
         )
@@ -7146,11 +7150,28 @@ true
         for idx, repo_config in enumerate(repositories or []):
             if not isinstance(repo_config, dict):
                 continue
-            shell = self._build_evidence_exclude_shell(
-                self._resolve_repository_clone_path(repo_config, idx)
+            path = self._resolve_repository_clone_path(repo_config, idx)
+            shell = self._build_evidence_exclude_shell(path)
+            # Delivery reports never publish Git changes and can have
+            # hundreds of checkouts within a single launch payload.
+            if (execution_context.get("agent_config") or {}).get(
+                "report_kind"
+            ) == "delivery_report":
+                if shell:
+                    shells.append(f"( {shell} )")
+                continue
+            # Ignore only new Python bytecode. Tracked files remain stageable.
+            cache = (
+                f"( cd {shlex.quote(path)} "
+                "&& [ -e .git ] && file=$(git rev-parse --git-path info/exclude) "
+                '&& mkdir -p "$(dirname "$file")" '
+                """&& { grep -qxF '**/__pycache__/*.pyc' "$file" 2>/dev/null """
+                """|| printf '\\n%s\\n' '**/__pycache__/*.pyc' >> "$file"; } ) || true"""
             )
-            if shell:
-                shells.append(shell)
+            # Scope best-effort failures to the excludes. The caller chains
+            # this after clone with && and must still see clone failures.
+            excludes = f"{shell} && {cache}" if shell else cache
+            shells.append(f"( {excludes} )")
         return shells
 
     @staticmethod
@@ -7738,6 +7759,7 @@ PRELOOP_MR_RETRY
                 ),
             ),
             pull_request_shell=pull_request_shell,
+            publication_guard=git_output_guard(execution_context),
         )
 
     def _wants_readonly_checkout_evidence(
@@ -7769,7 +7791,7 @@ PRELOOP_MR_RETRY
         return git_config.get("checkout_evidence") in {True, "required", "readonly"}
 
     def _readonly_checkout_evidence_commands(
-        self, repositories: list[Dict[str, Any]]
+        self, repositories: list[Dict[str, Any]], execution_context: Dict[str, Any]
     ) -> str:
         """Export frozen HEAD bundles without commit, push, PR, or write creds."""
         from preloop.services.product_provenance import (
@@ -7782,7 +7804,8 @@ PRELOOP_MR_RETRY
             path = self._resolve_repository_clone_path(repositories[0], 0)
             dest = EVIDENCE_DIR_PATH
             parts.append(
-                f"cd {shlex.quote(path)}\n"
+                f"cd {shlex.quote(path)} || exit 1\n"
+                f"{git_output_guard(execution_context)}"
                 f"mkdir -p {shlex.quote(dest)}\n"
                 f"git bundle create {shlex.quote(dest)}/branch.bundle HEAD || exit 1\n"
                 f"git rev-parse HEAD > {shlex.quote(dest)}/HEAD.txt || exit 1\n"
@@ -7800,7 +7823,8 @@ PRELOOP_MR_RETRY
                 )
             dest = f"{EVIDENCE_DIR_PATH}/repos/{slug}"
             parts.append(
-                f"cd {shlex.quote(path)}\n"
+                f"cd {shlex.quote(path)} || exit 1\n"
+                f"{git_output_guard(execution_context)}"
                 f"mkdir -p {shlex.quote(dest)}\n"
                 f"git bundle create {shlex.quote(dest)}/branch.bundle HEAD || exit 1\n"
                 f"git rev-parse HEAD > {shlex.quote(dest)}/HEAD.txt || exit 1\n"
@@ -7995,7 +8019,8 @@ PRELOOP_MR_RETRY
                         isolated_prefix
                         + checkpoint
                         + repair_shell(path, repositories[0])
-                        + f"cd {shlex.quote(path)}\n"
+                        + f"cd {shlex.quote(path)} || exit 1\n"
+                        f"{git_output_guard(execution_context)}"
                         f"mkdir -p {EVIDENCE_DIR_PATH}\n"
                         f"git bundle create {EVIDENCE_DIR_PATH}/branch.bundle HEAD || exit 1\n"
                         f"git rev-parse HEAD > {EVIDENCE_DIR_PATH}/HEAD.txt || exit 1\n"
@@ -8027,7 +8052,8 @@ PRELOOP_MR_RETRY
                     dest = f"{EVIDENCE_DIR_PATH}/repos/{slug}"
                     parts.append(
                         repair_shell(path, repo_config, idx)
-                        + f"cd {shlex.quote(path)}\n"
+                        + f"cd {shlex.quote(path)} || exit 1\n"
+                        f"{git_output_guard(execution_context)}"
                         f"mkdir -p {shlex.quote(dest)}\n"
                         f"git bundle create {shlex.quote(dest)}/branch.bundle HEAD || exit 1\n"
                         f"git rev-parse HEAD > {shlex.quote(dest)}/HEAD.txt || exit 1\n"
@@ -8049,7 +8075,7 @@ PRELOOP_MR_RETRY
 
             if self._wants_readonly_checkout_evidence(execution_context):
                 evidence_commands = self._readonly_checkout_evidence_commands(
-                    repositories
+                    repositories, execution_context
                 )
                 if publishes_report:
                     # Leftover config: an enabled report block with
@@ -8299,7 +8325,7 @@ export GIT_TERMINAL_PROMPT=0"""
                             else publication_base
                         ),
                     ),
-                    f"cd {full_path}",
+                    f"cd {shlex.quote(full_path)} || exit 1",
                     # Resume clones source==target, so origin/<branch>..HEAD
                     # still counts local commits the branch-vs-branch range
                     # would miss. Branch names are validated above; do not
@@ -8310,6 +8336,7 @@ export GIT_TERMINAL_PROMPT=0"""
                     f'BRANCH_COMMIT_COUNT=$(git rev-list --count {publication_base}..HEAD 2>/dev/null || git rev-list --count origin/{publication_base}..HEAD 2>/dev/null || echo "0")',
                     'if [ "$BRANCH_COMMIT_COUNT" -gt "$COMMIT_COUNT" ]; then COMMIT_COUNT=$BRANCH_COMMIT_COUNT; fi',
                     'if [ "$COMMIT_COUNT" -gt "0" ]; then',
+                    git_output_guard(execution_context, safe_target),
                     f'  echo "Found $COMMIT_COUNT commits on {safe_target}, pushing..."',
                     f"  mkdir -p {EVIDENCE_DIR_PATH}",
                     f"  git rev-parse HEAD > {EVIDENCE_DIR_PATH}/HEAD.txt 2>/dev/null || true",
@@ -8361,6 +8388,9 @@ export GIT_TERMINAL_PROMPT=0"""
                 repo_post_commands.extend(
                     [
                         push_auth,
+                        # A verifier may have changed the named push source.
+                        f'[ "$(git rev-parse --verify refs/heads/{safe_target} '
+                        '2>/dev/null)" = "$_pl_checked_head" ] || exit 1',
                         self._build_git_push_shell(
                             safe_target,
                             resume_rebase=bool(

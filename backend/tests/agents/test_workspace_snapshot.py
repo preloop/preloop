@@ -279,7 +279,10 @@ class TestRestorePathSelection:
         assert "git merge --ff-only origin/preloop/impl-abcd1234" in commands
         # The clone survives as the fallback branch of the guard.
         assert "git clone" in commands
-        assert commands.strip().endswith("fi")
+        # Local excludes apply to both the restored and fallback checkout.
+        restore, excludes = commands.rsplit("fi && ", 1)
+        assert "git clone" in restore
+        assert "__pycache__/*.pyc" in excludes
 
     def test_without_snapshot_the_clone_is_unguarded(self):
         executor = _executor()
