@@ -223,3 +223,25 @@ func TestSiblings(t *testing.T) {
         "- Passed on retry: example.com/ci: TestSiblings/a",
         "- Passed on retry: example.com/ci: TestSiblings/b",
     ]
+
+
+def test_pytest_summary_emits_only_executed_passes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A successful setup or expected failure is not a passed case."""
+    monkeypatch.setitem(sys.modules, "ci_test_retry", load_script("ci_test_retry"))
+    plugin = load_script("ci_pytest_retry")
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    reporter = Mock(
+        stats={
+            "passed": [
+                SimpleNamespace(when="setup", nodeid="test.py::skipped", passed=True),
+                SimpleNamespace(
+                    when="call", nodeid="test.py::xfail", passed=True, wasxfail="reason"
+                ),
+                SimpleNamespace(when="call", nodeid="test.py::real", passed=True),
+            ]
+        }
+    )
+    plugin.pytest_terminal_summary(reporter)
+    reporter.write_line.assert_called_once_with("PASSED test.py::real")

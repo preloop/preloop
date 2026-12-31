@@ -7,7 +7,13 @@ import sys
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
-from ci_control import approve_full, approved_head, failing_tests, nightly_issue  # noqa: E402
+from ci_control import (
+    approve_full,
+    approved_head,
+    failing_tests,
+    follow_up_nightly,
+    nightly_issue,
+)  # noqa: E402
 
 HEAD, BASE, MERGE = "a" * 40, "b" * 40, "c" * 40
 PR = {
@@ -289,9 +295,16 @@ def test_wrong_merge_parents_never_dispatch(parents: list[str]) -> None:
 def test_nightly_issue_preserves_first_failure_range() -> None:
     """Later failures update the same job without moving its first range."""
     job = {"name": "Backend Tests (1/18)", "html_url": "https://example.com/job"}
-    run = {"head_sha": HEAD, "html_url": "https://example.com/run"}
-    first = nightly_issue(job, run, BASE, ["tests/test_example.py::test_example"], None)
-    later = nightly_issue(job, dict(run, head_sha=MERGE), HEAD, ["TestExample"], first)
+    run = {
+        "head_sha": HEAD,
+        "html_url": "https://example.com/run",
+        "id": 1,
+        "run_attempt": 1,
+    }
+    first = nightly_issue(job, run, BASE, "test:TestExample", None)
+    later = nightly_issue(
+        job, dict(run, head_sha=MERGE), HEAD, "test:TestExample", first
+    )
     assert later["title"] == first["title"]
     assert f"{BASE}...{HEAD}" in later["body"]
     assert "TestExample" in later["body"]
@@ -305,88 +318,243 @@ def test_only_test_identifiers_are_copied_from_logs() -> None:
     ) == ["TestExample", "tests/test_a.py::test_a"]
 
 
-def test_nightly_upserts_one_issue_per_job_without_default_flow_labels(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Repeated failures reuse the issue and its original regression boundary."""
-    from ci_control import follow_up_nightly
+class NightlyForge:
+    """Offline main run history, issue writes and job logs."""
+
+    repository = "example/project"
+    case = "tests/test_example.py::test_example"
+
+    def __init__(self) -> None:
+        self.issues: list[dict] = []
+        self.labels: list[dict] = []
+        self.comments: list[str] = []
+        self.runs: list[dict] = []
+        self.jobs: dict[int, list[dict]] = {}
+        self.logs: dict[int, str] = {}
+        self.pr: dict = {}
+        self.timeline: list[dict] = []
+
+    def advance(self, outcome: str = "success", log: str = "") -> int:
+        number = len(self.runs) + 1
+        self.runs.insert(
+            0,
+            {
+                "id": number,
+                "run_attempt": 1,
+                "path": ".github/workflows/ci.yml",
+                "event": "schedule",
+                "head_branch": "main",
+                "status": "completed",
+                "conclusion": outcome,
+                "head_sha": BASE if number == 1 else HEAD,
+                "head_repository": {"full_name": self.repository},
+                "created_at": f"2026-01-{number:02}T00:00:00Z",
+                "html_url": f"https://example.com/run/{number}",
+            },
+        )
+        self.jobs[number] = [
+            {
+                "id": number,
+                "name": "Backend Tests (1/1)",
+                "conclusion": outcome,
+                "html_url": f"https://example.com/job/{number}",
+            }
+        ]
+        self.logs[number] = log
+        return number
+
+    def request(
+        self, path: str, data: dict | None = None, *, method: str = "GET"
+    ) -> dict:
+        if path == "pulls/42":
+            return self.pr
+        if path.startswith("actions/runs/"):
+            return self.runs[-int(path.split("/")[-1])]
+        if path.startswith("actions/workflows/ci.yml/runs?branch=main"):
+            return {"workflow_runs": self.runs}
+        if method == "POST" and path == "issues":
+            issue = dict(
+                data,
+                number=len(self.issues) + 1,
+                state="open",
+                user={"login": "github-actions[bot]"},
+            )
+            self.issues.append(issue)
+            return issue
+        if path.endswith("/labels"):
+            self.labels.append(data)
+            return {}
+        if path.endswith("/comments"):
+            self.comments.append(data["body"])
+            return {}
+        if method == "PATCH":
+            self.issues[int(path.split("/")[-1]) - 1].update(data)
+            return {}
+        raise AssertionError(path)
+
+    def pages(self, path: str, key: str = "") -> list[dict]:
+        if path.startswith("issues?"):
+            return self.issues.copy()
+        if path.endswith("/jobs"):
+            return self.jobs[int(path.split("/")[2])]
+        if path.endswith("/timeline"):
+            return self.timeline
+        raise AssertionError(path)
+
+
+@pytest.fixture
+def nightly(monkeypatch: pytest.MonkeyPatch) -> NightlyForge:
     from types import SimpleNamespace
 
-    class NightlyForge:
-        repository = "example/project"
-
-        def __init__(self) -> None:
-            self.issues: list[dict] = []
-            self.labels: list[dict] = []
-
-        def request(
-            self, path: str, data: dict | None = None, *, method: str = "GET"
-        ) -> dict:
-            if path == "actions/runs/2":
-                return {
-                    "id": 2,
-                    "path": ".github/workflows/ci.yml",
-                    "event": "schedule",
-                    "head_branch": "main",
-                    "status": "completed",
-                    "head_sha": HEAD,
-                    "head_repository": {"full_name": self.repository},
-                    "created_at": "2026-01-02T00:00:00Z",
-                    "html_url": "https://example.com/run",
-                }
-            if method == "POST" and path == "issues":
-                issue = dict(data, number=len(self.issues) + 1)
-                self.issues.append(issue)
-                return issue
-            if path.endswith("/labels"):
-                self.labels.append(data)
-                return {}
-            if method == "PATCH":
-                self.issues[int(path.split("/")[-1]) - 1].update(data)
-                return {}
-            raise AssertionError(path)
-
-        def pages(self, path: str, key: str = "") -> list[dict]:
-            if path == "issues?state=all":
-                return self.issues.copy()
-            if path == "actions/runs/2/jobs":
-                return [
-                    {
-                        "id": 3,
-                        "name": "Backend Tests (1/18)",
-                        "conclusion": "failure",
-                        "html_url": "https://example.com/job",
-                    }
-                ]
-            if path == "actions/runs/1/jobs":
-                return [{"name": "Backend Tests (1/18)", "conclusion": "success"}]
-            if "status=success" in path:
-                return [
-                    {
-                        "id": 1,
-                        "created_at": "2026-01-01T00:00:00Z",
-                        "event": "schedule",
-                        "head_sha": BASE,
-                    }
-                ]
-            raise AssertionError(path)
-
+    forge = NightlyForge()
     monkeypatch.delenv("CI_NIGHTLY_ISSUE_LABEL", raising=False)
     monkeypatch.setattr(
         "ci_control.subprocess.run",
-        lambda *args, **kwargs: SimpleNamespace(
-            returncode=0, stdout="FAILED tests/test_example.py::test_example"
+        lambda args, **kwargs: SimpleNamespace(
+            returncode=0, stdout=forge.logs[int(args[-1].split("/")[-2])]
         ),
     )
-    forge = NightlyForge()
-    follow_up_nightly(forge, 2)
-    follow_up_nightly(forge, 2)
-    assert len(forge.issues) == 1
-    assert f"{BASE}...{HEAD}" in forge.issues[0]["body"]
-    assert not forge.labels
+    forge.advance(log=f"PASSED {forge.case}")
+    forge.advance("failure", f"FAILED {forge.case}")
+    return forge
+
+
+def test_nightly_upserts_each_case_across_shards(
+    nightly: NightlyForge, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    nightly.jobs[2].append({"name": "CI", "conclusion": "failure", "id": 99})
+    nightly.logs[2] += "\nFAILED tests/test_example.py::test_other"
+    follow_up_nightly(nightly, 2)
+    assert len(nightly.issues) == 2
+    assert not nightly.labels
+    assert all("1/1" not in issue["title"] + issue["body"] for issue in nightly.issues)
+    assert any("1/1" in comment and "/run/2" in comment for comment in nightly.comments)
     monkeypatch.setenv("CI_NIGHTLY_ISSUE_LABEL", "synthetic-flow-entry")
-    follow_up_nightly(forge, 2)
-    assert forge.labels == [{"labels": ["synthetic-flow-entry"]}]
+    nightly.advance("failure", f"FAILED {nightly.case}")
+    nightly.jobs[3][0]["name"] = "Backend Tests (2/5)"
+    follow_up_nightly(nightly, 3)
+    follow_up_nightly(nightly, 3)
+    assert len(nightly.issues) == 2
+    assert f"{BASE}...{HEAD}" in nightly.issues[0]["body"]
+    assert len(nightly.comments) == 3
+    assert nightly.labels[-1] == {"labels": ["synthetic-flow-entry"]}
+
+
+@pytest.mark.parametrize("gap", ["", "SKIPPED", "PASSED_OTHER", "unobserved"])
+def test_nightly_requires_five_consecutive_exact_passes(
+    nightly: NightlyForge, gap: str
+) -> None:
+    follow_up_nightly(nightly, 2)
+    issue = nightly.issues[0]
+
+    def green() -> None:
+        run = nightly.advance(log=f"PASSED {nightly.case}")
+        follow_up_nightly(nightly, run)
+        follow_up_nightly(nightly, run)
+
+    for _ in range(4):
+        green()
+    run = nightly.advance(
+        log={
+            "": "",
+            "SKIPPED": f"SKIPPED {nightly.case}",
+            "PASSED_OTHER": f"PASSED {nightly.case}_other",
+            "unobserved": "",
+        }[gap]
+    )
+    if gap != "unobserved":
+        follow_up_nightly(nightly, run)
+    for _ in range(4):
+        green()
+    assert issue["state"] == "open"
+    green()
+    assert issue["state"] == "closed"
+    assert "5 consecutive" in nightly.comments[-1]
+    follow_up_nightly(nightly, nightly.advance("failure", f"FAILED {nightly.case}"))
+    assert issue["state"] == "open" and len(nightly.issues) == 1
+
+
+def test_nightly_step_failure_needs_all_browser_shards(nightly: NightlyForge) -> None:
+    """A successful sibling cannot prove a failed step ran in the whole suite."""
+    job = nightly.jobs[2][0]
+    job.update(
+        name="Frontend Tests (Browser 3/5)",
+        steps=[{"name": "Install", "conclusion": "failure"}],
+    )
+    nightly.logs[2] = ""
+    follow_up_nightly(nightly, 2)
+    issue = nightly.issues[0]
+    assert issue["title"] == "Nightly CI: Frontend Tests (Browser)/Install"
+    for state in ("missing", "skipped", "success"):
+        run = nightly.advance()
+        sibling = nightly.jobs[run][0]
+        sibling.update(
+            name="Frontend Tests (Browser 1/2)",
+            steps=[{"name": "Install", "conclusion": "success"}],
+        )
+        if state != "missing":
+            nightly.jobs[run].append(
+                dict(
+                    sibling,
+                    name="Frontend Tests (Browser 2/2)",
+                    steps=[{"name": "Install", "conclusion": state}],
+                )
+            )
+        follow_up_nightly(nightly, run)
+        assert ("ci-passes:" in issue["body"]) == (state == "success")
+
+
+def test_untrusted_marker_does_not_authorize_an_issue_edit(
+    nightly: NightlyForge,
+) -> None:
+    """A user-created lookalike cannot authorize reopening or closing it."""
+    follow_up_nightly(nightly, 2)
+    original = nightly.issues[0]
+    original.update(user={"login": "example"}, state="closed")
+    follow_up_nightly(nightly, nightly.advance("failure", f"FAILED {nightly.case}"))
+    assert original["state"] == "closed"
+    assert len(nightly.issues) == 2
+
+
+def test_changed_attempt_breaks_a_streak(nightly: NightlyForge) -> None:
+    """A rerun invalidates proof for the original attempt."""
+    follow_up_nightly(nightly, 2)
+    for _ in range(4):
+        follow_up_nightly(nightly, nightly.advance(log=f"PASSED {nightly.case}"))
+    nightly.runs[1]["run_attempt"] += 1
+    follow_up_nightly(nightly, nightly.advance(log=f"PASSED {nightly.case}"))
+    assert nightly.issues[0]["state"] == "open"
+
+
+def test_repair_needs_merge_and_positive_post_merge_evidence(
+    nightly: NightlyForge,
+) -> None:
+    """A linked PR cannot waive the exact test requirement."""
+    follow_up_nightly(nightly, 2)
+    issue = nightly.issues[0]
+    nightly.timeline.append(
+        {
+            "event": "cross-referenced",
+            "source": {
+                "issue": {
+                    "number": 42,
+                    "pull_request": {"url": "https://example.com/pulls/42"},
+                    "repository_url": "https://example.com/repos/example/project",
+                }
+            },
+        }
+    )
+    nightly.pr = {"merged_at": None, "base": {"ref": "main"}, "body": "Fixes #1"}
+    follow_up_nightly(nightly, nightly.advance(log=f"PASSED {nightly.case}"))
+    assert issue["state"] == "open"
+    nightly.pr["merged_at"] = "2026-01-03T08:00:00Z"
+    follow_up_nightly(nightly, nightly.advance(log=f"SKIPPED {nightly.case}"))
+    assert issue["state"] == "open"
+    run = nightly.advance(log=f"PASSED {nightly.case}")
+    nightly.runs[0]["event"] = "push"
+    follow_up_nightly(nightly, run)
+    assert issue["state"] == "closed"
+    assert "linked repair" in nightly.comments[-1]
 
 
 def test_github_client_uses_https_without_the_gh_cli(

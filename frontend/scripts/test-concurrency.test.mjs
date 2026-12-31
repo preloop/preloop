@@ -215,3 +215,29 @@ test('the CI fleet-map runner enables its retry reporter under test options', ()
   });
   assert.equal(result.status, 0, result.stderr || String(result.error));
 });
+
+test('browser evidence identifies individual executed cases without logging titles', async t => {
+  const { sessionReporter } = await import('./ci-browser-tests.mjs');
+  const fs = await import('node:fs');
+  const output = fs.mkdtempSync((await import('node:os')).tmpdir() + '/cases-');
+  t.after(() => fs.rmSync(output, { recursive: true, force: true }));
+  const previous = process.env.GITHUB_ACTIONS;
+  process.env.GITHUB_ACTIONS = 'true';
+  t.after(() => {
+    if (previous === undefined) delete process.env.GITHUB_ACTIONS;
+    else process.env.GITHUB_ACTIONS = previous;
+  });
+  const log = t.mock.method(console, 'log', () => {});
+  const session = { testFile: 'example.test.ts', passed: true, testResults: {
+    tests: [{ name: 'one', passed: true }, { name: 'two', skipped: true, passed: true }],
+    suites: [],
+  } };
+  const reporter = sessionReporter(output + '/sessions.json');
+  reporter.stop({ sessions: [session] });
+  session.testResults.tests[0].passed = false;
+  reporter.stop({ sessions: [session] });
+  const lines = log.mock.calls.map(call => call.arguments[0]);
+  assert.equal(lines.length, 2);
+  assert.match(lines[0], /^PASSED example\.test\.ts::[a-f0-9]{64}$/);
+  assert.equal(lines[1], lines[0].replace('PASSED', 'FAILED'));
+});

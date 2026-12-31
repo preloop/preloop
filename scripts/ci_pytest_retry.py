@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from pytest import Config, TestReport
+import os
+
+from pytest import Config, TerminalReporter, TestReport
 
 from ci_test_retry import report_flake
 
@@ -35,3 +37,12 @@ def pytest_runtest_logreport(report: TestReport) -> None:
             _retried.discard(nodeid)
             _passed.discard(nodeid)
             report_flake(nodeid)
+
+
+def pytest_terminal_summary(terminalreporter: TerminalReporter) -> None:
+    """Emit exact call results even when quiet pytest only displays dots."""
+    if not os.environ.get("GITHUB_ACTIONS"):
+        return
+    for report in terminalreporter.stats.get("passed", []):
+        if report.when == "call" and report.passed and not hasattr(report, "wasxfail"):
+            terminalreporter.write_line(f"PASSED {report.nodeid}")
