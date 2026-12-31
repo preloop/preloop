@@ -59,6 +59,10 @@ PRERENDERED_URLS = (
     "/pandora",
     "/blog",
     "/blog/govern-your-qm-fleet",
+    "/use-cases",
+    "/use-cases/",
+    "/use-cases/embedded-systems",
+    "/use-cases/embedded-systems/",
     "/vs/litellm",
     "/resources/ai-agent-control-plane-2026",
 )
