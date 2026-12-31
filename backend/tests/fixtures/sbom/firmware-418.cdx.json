@@ -1,0 +1,10 @@
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.5",
+  "version": 1,
+  "metadata": {"component": {"type": "firmware", "name": "example", "version": "418"}},
+  "components": [
+    {"type": "library", "name": "codec", "version": "1.1", "purl": "pkg:generic/codec@1.1"},
+    {"type": "library", "name": "radio", "version": "2"}
+  ]
+}
