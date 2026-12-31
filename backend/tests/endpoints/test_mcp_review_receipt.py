@@ -300,7 +300,7 @@ async def test_gitlab_summary_with_optional_finding(
     project = tracker.gl.projects.get.return_value
     mr = project.mergerequests.get.return_value
     mr.notes.create.return_value.id = 31
-    body = "Review complete."
+    body = "The input validation handles missing keys."
     result = await _call(
         db_session,
         test_user,
@@ -940,3 +940,78 @@ async def test_gitlab_publication_denied_after_vote(
     mr.approve.assert_called_once()
     post.assert_called_once()
     assert not _receipts(db_session, test_user, execution)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("action", "notice"),
+    [
+        ("comment", "**Preloop code review complete.** See the summary comment below."),
+        ("approve", "**Preloop review complete.** All issues have been addressed."),
+        (
+            "comment",
+            "**💬 Preloop has suggestions for this PR.** See the summary comment.",
+        ),
+        (
+            "request_changes",
+            "**Preloop has reviewed this PR.** See the pinned summary comment below.",
+        ),
+        ("comment", "Review in progress…"),
+        ("comment", "Review complete."),
+        ("comment", f"<!-- preloop-review:reviewed-sha:{HEAD} -->\nReview complete."),
+    ],
+)
+async def test_gitlab_premature_notice_cannot_publish(
+    db_session: Session, test_user: User, action: str, notice: str
+) -> None:
+    """An old preset must not announce an undelivered summary or cast a vote."""
+    _project(db_session, test_user, tracker_type="gitlab")
+    execution = _execution(db_session, test_user)
+    tracker = AsyncMock(tracker_type="gitlab")
+    tracker.approve_merge_request.return_value = {"id": 7}
+    tracker.create_mr_note.return_value = {"id": 11}
+    with pytest.raises(HTTPException) as error:
+        await _call(
+            db_session,
+            test_user,
+            tracker,
+            execution,
+            review_action=action,
+            review_body=notice,
+        )
+    assert error.value.status_code == 400
+    tracker.approve_merge_request.assert_not_awaited()
+    tracker.unapprove_merge_request.assert_not_awaited()
+    tracker.create_mr_note.assert_not_awaited()
+    tracker.create_mr_discussion.assert_not_awaited()
+    assert not _receipts(db_session, test_user, execution)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["comment", "request_changes"])
+async def test_gitlab_findings_only_receipt(
+    db_session: Session, test_user: User, action: str
+) -> None:
+    """Keep the first discussion ID for review setup and cost attribution."""
+    _project(db_session, test_user, tracker_type="gitlab")
+    execution = _execution(db_session, test_user)
+    tracker = AsyncMock(tracker_type="gitlab")
+    tracker.unapprove_merge_request.return_value = {"id": 7}
+    tracker.create_mr_discussion.side_effect = [{"id": "d1"}, {"id": "d2"}]
+    await _call(
+        db_session,
+        test_user,
+        tracker,
+        execution,
+        review_action=action,
+        review_comments=[
+            {"path": "example.py", "line": line, "body": "Check empty inputs."}
+            for line in (7, 12)
+        ],
+    )
+    assert tracker.create_mr_discussion.await_count == 2
+    tracker.create_mr_note.assert_not_awaited()
+    tracker.approve_merge_request.assert_not_awaited()
+    [receipt] = _receipts(db_session, test_user, execution)
+    assert receipt.provider_review_id == "d1"
+    assert receipt.review_action == action

@@ -1544,11 +1544,40 @@ class CRUDFlow(CRUDBase[models.Flow]):
             other_account_references=others,
         )
 
+    def lock_for_delete(
+        self,
+        db: Session,
+        *,
+        flow_id: Union[str, UUID],
+        account_id: Union[str, UUID],
+    ) -> bool:
+        """Lock a flow row so that checks made before its delete stay true.
+
+        Starting a run takes a share lock on its flow row, so this waits for
+        runs being started and holds back new ones until the transaction ends.
+
+        Args:
+            db: Database session; the lock lasts until it commits or rolls back.
+            flow_id: Flow to lock.
+            account_id: The account that owns the flow.
+
+        Returns:
+            False when the flow no longer exists in the account.
+        """
+        query = select(self.model.id).where(
+            ordinary_flow(),
+            self.model.id == UUID(str(flow_id)),
+            self.model.account_id == UUID(str(account_id)),
+        )
+        return db.execute(query.with_for_update()).scalar_one_or_none() is not None
+
     def remove(
         self, db: Session, *, id: Union[str, UUID], account_id: Union[str, UUID]
     ) -> Optional[models.Flow]:
-        """
-        Remove a flow by its ID.
+        """Remove a flow with its runs, in a fixed number of statements.
+
+        The database removes or unlinks what points at the runs. They are not
+        loaded: a run carries its evidence and workspace archives.
 
         Args:
             db: The database session.
@@ -1558,36 +1587,45 @@ class CRUDFlow(CRUDBase[models.Flow]):
         Returns:
             The removed flow object if found and deleted, otherwise None.
         """
-        # Convert to string if UUID
-        id_str = str(id) if isinstance(id, UUID) else id
-        account_id_str = str(account_id) if isinstance(account_id, UUID) else account_id
-
-        db_flow = (
+        db_flow: Optional[models.Flow] = (
             self._ordinary(db)
             .filter(
-                cast(self.model.id, String) == id_str,
-                cast(self.model.account_id, String) == account_id_str,
+                self.model.id == UUID(str(id)),
+                self.model.account_id == UUID(str(account_id)),
             )
             .first()
         )
-        if db_flow:
-            # Executions of one flow point at each other through two
-            # foreign keys without ON DELETE (a parked run at its resume, a
-            # retry at the run it retried). The cascade deletes them in no
-            # particular order, so clear the links first.
-            db.query(models.FlowExecution).filter(
-                models.FlowExecution.flow_id == db_flow.id,
-                or_(
-                    models.FlowExecution.resume_execution_id.isnot(None),
-                    models.FlowExecution.retry_of_execution_id.isnot(None),
-                ),
-            ).update(
-                {
-                    models.FlowExecution.resume_execution_id: None,
-                    models.FlowExecution.retry_of_execution_id: None,
-                },
-                synchronize_session=False,
-            )
-            db.delete(db_flow)
-            db.commit()
+        if db_flow is None:
+            return None
+        flow_id = db_flow.id
+        run, usage = models.FlowExecution, models.ApiUsage
+        # Usage rows outlive the flow. Clear both links in one write: the keys
+        # would write each row twice, and a statement trigger on the table
+        # moves every written row out of the usage totals and back. A row that
+        # also names another flow keeps that link, so the keys handle it.
+        db.query(usage).filter(
+            usage.flow_execution_id.in_(select(run.id).where(run.flow_id == flow_id)),
+            or_(usage.flow_id == flow_id, usage.flow_id.is_(None)),
+        ).update(
+            {usage.flow_id: None, usage.flow_execution_id: None},
+            synchronize_session=False,
+        )
+        # Runs of one flow point at each other through two foreign keys
+        # without ON DELETE (a parked run at its resume, a retry at the run it
+        # retried), so clear the links first.
+        db.query(run).filter(
+            run.flow_id == flow_id,
+            or_(
+                run.resume_execution_id.isnot(None),
+                run.retry_of_execution_id.isnot(None),
+            ),
+        ).update(
+            {run.resume_execution_id: None, run.retry_of_execution_id: None},
+            synchronize_session=False,
+        )
+        db.query(run).filter(run.flow_id == flow_id).delete(synchronize_session=False)
+        # The ORM cascade must not act on runs that were loaded earlier.
+        db.expire(db_flow, ["executions"])
+        db.delete(db_flow)
+        db.commit()
         return db_flow

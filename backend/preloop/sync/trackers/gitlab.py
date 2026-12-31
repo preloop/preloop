@@ -1673,6 +1673,15 @@ class GitLabTracker(BaseTracker):
 
         return comments_data
 
+    def _independent_reviewer(self, mr: Any) -> bool | None:
+        """Compare authenticated and author IDs, returning None if unverifiable."""
+        actor = _gitlab_user_id(getattr(self.gl.user, "id", None))
+        author = getattr(mr, "author", None)
+        author_id = _gitlab_user_id(
+            author.get("id") if isinstance(author, dict) else None
+        )
+        return actor != author_id if actor and author_id else None
+
     async def get_merge_request(
         self, mr_identifier: str, *, metadata_only: bool = False
     ) -> Dict[str, Any]:
@@ -1796,6 +1805,7 @@ class GitLabTracker(BaseTracker):
                 "author": mr.author.get("username")
                 if hasattr(mr, "author") and isinstance(mr.author, dict)
                 else None,
+                "gitlab_independent_reviewer": self._independent_reviewer(mr),
                 "author_id": str(mr.author["id"])
                 if hasattr(mr, "author")
                 and isinstance(mr.author, dict)
@@ -2220,15 +2230,11 @@ class GitLabTracker(BaseTracker):
             # python-gitlab populates user from GET /user during auth().
             # A project token may also have opened this MR, and some hosts
             # accept that token's own vote.
-            actor = _gitlab_user_id(getattr(self.gl.user, "id", None))
-            author = getattr(mr, "author", None)
-            author_id = _gitlab_user_id(
-                author.get("id") if isinstance(author, dict) else None
-            )
-            if not actor or not author_id or actor == author_id:
+            independent = self._independent_reviewer(mr)
+            if not independent:
                 raise GitLabApprovalIndependenceError(
                     "The connected GitLab user is the MR author."
-                    if actor and actor == author_id
+                    if independent is False
                     else "Could not verify the GitLab user and MR author IDs."
                 )
 

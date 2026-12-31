@@ -93,7 +93,14 @@ class ChatLinkCode(Base):
 
 class ChatWork(Base):
     __tablename__ = "chat_work"
-    __table_args__ = (UniqueConstraint("connection_id", "event_id"),)
+    __table_args__ = (
+        UniqueConstraint("connection_id", "event_id"),
+        Index(
+            "ix_chat_work_run_execution_id",
+            "run_execution_id",
+            postgresql_where=text("run_execution_id IS NOT NULL"),
+        ),
+    )
     account_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("account.id", ondelete="CASCADE"), index=True
     )

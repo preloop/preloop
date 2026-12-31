@@ -22,6 +22,15 @@ describe('failure-category', () => {
     }
   });
 
+  it('covers publication failures after a successful push', () => {
+    expect(failureCategoryChipLabel('publication_failed')).to.equal(
+      'Publication failed'
+    );
+    const tooltip = failureCategoryTooltip('publication_failed');
+    expect(tooltip).to.include('pull or merge request');
+    expect(tooltip).not.to.include('refused the push');
+  });
+
   it('covers the vocabulary the server stores', () => {
     expect(Object.keys(FAILURE_CATEGORY_META)).to.have.members([
       'flow_config',

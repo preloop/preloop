@@ -9,9 +9,11 @@ from sqlalchemy import (
     DateTime,
     FetchedValue,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
+    text,
     UniqueConstraint,
 )
 from sqlalchemy.orm import Mapped, mapped_column
@@ -26,6 +28,13 @@ class FlowConversation(Base):
     """Identity and admission lock shared by every client and runtime turn."""
 
     __tablename__ = "flow_conversation"
+    __table_args__ = (
+        Index(
+            "ix_flow_conversation_execution_id",
+            "execution_id",
+            postgresql_where=text("execution_id IS NOT NULL"),
+        ),
+    )
 
     account_id: Mapped[UUID] = mapped_column(
         ForeignKey("account.id", ondelete="CASCADE"), index=True
@@ -56,6 +65,11 @@ class FlowConversationMessage(Base):
 
     __tablename__ = "flow_conversation_message"
     __table_args__ = (
+        Index(
+            "ix_flow_conversation_message_execution_id",
+            "execution_id",
+            postgresql_where=text("execution_id IS NOT NULL"),
+        ),
         UniqueConstraint("conversation_id", "turn", name="uq_conversation_turn"),
         UniqueConstraint(
             "conversation_id", "request_id", name="uq_conversation_request"
@@ -96,6 +110,7 @@ class SessionBinding(Base):
 
     __tablename__ = "session_binding"
     __table_args__ = (
+        Index("ix_session_binding_execution_id", "execution_id"),
         UniqueConstraint(
             "account_id", "runtime_session_id", name="uq_session_binding_alias"
         ),

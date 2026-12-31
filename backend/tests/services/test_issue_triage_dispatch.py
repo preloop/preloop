@@ -7,13 +7,13 @@ import pytest
 
 from preloop.schemas.issue_triage import IssueTriageApply, TriageDispatch
 from preloop.services.issue_triage import (
-    SECTION_HEADING,
+    END,
+    START,
     STANDARD,
     STANDARD_READINESS,
     STANDARD_RISK,
     apply_triage,
     get_context,
-    merge_assessment,
     readiness_scheme,
     risk_scheme,
 )
@@ -39,11 +39,41 @@ async def full_request(
     )
 
 
-def test_section_heading_reads_as_a_spec() -> None:
-    body = merge_assessment("One line issue.", "Plan")
-    assert SECTION_HEADING == "## Ready for development"
-    assert "\n## Ready for development\n\nPlan\n" in body
-    assert "Implementation readiness" not in body
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "readiness",
+    [*STANDARD_READINESS, "readiness:review", None],
+)
+async def test_heading_follows_selected_readiness(readiness: str | None) -> None:
+    """Replace even a stale ready heading without treating prose as policy."""
+    provider = FakeProvider(
+        ["readiness:review"] if readiness == "readiness:review" else None
+    )
+    provider.issue.title = "GET /timezone returns 200 with timezone UTC"
+    requirements = (
+        "Use parcel.py handle(method, path, body=None) returning status and dict. "
+        'Return (200, {"timezone":"UTC"}). Preserve existing behavior and add tests '
+        "in tests/test_parcel.py verified with python3 -m unittest discover -s tests."
+    )
+    provider.issue.body = (
+        f"{requirements}\n\n{START}\n## Ready for development\n\nOld plan\n{END}"
+    )
+    request = await full_request(provider, readiness=readiness)
+    request.assessment = "### Problem\nThe issue mentions readiness:ready."
+    dispatch = TriageDispatch(enabled=True).label_for(request)
+    result = await apply_triage(
+        provider, request, provider.record, dispatch_label=dispatch
+    )
+    assert result.status == "updated"
+    ready = readiness == "readiness:ready"
+    assert ("agent-ready" in provider.issue.labels) == ready
+    assert "risk:low" in provider.issue.labels
+    if readiness:
+        assert readiness in provider.issue.labels
+    heading = "## Ready for development" if ready else "## Implementation assessment"
+    assert provider.issue.body == (
+        f"{requirements}\n\n{START}\n{heading}\n\n{request.assessment}\n{END}"
+    )
 
 
 def test_risk_and_readiness_schemes_reuse_project_labels() -> None:

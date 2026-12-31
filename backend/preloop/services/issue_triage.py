@@ -31,7 +31,6 @@ STANDARD_READINESS = [
     "readiness:in-progress",
     "readiness:needs-verification",
 ]
-SECTION_HEADING = "## Ready for development"
 
 
 def family_scheme(
@@ -161,12 +160,19 @@ def scope_revision(
     return sha256(json.dumps(scope, ensure_ascii=False).encode()).hexdigest()
 
 
-def merge_assessment(body: str, assessment: str) -> str:
+def merge_assessment(
+    body: str, assessment: str, *, readiness_label: str | None = None
+) -> str:
     """Replace one managed section, preserving every byte outside its bounds."""
     assessment = assessment.strip()
     if not assessment or START in assessment or END in assessment:
         raise ValueError("invalid_assessment")
-    section = START + "\n" + SECTION_HEADING + "\n\n" + assessment + "\n" + END
+    heading = (
+        "## Ready for development"
+        if readiness_label == "readiness:ready"
+        else "## Implementation assessment"
+    )
+    section = f"{START}\n{heading}\n\n{assessment}\n{END}"
     if START not in body and END not in body:
         return body + ("\n\n" if body else "") + section
     if body.count(START) != 1 or body.count(END) != 1:
@@ -317,7 +323,9 @@ async def apply_triage(
         title = request.title.strip() if request.title is not None else latest.title
         if not title:
             raise ValueError("empty_title")
-        body = merge_assessment(latest.body, request.assessment)
+        body = merge_assessment(
+            latest.body, request.assessment, readiness_label=request.readiness_label
+        )
         if len(body.encode()) > 60000:
             raise ValueError("issue_body_too_large")
         family = {name for _, sch in selected.values() for name in sch.labels}

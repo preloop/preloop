@@ -779,3 +779,13 @@ def test_gitlab_review_does_not_imply_merge_readiness() -> None:
     assert "independent GitLab approval" in prompt
     assert "review_action='comment'" in prompt
     assert "Comment only" in prompt
+
+
+def test_no_premature_review_notice(prompt: str) -> None:
+    """A verdict can land even when the subsequent summary never does."""
+    text = _norm(prompt)
+    for phrase in ("review complete.", "see the summary", "see the pinned summary"):
+        assert phrase not in text.lower()
+    assert "gitlab_independent_reviewer" in text
+    assert "omit `review_body`" in text
+    assert "held, denied or unconfirmed" in text

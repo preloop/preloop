@@ -500,7 +500,7 @@ describe('Old Tools setup and multi-select bookmarks in the new frame', () => {
     expect(openSets()!.search).to.equal('?setup_return=mcp');
     servers = [];
     setupBody()!.dispatchEvent(new CustomEvent('setup-refresh'));
-    await waitUntil(() => !service());
+    await waitUntil(() => !service() && openSets());
     expect(setupBody()!.serverId).to.equal('');
     expect(openSets()!.search).to.equal('?setup_return=mcp');
     expect(writes).to.deep.equal([]);

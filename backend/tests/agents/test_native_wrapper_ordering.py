@@ -92,7 +92,11 @@ async def test_execution_wrapper_enters_first_checkout_after_init(
     )
     assert result.stdout.strip() == str(first)
     if harness == "opencode":
-        assert "cat > /workspace/opencode.json" in script
+        assert "/workspace/opencode.json" not in script
+        assert script.index(init) < script.index('cat > "$OPENCODE_CONFIG"')
+        assert script.index("export OPENCODE_CONFIG") < script.index(
+            "opencode run $OPENCODE_RESUME_ARGS"
+        )
 
 
 def test_opencode_version_override_must_be_exact() -> None:

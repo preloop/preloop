@@ -53,6 +53,10 @@ class FlowDeleteRefusedError(Exception):
         self.facts = facts or {}
 
 
+class FlowGoneError(Exception):
+    """Another request deleted the flow first; there is nothing to delete."""
+
+
 def _blocker_facts(blockers: Any) -> dict[str, Any]:
     """Ids and counts of restricting references; names are left out."""
     return {
@@ -106,6 +110,7 @@ def delete_flow_checked(
     Raises:
         FlowDeleteRefusedError: Built-in preset (403), running executions or
             restricting references (409).
+        FlowGoneError: Another request deleted the flow first.
     """
     flow_id = flow.id
     try:
@@ -135,6 +140,7 @@ def _delete_flow_checked(
     Raises:
         FlowDeleteRefusedError: Built-in preset (403), running executions or
             restricting references (409).
+        FlowGoneError: Another request deleted the flow first.
     """
     from preloop.api.endpoints.flows import _describe_delete_blockers
 
@@ -142,6 +148,11 @@ def _delete_flow_checked(
         raise FlowDeleteRefusedError(
             403, "Cannot delete built-in flow presets", REASON_BUILT_IN_PRESET
         )
+
+    # Hold the row so that no run can start between these checks and the delete.
+    if not crud_flow.lock_for_delete(db, flow_id=flow.id, account_id=account_id):
+        db.rollback()
+        raise FlowGoneError
 
     # A running agent would keep streaming logs for rows the cascade removes.
     active_executions = crud_flow_execution.get_running_by_flow(

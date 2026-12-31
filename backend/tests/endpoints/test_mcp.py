@@ -1454,6 +1454,14 @@ async def test_update_comment_body_gitlab(db_session: Session, test_user: User):
         mock_tracker.update_mr_note = AsyncMock(return_value={"id": "note-456"})
         mock_get_tracker.return_value = mock_tracker
 
+        from fastapi import HTTPException
+
+        wrong = "https://other.example.com/group/project/-/merge_requests/5"
+        with pytest.raises(HTTPException) as error:
+            await mcp.update_comment(target=wrong, comment_id="123", body="Review")
+        assert error.value.status_code == 404
+        mock_get_tracker.assert_not_awaited()
+
         response = await mcp.update_comment(
             target="https://gitlab.com/group/project/-/merge_requests/10",
             comment_id="note-456",
@@ -2777,6 +2785,7 @@ async def test_get_pull_request_gitlab_mr(db_session: Session, test_user: User):
             return_value={
                 "id": "999",
                 "iid": 5,
+                "gitlab_independent_reviewer": False,
                 "title": "Test MR",
                 "description": "MR description",
                 "state": "opened",
@@ -2796,6 +2805,7 @@ async def test_get_pull_request_gitlab_mr(db_session: Session, test_user: User):
             pull_request="https://gitlab.com/group/project/-/merge_requests/5"
         )
 
+    assert response.gitlab_independent_reviewer is False
     assert response.number == 5
     assert response.title == "Test MR"
     assert response.state == "opened"
@@ -3288,6 +3298,14 @@ async def test_update_pull_request_approve_gitlab(
         mock_tracker.create_mr_discussion = AsyncMock()
         mock_tracker.create_mr_note = AsyncMock()
         mock_get_tracker.return_value = mock_tracker
+
+        from fastapi import HTTPException
+
+        wrong = "https://other.example.com/group/project/-/merge_requests/5"
+        with pytest.raises(HTTPException) as error:
+            await mcp.update_pull_request(pull_request=wrong, review_action="approve")
+        assert error.value.status_code == 404
+        mock_get_tracker.assert_not_awaited()
 
         response = await mcp.update_pull_request(
             pull_request="group/project#10",

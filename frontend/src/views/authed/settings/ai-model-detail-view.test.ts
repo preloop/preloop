@@ -3056,7 +3056,7 @@ describe('AIModelDetailView', () => {
     await openPriceEditor(element);
     (element as any).setPriceField('input', '4');
     (element as any).setPriceField('output', '20');
-    (element as any).setPriceField('effectiveFrom', '2027-01-01');
+    (element as any).setPriceField('effectiveFrom', '2099-01-01');
     await element.updateComplete;
     (
       pricingCard(element).querySelector(

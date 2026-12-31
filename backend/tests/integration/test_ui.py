@@ -1,5 +1,6 @@
 import os
 import re
+import time
 from pathlib import Path
 
 import pytest
@@ -99,19 +100,26 @@ def test_lit_app_successful_login(page: Page) -> None:
     # as Classic's routed Overview.
     expect(page).to_have_url(re.compile(r"/console(?:$|[/?#])"), timeout=15000)
     shell = lit_app_shell.locator("console-shell")
-    landing = page.wait_for_function(
-        """() => {
-            if (!localStorage.getItem('accessToken')) return false;
-            const shell = document.querySelector('lit-app')?.shadowRoot
-                ?.querySelector('console-shell');
-            if (shell?.querySelector('dashboard-view')) return 'classic';
-            if (shell?.querySelector('start-view')) return 'start';
-            const home = shell?.querySelector('briefing-view');
-            return ['briefing', 'member'].includes(home?.outcomes?.landing)
-                && 'home';
-        }""",
-        timeout=15000,
-    ).json_value()
+    # Some Playwright versions use eval inside wait_for_function on retries,
+    # which the console CSP blocks. Poll the same predicate from Python.
+    settled_view = """() => {
+        if (!localStorage.getItem('accessToken')) return false;
+        const shell = document.querySelector('lit-app')?.shadowRoot
+            ?.querySelector('console-shell');
+        if (shell?.querySelector('dashboard-view')) return 'classic';
+        if (shell?.querySelector('start-view')) return 'start';
+        const home = shell?.querySelector('briefing-view');
+        return ['briefing', 'member'].includes(home?.outcomes?.landing)
+            && 'home';
+    }"""
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        landing = page.evaluate(settled_view)
+        if landing:
+            break
+        time.sleep(0.1)
+    else:
+        raise AssertionError("Expected an access token and a settled console view")
 
     if landing == "start":
         expect(page).to_have_url(re.compile(r"/console/start/?(?:[?#].*)?$"))

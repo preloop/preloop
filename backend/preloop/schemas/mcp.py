@@ -223,6 +223,8 @@ class PullRequestResponse(BaseModel):
     checks: List[dict] = []
     # None means review history was unavailable, incomplete or not requested.
     head_reviews: Optional[List[dict]] = None
+    # Distinct account IDs do not guarantee approval permission.
+    gitlab_independent_reviewer: Optional[bool] = None
     is_draft: bool = False
     comments: List[dict] = []
     changes: Optional[dict] = None  # Diff/changes information

@@ -8012,6 +8012,7 @@ def delete_flow(
 
     from preloop.services.flow_deletion import (
         FlowDeleteRefusedError,
+        FlowGoneError,
         delete_flow_checked,
     )
 
@@ -8019,6 +8020,9 @@ def delete_flow(
         response = delete_flow_checked(
             db, flow=flow, account_id=current_user.account_id, actor=current_user
         )
+    except FlowGoneError:
+        logger.info(f"Flow {flow_id} was already deleted by another request")
+        raise HTTPException(status_code=404, detail="Flow not found") from None
     except FlowDeleteRefusedError as refused:
         logger.warning(f"Refusing to delete flow {flow_id}: {refused.status_code}")
         if request is not None:

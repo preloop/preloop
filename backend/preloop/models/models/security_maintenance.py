@@ -6,9 +6,11 @@ from uuid import UUID
 from sqlalchemy import (
     Boolean,
     ForeignKey,
+    Index,
     Integer,
     JSON,
     String,
+    text,
     UniqueConstraint,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, UUID as PGUUID
@@ -103,6 +105,16 @@ class SecurityMaintenanceItem(Base):
 
     __tablename__ = "security_maintenance_item"
     __table_args__ = (
+        Index(
+            "ix_sm_item_implementation_execution_id",
+            "implementation_execution_id",
+            postgresql_where=text("implementation_execution_id IS NOT NULL"),
+        ),
+        Index(
+            "ix_sm_item_recheck_execution_id",
+            "recheck_execution_id",
+            postgresql_where=text("recheck_execution_id IS NOT NULL"),
+        ),
         UniqueConstraint(
             "account_id",
             "identity_key",
@@ -157,6 +169,13 @@ class SecurityMaintenanceDecision(Base):
     """Append-only decision history. Rows are never updated after insert."""
 
     __tablename__ = "security_maintenance_decision"
+    __table_args__ = (
+        Index(
+            "ix_sm_decision_execution_id",
+            "execution_id",
+            postgresql_where=text("execution_id IS NOT NULL"),
+        ),
+    )
 
     account_id: Mapped[UUID] = mapped_column(
         PGUUID(as_uuid=True),
@@ -200,6 +219,7 @@ class SecurityMaintenanceBaseline(Base):
     """Accepted evidence baseline. Failed or incomplete audits never insert."""
 
     __tablename__ = "security_maintenance_baseline"
+    __table_args__ = (Index("ix_sm_baseline_audit_execution_id", "audit_execution_id"),)
 
     account_id: Mapped[UUID] = mapped_column(
         PGUUID(as_uuid=True),

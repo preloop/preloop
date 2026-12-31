@@ -774,7 +774,7 @@ PRELOOP_MR_URL
     fi
     if [ -z "$MR_URL" ]; then
       echo "No MR URL in the create response; looking it up by source branch"
-      if rm -f {PR_LOOKUP_FILE} && curl -fsS \\
+      if rm -f {PR_LOOKUP_FILE} && curl -fsS --connect-timeout 5 --max-time 15 \\
         -H "PRIVATE-TOKEN: {token_ref}" \\
         -o {PR_LOOKUP_FILE} \\
         "{scheme}://{gitlab_host}/api/v4/projects/{encoded_path}/merge_requests?state=opened&source_branch={branch}"; then
@@ -7564,13 +7564,17 @@ true
       echo "MR payload was not written; skipping create"
     else
       # Retry only an explicit missing-ref rejection, never an ambiguous POST.
-      for delay in 0 1 2; do
+      # Allow 63 seconds for a newly pushed ref to become visible to GitLab.
+      attempt=0
+      for delay in 0 1 2 4 8 16 32; do
         if [ "$delay" -gt 0 ]; then
           echo "GitLab cannot see the pushed source branch yet, retrying in ${{delay}}s"
-          mv {PR_RESPONSE_FILE} {rejected}-$delay.json
-          sleep "$delay"
+          mv {PR_RESPONSE_FILE} {rejected}-$attempt.json || break
+          sleep "$delay" || break
         fi
-        MR_CREATE_HTTP=$(curl -sS -o {PR_RESPONSE_FILE} -w "%{{http_code}}" \\
+        attempt=$((attempt + 1))
+        MR_CREATE_HTTP=$(curl -sS --connect-timeout 5 --max-time 15 \\
+          -o {PR_RESPONSE_FILE} -w "%{{http_code}}" \\
           -X POST \\
           -H "PRIVATE-TOKEN: {token_ref}" \\
           -H "Content-Type: application/json" \\
@@ -7587,11 +7591,13 @@ try:
         raw = stream.read(4097)
     if len(raw) > 4096:
         sys.exit(1)
-    response = json.loads(raw)
+    # Both expected objects have one field. Reject duplicate keys as ambiguous.
+    response = json.loads(
+        raw, object_pairs_hook=lambda pairs: dict(pairs) if len(pairs) == 1 else None
+    )
 except (ValueError, OSError, RecursionError):
     sys.exit(1)
-sys.exit(not (isinstance(response, dict) and
-              response.get("message") == {{"source_branch": ["does not exist"]}}))
+sys.exit(response != {{"message": {{"source_branch": ["does not exist"]}}}})
 PRELOOP_MR_RETRY
       done
     fi
@@ -7599,7 +7605,7 @@ PRELOOP_MR_RETRY
         expected_url = execution_context.get("feedback_pr_url") or ""
         return (
             prepare
-            + f"\n    rm -f {rejected}-1.json {rejected}-2.json\n"
+            + f"\n    rm -f {rejected}-[0-9].json\n"
             + ("" if expected_url else curl_cmd)
             + build_gitlab_mr_capture_shell(
                 token_ref=token_ref,

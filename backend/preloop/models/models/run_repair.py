@@ -3,7 +3,7 @@
 from typing import Any, Optional
 from uuid import UUID
 
-from sqlalchemy import ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import ForeignKey, Index, Integer, String, text, Text, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -29,6 +29,11 @@ class RunRepair(Base):
 
     __tablename__ = "run_repair"
     __table_args__ = (
+        Index(
+            "ix_run_repair_child_execution_id",
+            "child_execution_id",
+            postgresql_where=text("child_execution_id IS NOT NULL"),
+        ),
         UniqueConstraint(
             "account_id", "user_id", "request_id", name="uq_run_repair_request"
         ),

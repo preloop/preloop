@@ -19,7 +19,7 @@ from preloop.models.crud import console_inbox, server_request
 from preloop.plugins import account_hooks
 from preloop.services.mcp_catalog import load_catalog
 from preloop.utils import permissions
-from tests.api.test_access_requests import member
+from tests.api.access_request_support import member
 
 PATH = "/api/v1/server-requests"
 INBOX = "/api/v1/console/inbox"

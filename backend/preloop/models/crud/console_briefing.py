@@ -216,7 +216,6 @@ class Read:
         column: Any,
         *conditions: Any,
         report: bool = False,
-        scope_history: bool = False,
     ) -> Any:
         """Resolve the aliases in this report's window before counts and limits."""
         candidates = select(column).where(column.is_not(None), *conditions)
@@ -224,9 +223,7 @@ class Read:
             candidates = candidates.where(
                 column.in_(_owned_sessions(str(self.account), self.owner))
             )
-        return ordinary_sessions(
-            self.account, candidates, report=report, scope_history=scope_history
-        )
+        return ordinary_sessions(self.account, candidates, report=report)
 
     def history(
         self,

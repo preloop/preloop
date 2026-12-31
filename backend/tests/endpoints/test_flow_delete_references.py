@@ -337,3 +337,28 @@ async def test_reference_race_refusal_is_audited_after_rollback(
         .all()
     )
     assert [a.details["reason_code"] for a in audits] == ["reference_race"]
+
+
+@pytest.mark.asyncio
+async def test_flow_deleted_by_another_request_is_404_without_audit(
+    db_session: Session, ci_resources: Any, mocker: Any
+) -> None:
+    """The flow resolved, then vanished before the delete could lock it."""
+    owner, _, flow, _ = ci_resources
+    _disable(db_session, flow)
+    from preloop.services import flow_deletion
+
+    mocker.patch.object(flow_deletion.crud_flow, "lock_for_delete", return_value=False)
+    audit = mocker.patch.object(flow_deletion, "log_config_change")
+    # The real rollback would undo this test's own fixtures.
+    db = MagicMock(wraps=db_session)
+    db.rollback = MagicMock()
+
+    with pytest.raises(HTTPException) as exc:
+        await _delete(db, flow, owner)
+
+    assert exc.value.status_code == 404
+    assert exc.value.detail == "Flow not found"
+    audit.assert_not_called()
+    db.rollback.assert_called_once()
+    assert _refusal_audits(db_session, flow) == []
