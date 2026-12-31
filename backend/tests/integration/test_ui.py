@@ -37,15 +37,9 @@ def capture_screenshot_on_failure(request, page: Page):
 @pytest.mark.skipif(
     not all([BASE_URL, USERNAME, PASSWORD]), reason="Missing test credentials"
 )
-def test_lit_app_successful_login(page: Page):
-    """
-    This test verifies the login functionality of the Lit web application.
-    It navigates to the site, clicks the sign-in button, fills out the
-    login form within the web components, and asserts that the dashboard
-    is visible after a successful login.
-    """
-    # Pre-set localStorage to dismiss the welcome card onboarding flow,
-    # ensuring the main dashboard view is rendered immediately.
+def test_lit_app_successful_login(page: Page) -> None:
+    """Sign in and verify the authenticated console landing page."""
+    # Dismiss Classic's welcome card and start without a saved login.
     page.add_init_script(
         "window.localStorage.setItem('dashboard_welcome_dismissed', 'true');"
         "window.localStorage.removeItem('accessToken');"
@@ -100,8 +94,39 @@ def test_lit_app_successful_login(page: Page):
     password_input.fill(PASSWORD)
     submit_button.click()
 
-    # 5. Wait for successful login and check that the dashboard route has loaded.
+    # Home paints before the outcomes read can redirect a new account to Start.
+    # Wait for that decision, never accepting the embedded dashboard on Home
+    # as Classic's routed Overview.
     expect(page).to_have_url(re.compile(r"/console(?:$|[/?#])"), timeout=15000)
-    dashboard_heading = lit_app_shell.locator("dashboard-view h1")
-    expect(dashboard_heading).to_be_visible(timeout=15000)
-    expect(dashboard_heading).to_contain_text("Overview")
+    shell = lit_app_shell.locator("console-shell")
+    landing = page.wait_for_function(
+        """() => {
+            if (!localStorage.getItem('accessToken')) return false;
+            const shell = document.querySelector('lit-app')?.shadowRoot
+                ?.querySelector('console-shell');
+            if (shell?.querySelector('dashboard-view')) return 'classic';
+            if (shell?.querySelector('start-view')) return 'start';
+            const home = shell?.querySelector('briefing-view');
+            return ['briefing', 'member'].includes(home?.outcomes?.landing)
+                && 'home';
+        }""",
+        timeout=15000,
+    ).json_value()
+
+    if landing == "start":
+        expect(page).to_have_url(re.compile(r"/console/start/?(?:[?#].*)?$"))
+        view = shell.locator("start-view")
+        expect(view.get_by_role("group", name="Outcomes")).to_be_visible(timeout=15000)
+        heading = view.locator("h1")
+        title = "What should Preloop do first?"
+    elif landing == "home":
+        view = shell.locator("briefing-view")
+        expect(view.get_by_role("combobox", name="Range")).to_be_visible(timeout=15000)
+        heading = view.locator("h1")
+        title = "Home"
+    else:
+        heading = shell.locator("dashboard-view h1")
+        title = "Overview"
+
+    expect(heading).to_be_visible(timeout=15000)
+    expect(heading).to_have_text(title)

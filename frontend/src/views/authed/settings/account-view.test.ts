@@ -14,6 +14,10 @@ import type { AccountView } from './account-view';
 describe('AccountView', () => {
   let fetchStub: sinon.SinonStub;
 
+  function futurePeriodEnd(): string {
+    return new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString();
+  }
+
   function copy(el: AccountView): string {
     return (el.shadowRoot?.textContent ?? '').replace(/\s+/g, ' ').trim();
   }
@@ -147,7 +151,7 @@ describe('AccountView', () => {
                 ? {
                     plan_id: 'plan-pro',
                     status: 'active',
-                    current_period_end: '2099-12-31T00:00:00Z',
+                    current_period_end: futurePeriodEnd(),
                   }
                 : opts.subscription,
             plan:
@@ -1335,7 +1339,7 @@ describe('AccountView', () => {
       subscription: {
         plan_id: 'teams',
         status: 'active',
-        current_period_end: '2099-12-31T00:00:00Z',
+        current_period_end: futurePeriodEnd(),
       },
       summaryPlan: { id: 'teams', name: 'Legacy Teams', features: {} },
       effectivePlan: { id: 'teams', name: 'Legacy Teams' },
