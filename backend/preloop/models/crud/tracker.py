@@ -160,6 +160,16 @@ class CRUDTracker(CRUDBase[Tracker]):
     ) -> Tracker:
         """Update tracker and its last_updated timestamp."""
         obj_data = dict(obj_in)
+        if db_obj.tracker_type == "linear" and "meta_data" in obj_data:
+            # Tracker edits cannot replace a concurrent wake-up or quota reset.
+            from .linear_refresh import KEY
+
+            db.refresh(db_obj, attribute_names=["meta_data"], with_for_update=True)
+            metadata = dict(obj_data.get("meta_data") or {})
+            metadata.pop(KEY, None)
+            if KEY in (db_obj.meta_data or {}):
+                metadata[KEY] = db_obj.meta_data[KEY]
+            obj_data["meta_data"] = metadata
         # Update last_updated field
         obj_data["last_updated"] = datetime.now(timezone.utc)
 

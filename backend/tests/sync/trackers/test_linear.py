@@ -147,7 +147,7 @@ async def test_incremental_webhook_scan() -> None:
     ):
         crud.get.return_value = tracker
         scanner.return_value.scan_organizations = AsyncMock(return_value=[org])
-        await tasks.poll_tracker_on_demand(str(tracker.id), force_update=False)
+        await tasks.poll_tracker(str(tracker.id), bypass_cooldown=True)
         process.assert_awaited_once()
         assert process.await_args.args[2:] == (org, None, False)
 
@@ -220,10 +220,13 @@ async def test_delivery_scope(case: str, code: int) -> None:
         receive=AsyncMock(return_value={"type": "http.request", "body": raw}),
     )
     bus = AsyncMock()
-    with patch.object(
-        webhooks.crud_tracker,
-        "get",
-        return_value=None if case == "missing" else tracker,
+    with (
+        patch.object(
+            webhooks.crud_tracker,
+            "get",
+            return_value=None if case == "missing" else tracker,
+        ),
+        patch("preloop.models.crud.linear_refresh.enqueue") as enqueue,
     ):
         try:
             result = await webhooks.receive_webhook(
@@ -234,12 +237,12 @@ async def test_delivery_scope(case: str, code: int) -> None:
         else:
             assert code == 200
             assert result["status"] == ("queued" if case == "valid" else "ignored")
+    bus.publish_task.assert_not_awaited()
     if case == "valid":
-        bus.publish_task.assert_awaited_once_with(
-            "poll_tracker_on_demand", str(tracker_id), force_update=False
-        )
+        enqueue.assert_called_once()
+        assert enqueue.call_args.args[1:] == (tracker_id, None)
     else:
-        bus.publish_task.assert_not_awaited()
+        enqueue.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -296,3 +299,24 @@ async def test_filtered_search() -> None:
         issues, total = await client.search_issues("t:none", filters, limit=1)
     assert total == 2
     assert [issue.key for issue in issues] == ["APP-2"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "team,expected", [("A", ["A"]), ("other", ["A", "B"]), (None, ["A", "B"])]
+)
+async def test_webhook_team_scope(team: str | None, expected: list[str]) -> None:
+    """Narrow only when discovery confirms the team is in the selected scope."""
+    tracker = models.Tracker(id=uuid4(), tracker_type="linear", is_deleted=False)
+    organizations = [models.Organization(identifier=name) for name in ("A", "B")]
+    with (
+        patch.object(
+            core.TrackerClient, "scan_organizations", return_value=organizations
+        ),
+        patch.object(core, "_process_organization", return_value={}) as process,
+        patch.object(models.Tracker, "resolved_api_key", "example"),
+    ):
+        await core.scan_tracker(
+            MagicMock(), tracker, bypass_cooldown=True, linear_team_id=team
+        )
+        assert [call.args[2].identifier for call in process.await_args_list] == expected

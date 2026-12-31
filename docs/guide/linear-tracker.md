@@ -18,9 +18,17 @@ For faster updates, edit the saved tracker and expand **Optional signed
 webhook**. In Linear's webhook settings, add the displayed HTTPS URL and
 subscribe to issue and attachment events for the selected teams. Copy the
 signing secret into the tracker and save. Use a unique secret per tracker.
-Preloop verifies the raw body and signed timestamp before requesting an incremental
-scan with the tracker's own scope. Keep the server clock synchronized. Polling
-continues if delivery fails.
+Preloop verifies the raw body and signed timestamp. Keep the server clock
+synchronized. A delivery only requests a refresh. Preloop reads issue data
+from Linear using the tracker's key and selection.
+
+Preloop combines deliveries for the same tracker and starts webhook scans
+at least a minute apart. Changes that arrive during a scan get one follow-up.
+When all deliveries identify the same selected team, Preloop checks that
+team's projects. Otherwise it checks the full selection. If Linear reports
+an exhausted quota, pending webhook updates wait for the reset. The first
+import and **Sync** bypass the webhook timer. Scheduled polling continues
+if delivery fails.
 
 The tracker reads the latest issue state. It does not import historical
 state transitions or remove local rows when an issue is permanently deleted.

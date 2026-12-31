@@ -7,6 +7,7 @@ import json
 import time
 from datetime import datetime, timezone
 from typing import Any
+from uuid import UUID
 
 import httpx
 from sqlalchemy.orm import Session
@@ -109,6 +110,19 @@ class LinearTracker(BaseTracker):
     tracker_type = "linear"
     hosts_issues = True
     _resume_at = 0.0
+    defer_retries = False
+
+    async def _record_quota(self, seconds: float) -> None:
+        """Share exhausted quota across clients of a saved tracker."""
+        from preloop.models.crud import linear_refresh
+        from preloop.services.db_executor import run_db_async
+
+        try:
+            tracker_id = UUID(str(self.tracker_id))
+        except ValueError:
+            # Connection tests and scope previews have no persisted tracker.
+            return
+        await run_db_async(lambda db: linear_refresh.defer(db, tracker_id, seconds))
 
     async def _query(self, query: str, **variables: Any) -> dict[str, Any]:
         """Read a complete page or fail the scan before its checkpoint advances."""
@@ -117,7 +131,7 @@ class LinearTracker(BaseTracker):
         async with httpx.AsyncClient(timeout=20) as client:
             for attempt in range(3):
                 delay = self._resume_at - time.monotonic()
-                if delay > 5:
+                if delay > 5 or (self.defer_retries and delay > 0):
                     raise TrackerRateLimitError(
                         "Linear quota exhausted", retry_after=delay
                     )
@@ -132,10 +146,14 @@ class LinearTracker(BaseTracker):
                 self._resume_at = time.monotonic() + wait
                 body = {} if response.status_code == 429 else response.json()
                 errors = body.get("errors", [])
-                if response.status_code == 429 or any(
+                limited = response.status_code == 429 or any(
                     e.get("extensions", {}).get("code") == "RATELIMITED" for e in errors
-                ):
-                    if wait > 5 or attempt == 2:
+                )
+                if wait or limited:
+                    # Even a successful final page can spend the last request.
+                    await self._record_quota(wait or 60)
+                if limited:
+                    if self.defer_retries or wait > 5 or attempt == 2:
                         raise TrackerRateLimitError(
                             "Linear quota exhausted", retry_after=wait
                         )

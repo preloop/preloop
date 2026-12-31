@@ -359,6 +359,8 @@ class TrackerClient:
         try:
             proj_data_list = await self.client.get_projects(organization_identifier)
         except Exception as e:
+            if self.tracker_type == "linear":
+                raise
             logger.error(
                 f"Failed to get projects from tracker for org {organization.name}: {type(e).__name__}"
             )
@@ -1019,6 +1021,7 @@ async def scan_tracker(
     verbose: bool = False,
     *,
     bypass_cooldown: bool = False,
+    linear_team_id: str | None = None,
 ) -> Dict[str, Any]:
     """Scan a single tracker."""
     # Store tracker info before any operations that might fail
@@ -1044,7 +1047,17 @@ async def scan_tracker(
         return stats
     try:
         client = TrackerClient(tracker)
+        if tracker_type == "linear" and bypass_cooldown:
+            # The scheduler will retry. Never park a webhook worker for quota.
+            client.client.defer_retries = True
         organizations = await client.scan_organizations(db)
+        if tracker_type == "linear" and linear_team_id:
+            # Only narrow the already selected scope. Unknown teams fall back
+            # to normal discovery, including when a team left the workspace.
+            selected = [
+                org for org in organizations if org.identifier == linear_team_id
+            ]
+            organizations = selected or organizations
         stats["organizations"]["total"] = len(organizations)
 
         for org in organizations:
