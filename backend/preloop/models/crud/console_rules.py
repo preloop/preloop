@@ -6,6 +6,7 @@ from uuid import UUID
 
 from sqlalchemy import (
     String,
+    Text,
     column,
     and_,
     case,
@@ -307,7 +308,15 @@ def _include_callers(
         records_table = (
             func.jsonb_to_recordset(literal(records, type_=JSONB))
             .table_valued(
-                *(column(field.key, field.type) for field in query.selected_columns)
+                *(
+                    # Descriptions have no limit, but the labels they share a
+                    # column with do. A limit here would refuse the whole list.
+                    column(
+                        field.key,
+                        Text() if isinstance(field.type, String) else field.type,
+                    )
+                    for field in query.selected_columns
+                )
             )
             .render_derived(with_types=True)
         )
