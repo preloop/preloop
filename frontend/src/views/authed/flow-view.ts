@@ -3550,6 +3550,16 @@ export class FlowView extends LitElement {
     </section>`;
   }
 
+  private emptyCasesMessage(): string {
+    if (this.flow.retired_at)
+      return 'This flow is retired. No new runs can start.';
+    if (!this.flow.is_enabled)
+      return 'This flow is paused. Automatic runs are on hold.';
+    return this.scheduleNever
+      ? 'The schedule of this flow never fires, so it will not start on its own.'
+      : 'This flow is waiting for its first matching event.';
+  }
+
   private renderCases(loading = false) {
     if (!loading && this.flow.execution_stats === null)
       return html`<section
@@ -3617,7 +3627,7 @@ export class FlowView extends LitElement {
                             First page
                           </button>`
                       : filter.id === 'all'
-                        ? html`${this.scheduleNever ? 'The schedule of this flow never fires, so it will not start on its own.' : 'This flow is waiting for its first matching event.'}
+                        ? html`${this.emptyCasesMessage()}
                             <a
                               href=${flowTabHref(window.location.pathname, this._routeSearch, 'setup')}
                               @click=${(event: MouseEvent) => {

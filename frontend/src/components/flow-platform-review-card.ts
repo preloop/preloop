@@ -1,4 +1,11 @@
-import { LitElement, html, css, nothing, unsafeCSS } from 'lit';
+import {
+  LitElement,
+  html,
+  css,
+  nothing,
+  unsafeCSS,
+  type TemplateResult,
+} from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/alert/alert.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
@@ -304,8 +311,8 @@ export class FlowPlatformReviewCard extends LitElement {
     const plan = findingFieldAppearances(this.flow?.result_schema);
     if (!plan.declared) {
       return html`<p class="meta" data-finding-fields>
-        The result schema does not declare finding fields. A finding in the
-        result is still posted from the fields it carries.
+        The result schema does not declare finding fields. When posting is
+        enabled, Preloop uses the fields in each finding.
       </p>`;
     }
     return html`
@@ -575,7 +582,7 @@ export class FlowPlatformReviewCard extends LitElement {
     const which =
       names.length && names.length <= 5 ? `: ${names.join(', ')}` : '';
     return html`<p class="meta" data-posting-projects>
-      ${`Posts for ${chosen.length} of ${projects.length} ${noun}${which}.`}
+      ${this.dirty ? 'Draft. ' : ''}${`Posts for ${chosen.length} of ${projects.length} ${noun}${which}.`}
     </p>`;
   }
 
@@ -637,9 +644,9 @@ export class FlowPlatformReviewCard extends LitElement {
         )
       : projects;
     const help = [
-      'Preloop posts only for the selected repositories; the others keep running and keep their results.',
+      'Preloop posts only for the selected repositories.',
       this.eventReviewTrigger
-        ? 'Pull request events start reviews only for the selected repositories.'
+        ? 'When the flow is enabled, pull request events can start reviews only for the selected repositories.'
         : '',
       'A repository added to the flow later is not selected.',
     ]
@@ -867,6 +874,24 @@ export class FlowPlatformReviewCard extends LitElement {
     `;
   }
 
+  /** Describe the saved trigger and publication mode independently of edits. */
+  private renderEventReview(
+    storedMode: PlatformReviewMode
+  ): TemplateResult | typeof nothing {
+    if (!this.eventReviewTrigger) return nothing;
+    const trigger = this.flow.retired_at
+      ? 'This flow is retired. Pull request events cannot start reviews.'
+      : !this.flow.is_enabled
+        ? 'This flow is paused. Pull request events cannot start reviews until it resumes.'
+        : 'Matching pull request events can start a review. No CI identity is required.';
+    const posting = {
+      off: 'Posting is off. Review results stay in Preloop.',
+      automatic: 'Automatic posting is enabled for eligible results.',
+      manual: 'Posting requires a separate request after the run finishes.',
+    };
+    return html`<p data-event-review>${trigger} ${posting[storedMode]}</p>`;
+  }
+
   render() {
     if (!this.flow) return nothing;
     const generation = this.saveGeneration;
@@ -889,11 +914,12 @@ export class FlowPlatformReviewCard extends LitElement {
                 >`
           }
         </div>
+        ${this.renderEventReview(storedMode)}
         <p>
-          Preloop posts one pull request review and, if you set one, a commit
-          status on the reviewed commit, from a finished run whose result passes
-          the result schema. The run itself never holds a token that can write
-          to GitHub. Turning this on needs no new CI identities.
+          When posting is enabled, Preloop can publish one review and an
+          optional commit status after a run finishes and its result passes
+          validation. The run itself never holds a token that can write to
+          GitHub. Turning this on needs no new CI identities.
         </p>
         <div class="section-title">What the review shows</div>
         ${this.renderFindingFields()}
@@ -913,7 +939,7 @@ export class FlowPlatformReviewCard extends LitElement {
                 label="When to post"
                 data-field="mode"
                 .value=${mode}
-                help-text=${MODE_HELP[mode]}
+                help-text=${mode !== storedMode ? `Unsaved choice. ${MODE_HELP[mode]}` : MODE_HELP[mode]}
                 @sl-change=${(e: Event) =>
                   this.setMode(
                     (e.target as HTMLInputElement).value as PlatformReviewMode
@@ -927,14 +953,6 @@ export class FlowPlatformReviewCard extends LitElement {
         }
         ${this.renderPostingProjects()} ${this.renderPostingProjectsEditor()}
         ${this.renderPostingProjectsCleared()}
-        ${
-          this.eventReviewTrigger
-            ? html`<p data-event-review>
-                A pull request event on this flow's GitHub tracker starts the
-                run. No CI identity is required.
-              </p>`
-            : nothing
-        }
         ${
           enabled
             ? html`<sl-select
