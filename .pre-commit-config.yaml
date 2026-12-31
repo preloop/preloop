@@ -53,10 +53,10 @@ repos:
     hooks:
       - id: frontend-format
         name: Format frontend TypeScript
-        entry: bash -c 'cd frontend && npm run format'
+        entry: bash -c 'cd frontend && node_modules/.bin/prettier --write -- "${@#frontend/}"' --
         language: system
         files: ^frontend/src/.*\.ts$
-        pass_filenames: false
+        require_serial: true
 
 -   repo: local
     hooks:
