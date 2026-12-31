@@ -403,16 +403,77 @@ describe('flow-platform-review-card', () => {
     );
   });
 
-  it('says a pull request event starts the run when the trigger types allow it', async () => {
-    const element = await mount({
-      ...FLOW,
-      trigger_event_types: ['pull_request_opened', 'pull_request_updated'],
-    });
-    expect(q(element, '[data-event-review]').textContent).to.contain(
-      'No CI identity is required'
+  const eventFlow = {
+    ...FLOW,
+    is_enabled: true,
+    trigger_event_types: ['pull_request_opened', 'pull_request_updated'],
+  };
+
+  it('distinguishes an enabled trigger from saved posting', async () => {
+    const element = await mount(eventFlow);
+    const note = q(element, '[data-event-review]').textContent;
+    expect(note).to.contain(
+      'Matching pull request events can trigger this flow'
     );
+    expect(note).to.contain(
+      'Event-triggered reviews require posting to be enabled'
+    );
+    expect(note).not.to.contain('can start a review');
+    await chooseMode(element, 'manual');
+    expect(q(element, '[data-event-review]').textContent).to.equal(note);
+    expect(note).to.contain('Posting is off');
     const plain = await mount(FLOW);
     expect(q(plain, '[data-event-review]')).to.equal(null);
+  });
+
+  it('keeps paused and saved posting status when a draft lacks a connection', async () => {
+    trackers = [];
+    const element = await mount({ ...eventFlow, is_enabled: false });
+    const note = q(element, '[data-event-review]').textContent;
+    expect(note.trim()).to.match(/^This flow is paused/);
+    expect(note).to.contain('Posting is off');
+    await chooseMode(element, 'manual');
+    expect(q(element, '[data-event-review]').textContent).to.equal(note);
+    expect(q(element, '[data-mode-badge]').textContent.trim()).to.equal('Off');
+    expect(q(element, '[data-field="mode"]').helpText).to.contain('Unsaved');
+    expect(q(element, '[data-check="github_app"]').dataset.ok).to.equal(
+      'false'
+    );
+    expect(q(element, '[data-blocker]').textContent).to.contain(
+      'no connection'
+    );
+    expect(q(element, '[data-action="save"]').disabled).to.equal(true);
+    expect(putBodies).to.be.empty;
+  });
+
+  for (const [mode, description] of [
+    ['automatic', 'Automatic posting is enabled'],
+    ['manual', 'Posting requires a separate request'],
+  ] as const) {
+    it(`keeps saved ${mode} posting visible while drafting Off`, async () => {
+      const element = await mount({
+        ...eventFlow,
+        git_clone_config: {
+          ...FLOW.git_clone_config,
+          platform_review: { enabled: true, mode },
+        },
+      });
+      await chooseMode(element, 'off');
+      expect(q(element, '[data-event-review]').textContent).to.contain(
+        description
+      );
+      expect(q(element, '[data-field="mode"]').helpText).to.contain('Unsaved');
+    });
+  }
+
+  it('gives retirement precedence over the enabled flag', async () => {
+    const element = await mount({
+      ...eventFlow,
+      retired_at: '2026-01-01T00:00:00Z',
+    });
+    const note = q(element, '[data-event-review]').textContent;
+    expect(note.trim()).to.match(/^This flow is retired/);
+    expect(note).not.to.contain('can trigger this flow');
   });
 
   it('states how each declared finding field is shown and warns when none is text', async () => {
@@ -653,7 +714,7 @@ describe('flow-platform-review-card', () => {
         'acme/repo-1'
       );
       expect(q(element, '[data-posting-projects]').textContent).to.contain(
-        'Posts for 2 of 3 repositories'
+        'Draft. Posts for 2 of 3 repositories'
       );
       const saved = await save(element);
       expect(saved.project_ids).to.deep.equal(['p1', 'p3']);
@@ -743,7 +804,7 @@ describe('flow-platform-review-card', () => {
         })
       );
       expect(q(events, '[data-posting-projects-help]').textContent).to.contain(
-        'Pull request events start reviews only for the selected repositories'
+        'With the flow and posting enabled, only selected repositories are eligible for event-triggered reviews'
       );
     });
 

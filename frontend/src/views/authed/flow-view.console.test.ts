@@ -1875,6 +1875,24 @@ describe('FlowView in the new console', () => {
     ).to.be.false;
   });
 
+  for (const state of ['paused', 'retired']) {
+    it(`shows a ${state} flow instead of waiting for an event`, async () => {
+      fetch = stubApi({
+        flow: {
+          ...FLOW,
+          is_enabled: false,
+          retired_at: state === 'retired' ? '2026-01-01T00:00:00Z' : null,
+        },
+        runs: () => ({ rows: [], total: 0 }),
+      });
+      const el = await mount();
+      await waitUntil(() => !!q(el, '[data-testid="cases-empty"]'));
+      const empty = text(q(el, '[data-testid="cases-empty"]'));
+      expect(empty).to.include(`This flow is ${state}`);
+      expect(empty).not.to.include('waiting');
+    });
+  }
+
   it('says the flow waits for its first event and links the trigger', async () => {
     fetch = stubApi({ runs: () => ({ rows: [], total: 0 }) });
     const el = await mount();
