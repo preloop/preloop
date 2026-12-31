@@ -3851,6 +3851,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Cloud Hosted (preloop.ai)',
       'Self-Hosted (Open Source)',
       'Enterprise Self-Hosted',
+      'Version check-ins',
       'Encryption',
       'Network Architecture',
       'AI-Driven Approvals',
