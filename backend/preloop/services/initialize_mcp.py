@@ -272,12 +272,9 @@ async def _can_poll_approval(
 
 def _is_builtin_question(request: models.ApprovalRequest) -> bool:
     """Distinguish a question with a continuation from a same-named proxy."""
-    from preloop.utils.approval_origin import ASKING_TOOLS
+    from preloop.utils.approval_origin import is_asking_tool
 
-    return (
-        request.tool_name in ASKING_TOOLS
-        and (request.rule_context or {}).get("tool_source") != "mcp"
-    )
+    return is_asking_tool(request.tool_name, request.tool_args, request.rule_context)
 
 
 async def _wait_for_replay(
