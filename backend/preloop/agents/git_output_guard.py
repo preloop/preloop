@@ -5,7 +5,11 @@ import inspect
 import json
 from typing import Any
 
-from preloop.utils.execution_credentials import matching_prefix
+from preloop.utils.execution_credentials import (
+    _SECRET_NAME,
+    credential_values,
+    matching_prefix,
+)
 
 
 def git_output_guard(context: dict[str, Any], target: str = "") -> str:
@@ -18,15 +22,17 @@ def git_output_guard(context: dict[str, Any], target: str = "") -> str:
     Returns:
         Shell that exits on a match or incomplete inspection.
     """
-    values = {
-        str(context[key])
-        for key in ("account_api_token", "model_gateway_token", "model_api_key")
-        if context.get(key)
-    }
-    values.update(
-        item["token"]
-        for item in (context.get("git_credentials_map") or {}).values()
-        if isinstance(item, dict) and item.get("token")
+    values = credential_values(
+        {
+            key: context.get(key)
+            for key in (
+                "account_api_token",
+                "model_gateway_token",
+                "model_api_key",
+                "git_credentials_map",
+                "_publication_refresh_env",
+            )
+        }
     )
     fingerprints = [
         (matching_prefix(raw), len(raw), hashlib.sha256(raw).hexdigest())
@@ -37,6 +43,14 @@ def git_output_guard(context: dict[str, Any], target: str = "") -> str:
     return (
         "_pl_checked_head=$(python3 -I - 2>/dev/null <<'PRELOOP_CHECK_GIT'\n"
         "from __future__ import annotations\n"
+        # Embed the same classifier used by the execution output masker.
+        "import json, re\n"
+        "from collections.abc import Mapping\n"
+        "from typing import Any\n"
+        "from urllib.parse import unquote, urlsplit\n"
+        f"_SECRET_NAME = re.compile({_SECRET_NAME.pattern!r}, {_SECRET_NAME.flags})\n"
+        + inspect.getsource(credential_values)
+        + "\n"
         + inspect.getsource(_check_objects)
         + f"\nprint(_check_objects({fingerprints!r}, {target!r}))\n"
         + "PRELOOP_CHECK_GIT\n) || { "
@@ -65,15 +79,7 @@ def _check_objects(fingerprints: list[tuple[str, int, str]], target: str) -> str
     import tempfile
 
     git = ["git", "--no-replace-objects"]
-    secrets = {
-        value.encode()
-        for name, value in os.environ.items()
-        if value
-        and (
-            name.endswith("_API_KEY")
-            or (name.startswith("PRELOOP_") and re.search(r"_TOKEN(?:_[0-9]+)?$", name))
-        )
-    }
+    secrets = {value.encode() for value in credential_values(os.environ)}
     # A restored checkout can contain a previous execution's runtime key.
     # CRUDApiKey.create_runtime_key uses token_urlsafe(32) after flow_.
     runtime_key = re.compile(

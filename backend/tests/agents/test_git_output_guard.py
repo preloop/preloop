@@ -149,3 +149,34 @@ def test_guard_fails_closed(tmp_path: Path, case: str) -> None:
     assert result.returncode != 0
     assert result.stdout == ""
     assert result.stderr == "Git publication refused: credential check failed\n"
+
+
+@pytest.mark.parametrize("unset", [False, True])
+def test_publication_capability(tmp_path: Path, unset: bool) -> None:
+    """Check both active and file-auth-unset publication capabilities."""
+    from preloop.agents.git_output_guard import git_output_guard
+
+    git(tmp_path, "init", "-q", "-b", "topic")
+    capability = {"PRELOOP_PUBLICATION_CAPABILITY_0": DUMMY}
+    path = tmp_path / "output"
+    path.write_text("PRELOOP_PUBLICATION_CAPABILITY_0=" + DUMMY)
+    git(tmp_path, "add", ".")
+    git(tmp_path, "commit", "-qm", "dump")
+    path.write_text("clean")
+    git(tmp_path, "commit", "-qam", "clean up")
+    env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path)}
+    if not unset:
+        env.update(capability)
+    shell = git_output_guard(
+        {"_publication_refresh_env": capability} if unset else {}, "topic"
+    )
+    result = subprocess.run(
+        ["bash", "-c", shell + "echo published"],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode != 0
+    assert DUMMY not in shell + result.stdout + result.stderr
+    assert not result.stdout
