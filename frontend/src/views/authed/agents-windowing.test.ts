@@ -209,11 +209,33 @@ describe('Agents page with hundreds of agents (#3749)', () => {
       await setViewport({ width, height: 900 });
       await mount('list', 200, width);
       expect(!!root.querySelector('.cards')).to.equal(device === 'phone');
-      for (const part of [0.5, 1, 0.2, 0]) {
+
+      async function checkWindow(part: number): Promise<void> {
+        const count = el['agents']!.items.length;
         await scrollTo(page.scrollHeight * part);
-        expect(covered(), `at ${part}`).to.equal(true);
+        // At the loaded end, the next page can arrive after scrollTo
+        // settles. Measure its rows after the read and anchor restore.
+        if (part === 1 && count < total) {
+          await waitUntil(
+            () =>
+              el['agents']!.items.length > count && !el['loadingMoreAgents'],
+            `loaded past ${count} agents`
+          );
+          await settle();
+        }
+        expect(covered(), `at ${part} of ${count}`).to.equal(true);
         expect(items().length).to.be.lessThan(60);
+        if (part === 1)
+          expect(onScreen(item(count - 1)), `agent ${count - 1}`).to.equal(
+            true
+          );
       }
+
+      await checkWindow(0.5);
+      while (el['agents']!.items.length < total) await checkWindow(1);
+      await checkWindow(1);
+      await checkWindow(0.2);
+      await checkWindow(0);
     });
 
   for (const view of ['list', 'cards'] as const)

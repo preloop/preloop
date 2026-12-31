@@ -883,7 +883,7 @@ export class ConnectServer extends MCPServerForm {
         )
           this.reviewPreset?.(target, event.currentTarget as HTMLElement);
       }}
-      >${verified.tools.every((t) => !t.read_hint) && verified.tools.length === verified.count.total ? 'Review Ask for all' : 'Review read-only preset'}</sl-button
+      >Review server preset</sl-button
     >`;
   }
   protected override restSaved(server: Receipt): boolean {
@@ -1121,10 +1121,9 @@ export class ConnectServer extends MCPServerForm {
       }
       <p>${this.consequence()}</p>
       ${this.connectionMode === 'per_member' ? html`<small>The discovery connection lists tools. Members connect separately to make calls. Assign service credentials to individual agents or keys in Connections.</small>` : nothing}
-      ${this.impact?.can_manage ? this.agentKeyHeaderField() : nothing}
       ${this._renderCredential()}
       ${this.server && this.server.url === this.serverUrl && this.server.auth_type === this.authType && this.authType !== 'none' ? html`<small>Leave secret fields blank to keep saved credentials.</small>` : nothing}
-      ${this.authType === 'oauth' ? html`<sl-details summary="More options">${this._oauthFields()}</sl-details>` : nothing}`;
+      ${this.authType === 'oauth' ? this.moreOptions(this._oauthFields(), !!this.impact?.can_manage) : nothing}`;
   }
   private consequence(): string {
     return this.authType === 'none'

@@ -41,9 +41,12 @@ export class ListSelection {
   readonly ids: readonly string[];
   /** The last id toggled on its own; where a shift-range starts. */
   readonly anchorId: string | null;
+  /** The same ids: a list can select thousands and asks for each row. */
+  private readonly members: ReadonlySet<string>;
 
   private constructor(ids: readonly string[], anchorId: string | null) {
     this.ids = ids;
+    this.members = new Set(ids);
     this.anchorId = anchorId;
   }
 
@@ -72,7 +75,7 @@ export class ListSelection {
   }
 
   has(id: string): boolean {
-    return this.ids.includes(id);
+    return this.members.has(id);
   }
 
   /**
@@ -127,7 +130,8 @@ export class ListSelection {
 
   /** Deselects every id on the page, keeping ids selected elsewhere. */
   deselectAll(order: readonly string[]): ListSelection {
-    const remaining = this.ids.filter((id) => !order.includes(id));
+    const page = new Set(order);
+    const remaining = this.ids.filter((id) => !page.has(id));
     return new ListSelection(
       remaining,
       this.anchorId && remaining.includes(this.anchorId) ? this.anchorId : null
@@ -143,7 +147,8 @@ export class ListSelection {
    * must not leave a bar offering to pause rows nobody can see.
    */
   retain(order: readonly string[]): ListSelection {
-    const kept = this.ids.filter((id) => order.includes(id));
+    const page = new Set(order);
+    const kept = this.ids.filter((id) => page.has(id));
     if (kept.length === this.ids.length) {
       return this;
     }
@@ -319,6 +324,8 @@ export class ListBulkBar extends LitElement {
   @property({ type: Number }) total = 0;
   /** Replaces "Select all N" where the list has more rows than it loaded. */
   @property({ attribute: 'select-all-label' }) selectAllLabel = '';
+  /** The rows to select are still being read. */
+  @property({ type: Boolean, attribute: 'selecting-all' }) selectingAll = false;
   /** Id of the action currently running, if any. */
   @property({ type: String }) running: string | null = null;
   /** Items finished so far in the running action. */
@@ -455,6 +462,7 @@ export class ListBulkBar extends LitElement {
                 size="small"
                 variant="text"
                 data-action="select-all"
+                ?disabled=${this.selectingAll}
                 @click=${() => this.emit('selection-select-all')}
               >
                 ${this.selectAllLabel || `Select all ${this.total}`}
@@ -676,6 +684,13 @@ export interface SelectionControllerOptions<T> {
   idOf: (item: T) => string;
   /** True when a row can be selected at all (a revoked key cannot). */
   selectable?: (item: T) => boolean;
+  /** How many rows the list has, when the page loads them as it scrolls. */
+  total?: () => number;
+  /**
+   * Every row of the list, the loaded ones included, for Select all. Nothing
+   * when they could not be read or are no longer the ones asked for.
+   */
+  loadAll?: () => Promise<readonly T[] | null>;
 }
 
 /**
@@ -696,6 +711,8 @@ export class ListSelectionController<T> implements ReactiveController {
   running: string | null = null;
   progressDone = 0;
   progressTotal = 0;
+  /** The read behind a Select all that has not arrived yet. */
+  private allRead: symbol | null = null;
 
   constructor(
     host: ReactiveControllerHost & HTMLElement,
@@ -767,12 +784,21 @@ export class ListSelectionController<T> implements ReactiveController {
     return this.selection.has(id);
   }
 
+  /** How many rows Select all takes, loaded or not. */
+  get total(): number {
+    return Math.max(this.items.length, this.options.total?.() ?? 0);
+  }
+
+  get selectingAll(): boolean {
+    return this.allRead !== null;
+  }
+
   get allSelected(): boolean {
-    return this.selection.allSelected(this.order);
+    return this.count >= this.total && this.selection.allSelected(this.order);
   }
 
   get someSelected(): boolean {
-    return this.selection.someSelected(this.order);
+    return !this.allSelected && this.order.some((id) => this.isSelected(id));
   }
 
   /** Handles the `selection-toggle` event from a row or header checkbox. */
@@ -783,7 +809,8 @@ export class ListSelectionController<T> implements ReactiveController {
       range: boolean;
     };
     if (detail.id === null) {
-      this.toggleAll(detail.checked);
+      if (detail.checked) void this.selectAll();
+      else this.toggleAll(false);
       return;
     }
     this.toggle(detail.id, detail.range);
@@ -803,6 +830,29 @@ export class ListSelectionController<T> implements ReactiveController {
     this.host.requestUpdate();
   }
 
+  /** Selects every row of the list, reading those the page has not loaded. */
+  async selectAll(): Promise<void> {
+    const { loadAll } = this.options;
+    if (!loadAll || this.items.length >= this.total) {
+      this.toggleAll(true);
+      return;
+    }
+    if (this.allRead) return;
+    const read = (this.allRead = Symbol());
+    this.host.requestUpdate();
+    try {
+      const items = await loadAll();
+      if (!items || this.allRead !== read) return;
+      this.setItems(items);
+      this.toggleAll(true);
+    } finally {
+      if (this.allRead === read) {
+        this.allRead = null;
+        this.host.requestUpdate();
+      }
+    }
+  }
+
   /**
    * Empties the selection and always asks for a repaint.
    *
@@ -811,6 +861,7 @@ export class ListSelectionController<T> implements ReactiveController {
    * and it has to redraw even when the model is already empty.
    */
   clear(): void {
+    this.allRead = null;
     this.selection = this.selection.clear();
     this.host.requestUpdate();
   }

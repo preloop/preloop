@@ -267,7 +267,7 @@ export class DataTable<TRow extends RowData = RowData> extends LitElement {
                 label=${`Select all ${this.noun}`}
                 ?checked=${selection.allSelected}
                 ?indeterminate=${selection.someSelected}
-                ?disabled=${selection.busy || !selection.order.length}
+                ?disabled=${selection.busy || selection.selectingAll || !selection.order.length}
                 @selection-toggle=${selection.handleToggleEvent}
               ></list-select-checkbox>
             </th>`

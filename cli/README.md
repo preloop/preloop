@@ -797,9 +797,12 @@ platform, and `X-Client-Version` with its version.
   (the first 16 hex characters of the access token's SHA-256 hash). The
   `Authorization` header carries a bearer token only if the saved cloud URL
   and check-in endpoint share the same scheme, host and port.
-- For a self-hosted server, the body includes `self_hosted: true` and omits the
-  URL and fingerprint. If the saved URL is missing or invalid, the body omits
-  all three fields.
+- For a self-hosted server, the CLI sends its address to `preloop.ai` as
+  `preloop_url` and sets `self_hosted: true`. The address contains only the
+  scheme, host and any port. The check-in omits userinfo, path, query, fragment,
+  token fingerprint and the `Authorization` header.
+- If the saved URL is missing or invalid, the body omits `preloop_url`,
+  `self_hosted` and `token_fingerprint`.
 
 The server has its own check-in with `preloop.ai`. Its POST body includes
 `instance_uuid` (a random instance ID), `version`, `edition` and `metadata`.

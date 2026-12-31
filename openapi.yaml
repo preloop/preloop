@@ -44034,7 +44034,15 @@ paths:
       tags:
       - Flows
       summary: Read Flow Choices
-      description: Page visible flows with only the requested selector's binding metadata.
+      description: 'Page visible flows with only the requested selector''s binding
+        metadata.
+
+
+        ``select`` names every flow that ``/flows/summary`` lists for the same
+
+        ``search``, ``type``, ``status`` and ``stats_since``, for a list that
+
+        selects all of them. The other purposes take no filters.'
       operationId: read_flow_choices_api_v1_flows_lookup_get
       security:
       - bearerAuth: []
@@ -44046,6 +44054,7 @@ paths:
           enum:
           - ci
           - chat
+          - select
           type: string
           title: Purpose
       - name: skip
@@ -44065,6 +44074,53 @@ paths:
           minimum: 1
           default: 100
           title: Limit
+      - name: search
+        in: query
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Search
+      - name: type
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: array
+            items:
+              anyOf:
+              - type: string
+                format: uuid
+              - const: custom
+                type: string
+          - type: 'null'
+          title: Type
+      - name: status
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: array
+            items:
+              enum:
+              - enabled
+              - paused
+              - draft
+              - failing
+              - retired
+              - scheduled
+              type: string
+          - type: 'null'
+          title: Status
+      - name: stats_since
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Stats Since
       responses:
         '200':
           description: Successful Response
@@ -84268,7 +84324,7 @@ components:
       - id
       - action
       title: ExpectedRule
-      description: The sole every-call rule a user reviewed before a bulk edit.
+      description: Identity and decision of a rule seen in a review.
     ExtensionAggregate:
       properties:
         agent_kind:
@@ -86999,6 +87055,16 @@ components:
           - type: boolean
           - type: 'null'
           title: Shared
+        is_enabled:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Is Enabled
+        agent_type:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Agent Type
       type: object
       required:
       - id
@@ -104349,6 +104415,26 @@ components:
       - samples
       title: PresetPreview
       description: Execution identity and sample effects, without downstream writes.
+    PresetReview:
+      properties:
+        hint:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Hint
+        choice:
+          type: string
+          enum:
+          - default
+          - allow
+          - inspect
+          title: Choice
+      type: object
+      required:
+      - hint
+      - choice
+      title: PresetReview
+      description: The provider hint seen at review and the user's separate decision.
     Preview:
       properties:
         inputs:
@@ -115887,17 +115973,39 @@ components:
           title: Read Only Preset
           description: Verify the reviewed actions against current read-only hints.
           default: false
+        preset_review:
+          anyOf:
+          - additionalProperties:
+              $ref: '#/components/schemas/PresetReview'
+            type: object
+          - type: 'null'
+          title: Preset Review
+        remove_every_call:
+          anyOf:
+          - additionalProperties:
+              items:
+                $ref: '#/components/schemas/ExpectedRule'
+              type: array
+            type: object
+          - type: 'null'
+          title: Remove Every Call
         expected_rules:
           anyOf:
           - additionalProperties:
               anyOf:
               - $ref: '#/components/schemas/ExpectedRule'
+              - prefixItems:
+                - $ref: '#/components/schemas/ExpectedRule'
+                - $ref: '#/components/schemas/ExpectedRule'
+                type: array
+                maxItems: 2
+                minItems: 2
               - type: 'null'
             type: object
           - type: 'null'
           title: Expected Rules
-          description: For a bulk edit, the reviewed every-call rule per tool, or
-            null if none.
+          description: Reviewed blanket rule, ordered script pair or null for each
+            tool.
         approval_workflow_id:
           anyOf: &id045
           - type: string

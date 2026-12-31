@@ -15,7 +15,7 @@ text locally. It never sends a test query to the database.
   an agent or a class of tools.
 - **Classic** · Open **Tools** → **MCP tools**, expand the server and tool,
   then choose **Add a rule** in the decision ladder. Look under
-  **Inspection presets**. The server menu also offers **Write rules for
+  **SQL inspection presets**. The server menu also offers **Write rules for
   multiple tools**.
 
 Expand **Example calls** to compare the outcomes without running a query or

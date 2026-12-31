@@ -789,3 +789,24 @@ def test_no_premature_review_notice(prompt: str) -> None:
     assert "gitlab_independent_reviewer" in text
     assert "omit `review_body`" in text
     assert "held, denied or unconfirmed" in text
+
+
+def test_dynamic_review_inputs_follow_the_static_instructions(template: str) -> None:
+    """Changing the pull request must preserve the reusable instruction prefix."""
+    instructions, inputs = template.split("REVIEW INPUTS", 1)
+    assert "{{" not in instructions
+    assert "Step 8.2: Record Completion" in instructions
+    assert inputs.count("{{trigger_event.payload.object_attributes.url}}") == 1
+    assert inputs.count("{{workspace.mode}}") == 1
+    assert "{{flow.review_instructions|truncate(16384)}}" in inputs
+
+
+def test_small_review_batches_reads_without_skipping_checks(prompt: str) -> None:
+    """Preserve dependencies and severity floors on a first small review."""
+    assert "Batch independent reads" in prompt
+    assert "Read stdout once" in prompt
+    assert "after choosing scope" in prompt
+    assert "Step 1.0, Step 1.4.1 and Step 2.5.1 still run" in prompt
+    assert "at most 2 greps and 2 file reads per finding" in prompt
+    assert "a defect that can lose one is CRITICAL" in prompt
+    assert "Wait for confirmation before publishing an Approved summary" in prompt

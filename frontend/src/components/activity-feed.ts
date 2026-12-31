@@ -1,4 +1,4 @@
-import { memberName, chosenUsername } from '../utils/member-name';
+import { memberName, chosenUsername, oauthCaller } from '../utils/member-name';
 import { visibleLine } from '../utils/visible-text';
 import { disclose } from '../console-motion';
 import { auditHref } from '../utils/audit-link';
@@ -591,8 +591,11 @@ export function feedEventFromAuditGroup(
     auditUserId: event.user_id,
     eventType: event.action,
   };
+  const member = lookups.userName(event.user_id);
+  const client = oauthCaller(details, member);
   const actor =
-    lookups.userName(event.user_id) ||
+    client ||
+    member ||
     (typeof details.username === 'string'
       ? chosenUsername(details.username) || null
       : null);
@@ -673,11 +676,13 @@ export function feedEventFromAuditGroup(
       // the session rather than on a filtered audit page, which is as
       // specific as this event gets.
       const caller =
+        client ||
         firstString(details, [
           'managed_agent_name',
           'runtime_principal_name',
           'agent_name',
-        ]) || actor;
+        ]) ||
+        actor;
       const sessionId =
         typeof details.runtime_session_id === 'string'
           ? details.runtime_session_id
@@ -822,10 +827,9 @@ export function feedEventFromAuditGroup(
     }
     case 'runtime_session_created':
     case 'runtime_session_ended': {
-      const who = firstString(details, [
-        'runtime_principal_name',
-        'managed_agent_name',
-      ]);
+      const who =
+        client ||
+        firstString(details, ['runtime_principal_name', 'managed_agent_name']);
       const started = event.action === 'runtime_session_created';
       const sessionHref = event.resource_id
         ? `/console/runtime-sessions?sessionId=${event.resource_id}`
@@ -838,7 +842,7 @@ export function feedEventFromAuditGroup(
         actor: who || undefined,
         entity: who || undefined,
         fields: fieldList(
-          field('Agent', who),
+          field(client ? 'Caller' : 'Agent', who),
           field('Model', firstString(details, ['model_alias', 'model'])),
           field(
             'Requests',
@@ -899,7 +903,10 @@ export function feedEventFromAuditGroup(
         fields: fieldList(
           field('Tool', tool),
           field('Decision', decision),
-          field('Decided by', actor),
+          field(
+            event.action === 'approval_created' ? 'Requested by' : 'Decided by',
+            actor
+          ),
           field(
             'Comment',
             firstString(details, ['comment', 'reason', 'decision_reason']),
@@ -1339,7 +1346,9 @@ export function feedEventFromRealtime(
     const sessionId = String(
       payload.runtime_session_id || message.runtime_session_id || ''
     );
+    const client = oauthCaller(payload, lookups.userName(payload.user_id));
     const who =
+      client ||
       payload.runtime_principal_name ||
       lookups.agentName(payload.managed_agent_id) ||
       'An agent';
@@ -1347,7 +1356,7 @@ export function feedEventFromRealtime(
       ? `/console/runtime-sessions?sessionId=${sessionId}`
       : '/console/runtime-sessions';
     const sessionFields = fieldList(
-      field('Agent', who),
+      field(client ? 'Caller' : 'Agent', who),
       field('Model', firstString(payload, ['model_alias', 'model'])),
       field(
         'Requests',

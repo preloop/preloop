@@ -111,7 +111,10 @@ from preloop.services.tool_access_intent import class_actions
 from preloop.services.server_rule_suggestions import (
     NO_SUGGESTIONS,
     DraftRule,
+    ExpectedPolicy,
     ExpectedRule,
+    PresetReview,
+    ShadowedPresetError,
     RuleSuggestions,
     RuleSuggestionService,
     SavedRule,
@@ -701,9 +704,11 @@ class SaveSuggestedRulesRequest(RouteFields):
         False,
         description="Verify the reviewed actions against current read-only hints.",
     )
-    expected_rules: dict[str, ExpectedRule | None] | None = Field(
+    preset_review: dict[str, PresetReview] | None = None
+    remove_every_call: dict[str, list[ExpectedRule]] | None = None
+    expected_rules: dict[str, ExpectedPolicy] | None = Field(
         None,
-        description="For a bulk edit, the reviewed every-call rule per tool, or null if none.",
+        description="Reviewed blanket rule, ordered script pair or null for each tool.",
     )
     approval_workflow_id: Optional[UUID] = Field(
         None, description="Workflow for approval rules; the default when omitted"
@@ -826,14 +831,14 @@ def suggest_mcp_server_rules(
 
 
 def _check_read_preset(
-    db: Session, server: MCPServer, expected: dict[str, ExpectedRule | None]
+    db: Session, server: MCPServer, expected: dict[str, ExpectedPolicy]
 ) -> None:
     """Verify the reviewed inventory before the batch checks individual rules.
 
     Args:
         db: Session holding the server lock shared with discovery.
         server: Account-owned discovery server.
-        expected: Every enabled tool and the blanket rule reviewed for it.
+        expected: Every enabled tool and the policy reviewed for it.
 
     Raises:
         ValueError: Discovery, enablement or a protected rule prevents Apply.
@@ -857,9 +862,11 @@ def _check_read_preset(
     }
     if discovered.keys() - disabled != expected.keys():
         raise ValueError("The enabled tools changed. Review the preset again.")
-    # save_rules rechecks each action against its current hint. With no
-    # positive hints, only a complete set of approval rules can pass.
-    if any(rule and rule.action == "deny" for rule in expected.values()) or any(
+    # save_rules checks the original hints independently of approved exceptions.
+    if any(
+        isinstance(rule, ExpectedRule) and rule.action == "deny"
+        for rule in expected.values()
+    ) or any(
         row.tool_name in expected
         and expected[row.tool_name] is None
         and row.approval_workflow_id
@@ -900,7 +907,10 @@ def save_mcp_server_suggested_rules(
     account_id = str(current_user.account_id)
     reviewed = request.expected_rules if request.read_only_preset else None
     server = crud_mcp_server.get(
-        db, id=server_id, account_id=account_id, for_update=reviewed is not None
+        db,
+        id=server_id,
+        account_id=account_id,
+        for_update=reviewed is not None or bool(request.remove_every_call),
     )
     if not server or not runner_mcp.can_use(server, current_user):
         raise HTTPException(status_code=404, detail="MCP server not found")
@@ -914,13 +924,38 @@ def save_mcp_server_suggested_rules(
             rules=request.rules,
             expected_rules=request.expected_rules,
             read_only_preset=request.read_only_preset,
+            preset_review=request.preset_review,
+            remove_every_call=request.remove_every_call,
             approval_workflow_id=str(request.approval_workflow_id)
             if request.approval_workflow_id
             else None,
         )
+    except ShadowedPresetError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "message": str(exc),
+                "remove_every_call": {
+                    name: [rule.model_dump(mode="json") for rule in rows]
+                    for name, rows in exc.blockers.items()
+                },
+            },
+        ) from exc
     except ValueError as exc:
         db.rollback()
         raise HTTPException(status_code=400, detail=str(exc))
+    if request.remove_every_call:
+        log_config_change(
+            db,
+            user=current_user,
+            config_type="tool_rule",
+            action="deleted",
+            old_value={
+                "server": server.name,
+                "every_call": request.model_dump(mode="json")["remove_every_call"],
+            },
+        )
     for operation in ("created", "updated"):
         changed = [r for r in results if r.status == operation]
         if not changed:
