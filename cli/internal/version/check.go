@@ -69,8 +69,8 @@ const (
 	defaultVersionCheckOrigin = "https://preloop.ai"
 
 	// CliVersionCheckPath is the rich check-in endpoint (instance_tracker
-	// plugin): carries the install id and platform, plus cloud-only server
-	// and credential identifiers or a self-hosted flag.
+	// plugin): carries the install id and platform, plus the configured server
+	// address and either cloud credential identifiers or a self-hosted flag.
 	CliVersionCheckPath = paths.RESTPrefix + "/cli/version-check"
 
 	// LegacyVersionPath is the pre-0.10 endpoint, used as a fallback when
@@ -218,9 +218,9 @@ func updateLastCheckTime() error {
 
 // checkInPayload is the body sent to the rich version-check endpoint.
 //
-// The URL and token fingerprint are included only for a configured cloud
-// server. A bearer token may be sent separately in the Authorization header
-// when the configured cloud server shares the check-in origin.
+// For self-hosted servers, the URL is reduced to its origin and SelfHosted is
+// true. Only cloud servers can include a token fingerprint. A bearer token may
+// be sent separately when the configured cloud server shares the check-in origin.
 type checkInPayload struct {
 	ClientID         string `json:"client_id"`
 	Version          string `json:"version"`
@@ -295,6 +295,8 @@ func buildCheckInPayload(clientID string, firstRun bool) (checkInPayload, string
 		return payload, ""
 	}
 	if host != "preloop.ai" && !strings.HasSuffix(host, ".preloop.ai") {
+		origin := url.URL{Scheme: configuredURL.Scheme, Host: configuredURL.Host}
+		payload.PreloopURL = origin.String()
 		payload.SelfHosted = true
 		return payload, ""
 	}
@@ -328,9 +330,8 @@ func fetchVersionInfo(clientID string, firstRun bool) (*VersionInfo, error) {
 	}
 	req.Header.Set("Content-Type", "application/json")
 	SetClientIdentityHeaders(req.Header)
-	// Attach auth ONLY when this CLI is authenticated against the
-	// version-check server itself; a self-hosted user's token must never
-	// be sent to a different host.
+	// Attach auth only when the configured cloud server shares the check-in
+	// origin. Self-hosted check-ins do not supply a token.
 	if accessToken != "" && sameOrigin(payload.PreloopURL, VersionCheckOrigin) {
 		req.Header.Set("Authorization", "Bearer "+accessToken)
 	}
