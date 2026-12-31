@@ -6,6 +6,8 @@ import subprocess
 import sys
 import time
 
+import pytest
+
 from preloop.models import crud  # noqa: F401
 from preloop.agents.credential_bootstrap import bootstrap_source
 from preloop.services.checkpoint_runtime import checkpoint_shell
@@ -254,7 +256,10 @@ def test_shell_agents_mask_before_container_log_capture() -> None:
     assert config["Entrypoint"][:2] == ["python3", "-c"]
 
 
-def test_opencode_file_auth_reduces_tool_environment(tmp_path: Path) -> None:
+@pytest.mark.parametrize("nested", [False, True])
+def test_opencode_file_auth_reduces_tool_environment(
+    tmp_path: Path, nested: bool
+) -> None:
     """Gateway and MCP file-backed authorization need no inherited token."""
     import json
     from preloop.agents.opencode import OpenCodeAgent
@@ -277,11 +282,38 @@ def test_opencode_file_auth_reduces_tool_environment(tmp_path: Path) -> None:
         "# Write OpenCode configuration"
         + fragment.split("cat > /tmp/opencode-json-log-filter.js", 1)[0]
     )
-    fragment = fragment.replace("/workspace", str(tmp_path))
+    workspace = tmp_path / "workspace"
+    checkout = workspace / "child" if nested else workspace
+    checkout.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(checkout)], check=True)
+    project = checkout / "opencode.json"
+    if nested:
+        project.write_text("{}")
+        project.chmod(0o644)
+    runtime = tmp_path / "runtime"
+    runtime.mkdir()
+    fragment = fragment.replace("/workspace", str(workspace)).replace(
+        "/tmp/preloop-opencode.", f"{runtime}/preloop-opencode."
+    )
+    # A linked checkout above the runtime directory must block the write.
+    marker = runtime / ".git"
+    marker.touch()
+    blocked = subprocess.run(
+        ["bash", "-ec", fragment],
+        cwd=checkout,
+        env={"PATH": os.environ["PATH"], "PRELOOP_DISABLE_TELEMETRY": "true"},
+        capture_output=True,
+    )
+    assert blocked.returncode != 0
+    assert not list(runtime.rglob("opencode.json"))
+    marker.unlink()
     result = subprocess.run(
-        ["bash", "-c", fragment + "\nenv"],
+        ["bash", "-ec", fragment + "\nenv"],
+        cwd=checkout,
         env={
             "PATH": os.environ["PATH"],
+            "TMPDIR": str(checkout),
+            "OPENCODE_CONFIG": str(project),
             "PRELOOP_DISABLE_TELEMETRY": "true",
             "OPENAI_API_KEY": "synthetic-gateway-credential",
             "PRELOOP_API_TOKEN": "synthetic-mcp-credential",
@@ -293,8 +325,17 @@ def test_opencode_file_auth_reduces_tool_environment(tmp_path: Path) -> None:
     )
     assert "synthetic-gateway-credential" not in result.stdout
     assert "synthetic-mcp-credential" not in result.stdout
-    config = tmp_path / "opencode.json"
-    assert config.stat().st_mode & 0o077 == 0
+    if nested:
+        assert project.read_text() == "{}"
+        assert project.stat().st_mode & 0o777 == 0o644
+    assert not (workspace / "opencode.json").exists()
+    env = dict(line.split("=", 1) for line in result.stdout.splitlines())
+    config = Path(env["OPENCODE_CONFIG"])
+    assert config.parent.parent == runtime
+    assert config.parent.stat().st_mode & 0o777 == 0o700
+    assert config.stat().st_mode & 0o777 == 0o600
+    headers = json.loads(config.read_text())["mcp"]["preloop"]["headers"]
+    assert headers["Authorization"] == "Bearer synthetic-mcp-credential"
     assert (
         json.loads(config.read_text())["provider"]["openai"]["options"]["apiKey"]
         == "synthetic-gateway-credential"
