@@ -516,6 +516,23 @@ def test_untrusted_marker_does_not_authorize_an_issue_edit(
     assert len(nightly.issues) == 2
 
 
+@pytest.mark.parametrize(
+    "source,destination",
+    [("Backend Fast", "Backend Tests (1/1)"), ("Backend Tests (1/1)", "Backend Fast")],
+)
+def test_backend_case_moves_between_suites(
+    nightly: NightlyForge, source: str, destination: str
+) -> None:
+    """The selector may move a file out of or into the fast job."""
+    nightly.jobs[2][0]["name"] = source
+    follow_up_nightly(nightly, 2)
+    for _ in range(5):
+        run = nightly.advance(log=f"PASSED {nightly.case}")
+        nightly.jobs[run][0]["name"] = destination
+        follow_up_nightly(nightly, run)
+    assert nightly.issues[0]["state"] == "closed"
+
+
 def test_changed_attempt_breaks_a_streak(nightly: NightlyForge) -> None:
     """A rerun invalidates proof for the original attempt."""
     follow_up_nightly(nightly, 2)
@@ -544,7 +561,7 @@ def test_repair_needs_merge_and_positive_post_merge_evidence(
             },
         }
     )
-    nightly.pr = {"merged_at": None, "base": {"ref": "main"}, "body": "Fixes #1"}
+    nightly.pr = {"merged_at": None, "base": {"ref": "main"}, "body": "Repairs #1"}
     follow_up_nightly(nightly, nightly.advance(log=f"PASSED {nightly.case}"))
     assert issue["state"] == "open"
     nightly.pr["merged_at"] = "2026-01-03T08:00:00Z"
@@ -555,6 +572,38 @@ def test_repair_needs_merge_and_positive_post_merge_evidence(
     follow_up_nightly(nightly, run)
     assert issue["state"] == "closed"
     assert "linked repair" in nightly.comments[-1]
+
+
+def test_auto_closed_issue_is_not_reported_as_verified(nightly: NightlyForge) -> None:
+    """GitHub owns closing keywords. Document the non-closing link instead."""
+    from ci_control import merged_repair
+
+    follow_up_nightly(nightly, 2)
+    issue = nightly.issues[0]
+    issue["state"] = "closed"
+    nightly.timeline.append(
+        {
+            "event": "cross-referenced",
+            "source": {
+                "issue": {
+                    "number": 42,
+                    "pull_request": {"url": "https://example.com/pulls/42"},
+                    "repository_url": "https://example.com/repos/example/project",
+                }
+            },
+        }
+    )
+    nightly.pr = {
+        "merged_at": "2026-01-02T03:00:00Z",
+        "base": {"ref": "main"},
+        "body": "Fixes #1",
+    }
+    follow_up_nightly(nightly, nightly.advance(log=f"PASSED {nightly.case}"))
+    assert len(nightly.comments) == 1
+    assert not merged_repair(
+        nightly, 1, nightly.runs[1]["created_at"], nightly.runs[0]["created_at"]
+    )
+    assert "Repairs #" in issue["body"]
 
 
 def test_github_client_uses_https_without_the_gh_cli(

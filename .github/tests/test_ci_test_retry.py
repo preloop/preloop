@@ -120,6 +120,10 @@ def test_pytest_retries_are_reported_by_controller_only(
     plugin.pytest_runtest_logreport(teardown)
     assert summary.read_text() == "- Passed on retry: test_example.py::test_flaky\n"
     assert capsys.readouterr().out.count("::warning::Passed on retry:") == 1
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    reporter = Mock(stats={"passed": [passed]})
+    plugin.pytest_terminal_summary(reporter)
+    reporter.write_line.assert_not_called()
 
 
 def test_go_retry_runs_the_packages_selected_by_the_ci_job(

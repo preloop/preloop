@@ -476,7 +476,14 @@ def passed_keys(
 ) -> set[str]:
     """Require the complete successful matrix and positive case or step evidence."""
     passed: set[str] = set()
-    for family in set(targets.values()):
+    # The selector moves backend files between Fast and the shard plan.
+    # Only case identities travel. A job or step still needs its own suite.
+    backend = {"Backend Fast", "Backend Tests"}
+    families = set(targets.values())
+    if families & backend:
+        families.update(backend)
+    observations: dict[str, list[str]] = {}
+    for family in families:
         group = [j for j in jobs if job_family(j["name"]) == family]
         if not group or any(j.get("conclusion") != "success" for j in group):
             continue
@@ -487,11 +494,13 @@ def passed_keys(
             continue
         cases = set()
         for key, suite in targets.items():
+            if key.startswith("test:"):
+                if suite == family or {suite, family} <= backend:
+                    cases.add(key[5:])
+                continue
             if suite != family:
                 continue
-            if key.startswith("test:"):
-                cases.add(key[5:])
-            elif key == f"job:{family}" or (
+            if key == f"job:{family}" or (
                 key.startswith(f"job:{family}/")
                 and all(
                     any(
@@ -510,9 +519,12 @@ def passed_keys(
                     pool.map(lambda job: test_results(job_log(api, job)), group)
                 )
             for case in cases:
-                states = [r[case] for r in results if case in r]
-                if len(states) == 1 and states[0] in {"PASS", "PASSED"}:
-                    passed.add(f"test:{case}")
+                observations.setdefault(case, []).extend(
+                    r[case] for r in results if case in r
+                )
+    for case, states in observations.items():
+        if len(states) == 1 and states[0] in {"PASS", "PASSED"}:
+            passed.add(f"test:{case}")
     return passed
 
 
@@ -540,7 +552,10 @@ def nightly_issue(
             f"<!-- ci-failure:{key} -->\n<!-- ci-suite:{family} -->\n"
             f"<!-- ci-run:{run_token(run)} -->\n<!-- first-range:{commit_range} -->\n"
             f"First failing commit range: `{commit_range}`\n\n"
-            f"Latest failing run: {run['html_url']}\n"
+            f"Latest failing run: {run['html_url']}\n\n"
+            "Use `Repairs #<issue number>` in the repair PR body so CI can "
+            "verify recovery on main before closing this issue. GitHub closing "
+            "keywords close it immediately on merge.\n"
         ),
     }
 
@@ -560,7 +575,7 @@ def merged_repair(api: GitHub, number: int, since: str, before: str) -> bool:
             since < (pr.get("merged_at") or "") < before
             and pr["base"]["ref"] == "main"
             and re.search(
-                rf"(?i)\b(?:fix(?:es|ed)?|close[sd]?|resolve[sd]?|repairs?)\s+#{number}\b",
+                rf"(?i)\brepairs\s+#{number}\b",
                 pr.get("body") or "",
             )
         ):

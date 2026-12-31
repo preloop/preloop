@@ -397,6 +397,8 @@ prompt_template: |
   Search open and closed issues for this marker before creating one,
   reuse it across groups and put it first in a new issue body followed
   by <!-- ci-suite:<base job> -->. Leave recovery to the controller.
+  Link repair pull requests with "Repairs #<issue number>" in the body
+  so GitHub leaves the issue open for verification after merge.
   A skipped test, sibling shard or missing result proves no pass.
 
   1. Tracked already. Look up grouped findings by group id in the ledger,
