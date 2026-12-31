@@ -199,6 +199,45 @@ describe('Audit evidence in the new console', () => {
     }
   });
 
+  it('keeps the OAuth caller on a policy row with a separate decider', async () => {
+    const saved = { ...entry };
+    Object.assign(entry, {
+      action: 'policy_require_approval',
+      actor: 'Notebook, signed in as Jane Doe',
+      via_agent: false,
+      details: { runtime_principal_type: 'mcp_oauth' },
+    });
+    try {
+      const view = await fixture<AuditView>(html`<audit-view></audit-view>`);
+      await waitUntil(() => !!table(view)?.querySelector('.name a'));
+      expect(
+        table(view)!.querySelector('.name a')!.closest('tr')!.textContent
+      ).to.contain(entry.actor);
+    } finally {
+      Object.assign(entry, saved);
+    }
+  });
+
+  it('keeps the original requester on an approval with a separate reviewer', async () => {
+    const saved = { ...entry };
+    Object.assign(entry, {
+      action: 'approval_approved',
+      via_agent: false,
+      actor: 'Notebook, signed in as Jane Doe',
+      approval: { actor: 'Notebook, signed in as Jane Doe' },
+    });
+    try {
+      const view = await fixture<AuditView>(html`<audit-view></audit-view>`);
+      await waitUntil(() => !!table(view)?.querySelector('.name a'));
+      expect(
+        table(view)!.querySelector('.name a')!.closest('tr')!.textContent
+      ).to.contain(entry.actor);
+    } finally {
+      Object.assign(entry, saved);
+      Reflect.deleteProperty(entry, 'approval');
+    }
+  });
+
   it('names the agent that made a call once, never "System"', async () => {
     const saved = { ...entry };
     Object.assign(entry, {

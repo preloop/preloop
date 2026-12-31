@@ -393,3 +393,34 @@ def test_defaults_only_review(
         hidden = client.get(current).json()
         assert hidden["can_view_workflows"] is False
         assert route.name not in hidden["text"]
+
+
+def test_current_file_links_follow_export_order(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Rule ids accompany the masked YAML in condition priority order."""
+    import yaml
+
+    config = models.ToolConfiguration(
+        account_id=test_user.account_id, tool_name="lookup", tool_source="mcp"
+    )
+    db_session.add(config)
+    db_session.flush()
+    rules = [
+        models.ToolAccessRule(
+            account_id=test_user.account_id,
+            tool_configuration_id=config.id,
+            description="Review",
+            action="deny",
+            is_enabled=True,
+            priority=priority,
+        )
+        for priority in (2, 1)
+    ]
+    db_session.add_all(rules)
+    db_session.flush()
+    current = client.get(POLICY + "/current").json()
+    tools = yaml.safe_load(current["text"])["tools"]
+    index = next(i for i, tool in enumerate(tools) if tool["name"] == "lookup")
+    assert current["rule_ids"][index] == [str(r.id) for r in reversed(rules)]
+    assert str(rules[0].id) not in current["text"]

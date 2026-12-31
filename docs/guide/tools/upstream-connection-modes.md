@@ -62,11 +62,15 @@ replacement**. Choose **Replace** and enter a fresh key or explicitly choose
 a dedicated account. If a save fails without a clear result, refresh and check
 the assignment before taking another action.
 
-For OAuth servers in **Each member signs in** mode, set **Agent key header**
-under **Connection mode** in the server form. The default `Authorization`
-sends `Authorization: Bearer <key>`. Enter a custom header name such as
-`X-API-Key` to send `X-API-Key: <key>`. This setting applies to all dedicated
-keys on that server. Discovery and member calls continue to use OAuth.
+For OAuth servers in **Each member signs in** mode, open **More options**
+on the sign-in step to find **Header for agents' own API keys**. This setting
+applies to agents and other callers using a dedicated API key. Members who
+sign in and the discovery connection continue to use OAuth.
+
+Leave `Authorization` unless the provider’s documentation names another
+header. The default sends `Authorization: Bearer <key>`. A custom name
+such as `X-API-Key` sends the raw key in that header. **More options** opens
+automatically when you edit a server with a saved custom header.
 Clearing the field restores the default. Changing only this header preserves
 existing grants and sign-ins in progress. Servers configured with **API key
 header** as their authentication method still use the raw key in

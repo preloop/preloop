@@ -436,6 +436,9 @@ export class MCPServerForm extends LitElement {
         font-size: var(--console-text-body, 14px);
         margin: 1rem 0;
       }
+      sl-details.more-options > sl-input + sl-input {
+        margin-top: var(--sl-spacing-medium);
+      }
       sl-details.advanced {
         margin-bottom: 1rem;
       }
@@ -637,7 +640,7 @@ export class MCPServerForm extends LitElement {
                 ${
                   this.connectionMode === 'per_member'
                     ? html` ${this.server?.connection_mode === 'per_member' ? html`<p>Your connection · <upstream-connections .summary=${this.server}></upstream-connections></p>` : ''}
-                        ${this.agentKeyHeaderField()}
+                        ${this.moreOptions()}
                         <h3>Discovery connection</h3>
                         <p>
                           The discovery connection lists tools for the account.
@@ -876,26 +879,41 @@ export class MCPServerForm extends LitElement {
     `;
   }
 
-  protected agentKeyHeaderField() {
-    if (!this.headerSupported) return nothing;
-    return this.connectionMode === 'per_member'
-      ? this.authType === 'oauth' &&
-        this.canManageDiscovery &&
-        !this.server?.read_only &&
-        !this.server?.is_shared
-        ? html`
-            <sl-input
-              label="Agent key header"
+  /** The guided sign-in step keeps all its optional OAuth settings together. */
+  protected moreOptions(
+    fields: TemplateResult | typeof nothing = nothing,
+    allowHeader = true
+  ): TemplateResult | typeof nothing {
+    const showHeader =
+      allowHeader &&
+      this.headerSupported &&
+      this.connectionMode === 'per_member' &&
+      this.authType === 'oauth' &&
+      this.canManageDiscovery &&
+      !this.server?.read_only &&
+      !this.server?.is_shared;
+    if (!showHeader && fields === nothing) return nothing;
+    const saved = this.server?.agent_key_header?.trim().toLowerCase();
+    return html`<sl-details
+      class="more-options"
+      summary="More options"
+      ?open=${showHeader && !!saved && saved !== 'authorization'}
+    >
+      ${
+        showHeader
+          ? html`<sl-input
+              label="Header for agents' own API keys"
               name="agent_key_header"
               maxlength="128"
               placeholder="Authorization"
-              help-text="Applies to every dedicated key on this server. Authorization sends a Bearer token. A custom header such as X-API-Key sends the raw key."
+              help-text="Only agents that use their own API key need this setting. Members who sign in are unaffected. Leave Authorization unless the provider’s documentation names another header, such as X-API-Key."
               .value=${this.agentKeyHeader}
               @sl-input=${(e: Event) => (this.agentKeyHeader = (e.target as SlInput).value)}
-            ></sl-input>
-          `
-        : ''
-      : nothing;
+            ></sl-input>`
+          : nothing
+      }
+      ${fields}
+    </sl-details>`;
   }
 
   protected _oauthFields() {

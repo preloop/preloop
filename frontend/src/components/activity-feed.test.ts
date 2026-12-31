@@ -390,6 +390,19 @@ describe('activity-feed', () => {
       ).to.equal(null);
     });
 
+    it('keeps the OAuth client beside the current member name', () => {
+      const event = feedEventFromAuditGroup(
+        auditGroup('tool_call', {
+          details: {
+            runtime_principal_type: 'mcp_oauth',
+            runtime_principal_name: 'Notebook, signed in as old',
+          },
+        }),
+        { users: [{ id: 'user-1', username: 'old', full_name: 'Jane Doe' }] }
+      );
+      expect(event?.actor).to.equal('Notebook, signed in as Jane Doe');
+    });
+
     it('leads a tool line with the caller and links to that session', () => {
       const event = feedEventFromAuditGroup(
         auditGroup(

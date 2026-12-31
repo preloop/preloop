@@ -41,6 +41,7 @@ _UUID_TEXT = "'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'"
 #: other kind is an agent: an enrolled agent's key carries the kind of its own
 #: runtime, such as ``claude_code``, so agent kinds cannot be listed here.
 OTHER_PRINCIPALS = ("user", "api_key", "mcp_oauth")
+SIGNED_IN = ", signed in as "
 
 #: Counts stop here and the page says "more than" instead. Reading this many
 #: unlinked rows takes well under the count budget on a large account.
@@ -59,6 +60,42 @@ def _key(table: Any, name: str) -> Any:
 def _text(name: str) -> Any:
     """Match the json expression used by the audit lookup indexes."""
     return _key(Log, name)
+
+
+def client_actor(recorded: Any, person: str | None) -> str | None:
+    """Refresh only the member part of a recorded client label."""
+    if not isinstance(recorded, str) or not recorded.strip():
+        return None
+    client = recorded.partition(SIGNED_IN)[0]
+    if person and client.strip():
+        return f"{client}{SIGNED_IN}{person}"
+    return recorded
+
+
+def oauth_label() -> Any:
+    """Return a recorded OAuth label independently of enrolled agents."""
+    return case(
+        (
+            _text("runtime_principal_type") == "mcp_oauth",
+            func.nullif(func.trim(_text("runtime_principal_name")), ""),
+        ),
+    )
+
+
+def approval_client() -> Any:
+    """Approvals store the composite caller in the name field without an agent."""
+    return and_(
+        Approval.managed_agent_id.is_(None),
+        Approval.managed_agent_name.contains(SIGNED_IN),
+    )
+
+
+def requester_id() -> Any:
+    """Read the recorded requester, ignoring malformed or missing ids."""
+    uid = Approval.rule_context["requester_user_id"].astext
+    return case(
+        (uid.op("~")(literal_column(_UUID_TEXT)), cast(uid, PG_UUID(as_uuid=True)))
+    )
 
 
 def stored_agent(details: dict[str, Any] | None) -> str | None:
@@ -122,6 +159,15 @@ def _in_id(q: str) -> bool:
     return set(q.lower()) <= set("0123456789abcdef-")
 
 
+def _people(account_id: UUID, term: str, member: Any = Log.user_id) -> Any:
+    """Resolve matching directory ids once for the selection."""
+    actor = member_directory([account_id])
+    people = select(actor.c.id).where(
+        actor.c.account_id == account_id, _contains(actor.c.display_name, term)
+    )
+    return member == any_(func.array(people.scalar_subquery()))
+
+
 def _mentions(account_id: UUID, q: str) -> Any:
     """Match free text in an unlinked row, by what the page shows of it.
 
@@ -129,21 +175,13 @@ def _mentions(account_id: UUID, q: str) -> Any:
     approval, which an unlinked row never has. People are looked up once by
     name instead of being joined to every row.
     """
-    actor = member_directory([account_id])
-    people = (
-        select(actor.c.id)
-        .where(
-            actor.c.account_id == account_id,
-            _contains(actor.c.display_name, q),
-        )
-        .scalar_subquery()
-    )
     columns = [
         Log.action,
         Log.resource_id,
         Log.resource_type,
         _text("tool_name"),
         _agent_name(),
+        oauth_label(),
     ]
     if _in_id(q):
         columns.append(cast(Log.id, String))
@@ -151,7 +189,7 @@ def _mentions(account_id: UUID, q: str) -> Any:
     # character, so a match cannot run from one column into the next.
     return or_(
         _contains(func.concat_ws(literal_column("chr(31)"), *columns), q),
-        Log.user_id == any_(func.array(people)),
+        _people(account_id, q),
     )
 
 
@@ -329,9 +367,14 @@ def _events(
     # An unlinked row has no approval, so it never has a decider or decision.
     if linked_only or filters.get("decider") or filters.get("decision"):
         query = query.where(_linked())
-    if filters.get("q") or filters.get("actor"):
+    requested = and_(Log.action == "approval_created", approval_client())
+    client = func.coalesce(
+        oauth_label(), case((requested, Approval.managed_agent_name))
+    )
+    if filters.get("q") or filters.get("actor") or filters.get("agent"):
+        member = func.coalesce(Log.user_id, case((requested, requester_id())))
         query = query.outerjoin(
-            actor, and_(actor.c.id == Log.user_id, actor.c.account_id == account_id)
+            actor, and_(actor.c.id == member, actor.c.account_id == account_id)
         )
     if filters.get("q"):
         query = query.outerjoin(vote, vote.c.approval_id == Approval.id)
@@ -380,6 +423,11 @@ def _events(
             stamp = stamp.astimezone(UTC).replace(tzinfo=None)
             query = query.where(getattr(Log.timestamp, comparison)(stamp))
             decisions = decisions.where(getattr(decision_stamp, comparison)(stamp))
+
+    def requester_matches(term: str) -> Any:
+        """A retained approval may be the only row left for a call."""
+        return and_(approval_client(), _people(account_id, term, requester_id()))
+
     if q := filters.get("q"):
         query = query.where(
             or_(
@@ -391,6 +439,7 @@ def _events(
                         Log.resource_type,
                         *([cast(Log.id, String)] if _in_id(q) else []),
                         agent,
+                        client,
                         person,
                         vote.c.decider,
                         Approval.status,
@@ -403,6 +452,7 @@ def _events(
         )
         decisions = decisions.where(
             or_(
+                requester_matches(q),
                 *[
                     _contains(col, q)
                     for col in (
@@ -412,7 +462,7 @@ def _events(
                         vote.c.decider,
                         *([cast(Approval.id, String)] if _in_id(q) else []),
                     )
-                ]
+                ],
             )
         )
     for name, col in (
@@ -478,9 +528,11 @@ def _events(
             or_(
                 matches,
                 _names_agent(agent_filter),
+                _contains(client, agent_filter),
+                and_(client.is_not(None), _contains(person, agent_filter)),
             )
         )
-        decisions = decisions.where(matches)
+        decisions = decisions.where(or_(matches, requester_matches(agent_filter)))
     for name, col in (
         ("user_id", Log.user_id),
         ("conversation_id", Log.conversation_id),
@@ -491,9 +543,16 @@ def _events(
         # Without a person to name, the page names the agent as the actor.
         acting = or_(
             _contains(person, who),
+            _contains(client, who),
             and_(actor.c.id.is_(None), _contains(_agent_name(), who)),
         )
-        query, decisions = query.where(acting), decisions.where(false())
+        query = query.where(acting)
+        decisions = decisions.where(
+            or_(
+                requester_matches(who),
+                and_(approval_client(), _contains(Approval.managed_agent_name, who)),
+            )
+        )
     if filters.get("via_agent"):
         query, decisions = (
             query.where(Log.acting_agent_id.is_not(None)),
@@ -612,7 +671,13 @@ def _singletons(account_id: UUID, filters: dict[str, Any]) -> Any:
     if end := filters.get("end"):
         query = query.where(Log.timestamp < end.astimezone(UTC).replace(tzinfo=None))
     if agent := filters.get("agent"):
-        query = query.where(_names_agent(agent))
+        query = query.where(
+            or_(
+                _names_agent(agent),
+                _contains(oauth_label(), agent),
+                and_(oauth_label().is_not(None), _people(account_id, agent)),
+            )
+        )
     if q := filters.get("q"):
         query = query.where(_mentions(account_id, q))
     return query.subquery()
@@ -754,6 +819,8 @@ def read(
 def _recorded_agent(details: dict[str, Any]) -> tuple[Any, ...] | None:
     """The key an event recorded for its agent: a row id, or a kind and source."""
     kind = details.get("runtime_principal_type")
+    if kind == "mcp_oauth":
+        return None
     recorded = details.get("managed_agent_id") or (
         details.get("runtime_principal_id") if kind == "managed_agent" else None
     )
@@ -858,8 +925,10 @@ def hydrate(db: Session, account_id: UUID, page: list[Any]) -> list[tuple[Any, .
     decisions: dict[Any, Any] = {}
     if aids or correlations:
         vote = _decisions(account_id)
-        for approval, decider, consent in db.execute(
-            select(Approval, vote.c.decider, models.OwnerConsent)
+        for approval, decider, consent, requester in db.execute(
+            select(Approval, vote.c.decider, models.OwnerConsent, user.c.display_name)
+            .select_from(Approval)
+            .outerjoin(user, and_(approval_client(), user.c.id == requester_id()))
             .options(
                 joinedload(
                     Approval.approval_workflow.and_(
@@ -878,9 +947,9 @@ def hydrate(db: Session, account_id: UUID, page: list[Any]) -> list[tuple[Any, .
             )
             .order_by(Approval.requested_at, Approval.id)
         ):
-            decisions[str(approval.id)] = (approval, decider, consent)
+            decisions[str(approval.id)] = (approval, decider, consent, requester)
             if approval.correlation_id:
-                decisions[approval.correlation_id] = (approval, decider, consent)
+                decisions[approval.correlation_id] = decisions[str(approval.id)]
     agents = {
         log.id: _recorded_agent(log.details or {})
         for log, name in logs.values()
@@ -896,11 +965,21 @@ def hydrate(db: Session, account_id: UUID, page: list[Any]) -> list[tuple[Any, .
             if r.approval
             else details.get("approval_id") or details.get("correlation_id")
         )
-        approval, decider, consent = decisions.get(str(lookup), (None, None, None))
+        approval, decider, consent, requester = decisions.get(str(lookup), (None,) * 4)
         if row or approval:
             owner = owners.get(agents.get(r.id) or ())
             result.append(
-                (r, row, name, approval, decider, consent, r.id in undone, owner)
+                (
+                    r,
+                    row,
+                    name,
+                    approval,
+                    decider,
+                    consent,
+                    r.id in undone,
+                    owner,
+                    requester,
+                )
             )
     return result
 
