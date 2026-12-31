@@ -35,6 +35,8 @@ def restricted_database(db_engine: Engine) -> Iterator[Engine]:
         for model in (
             models.Account,
             models.User,
+            # Creating a new person also saves their default console.
+            models.ConsolePreference,
             models.ApiKey,
             models.RuntimeSession,
             models.ManagedAgent,
