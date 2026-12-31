@@ -332,10 +332,12 @@ describe('ApprovalView in the new console', () => {
           receipt: { state: 'missing', status: null, summary: null },
         })
       );
-      clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-      const view = await fixture<ApprovalView>(
-        html`<approval-view requestId="req-1"></approval-view>`
-      );
+      // Cover timers scheduled during setup while mount waits for the case.
+      clock = sinon.useFakeTimers({
+        toFake: ['setTimeout', 'clearTimeout'],
+        shouldAdvanceTime: true,
+      });
+      const { view } = await mount();
       await clock.tickAsync(60000);
       expect(view['caseData']?.receipt.state).to.equal('missing');
       expect(reads()).to.equal(1);
