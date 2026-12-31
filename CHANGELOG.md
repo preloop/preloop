@@ -847,6 +847,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The classic Flows page lists every flow (#3761).** It stopped at the 100
+  oldest and counted them as all, so newer flows were missing and search,
+  filters and sorting never saw them. It now loads 50 flows at a time as you
+  scroll, while search, filters, sorting and the count cover the whole account.
+  "Select all" selects every matching flow, also those not loaded yet. The
+  browser's own find only sees flows near the screen.
 - Deleting a flow with many runs is much faster. The database removes the runs
   together instead of one at a time, and the server no longer loads them first.
   Usage records and their costs are still kept. A run that starts while its flow

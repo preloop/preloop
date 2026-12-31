@@ -297,6 +297,77 @@ def test_catalogue_scope(
     assert ranked_ids == [permitted, permitted]
 
 
+def test_selection_matches_the_list(
+    db_session: Session,
+    readers: dict[str, models.User],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Select all names exactly the flows that the filtered list pages through."""
+    db = db_session
+    reader = readers["executor"]
+    failing = _flow(db, reader, "Failing", trigger_event_source="manual")
+    _flow(db, reader, "Paused").is_enabled = False
+    _flow(db, reader, "Code", agent_type="mcp_code")
+    _flow(db, reader, "Retired", retired_at=SINCE)
+    peer = _flow(db, readers["viewer"], "Peer")
+    _run(db, failing, 1, "FAILED")
+    db.flush()
+    client = _reader(db, reader)
+
+    def compare(reader_client: TestClient) -> dict[str, list[str]]:
+        """Read both contracts with each filter and return the names."""
+        names = {}
+        for key, filters in {
+            "all": {},
+            "search": {"search": "pau"},
+            "paused": {"status": "paused"},
+            "failing": {"status": "failing"},
+            "custom": {"type": "custom"},
+            "none": {"search": "nothing like this"},
+        }.items():
+            params = {**filters, "stats_since": SINCE.isoformat()}
+            listed = reader_client.get("/flows/summary", params=params)
+            picked = reader_client.get(
+                "/flows/lookup", params={**params, "purpose": "select"}
+            )
+            assert picked.status_code == 200, picked.text
+            assert picked.headers["X-Total-Count"] == listed.headers["X-Total-Count"]
+            fields = ("id", "name", "is_enabled", "agent_type")
+            assert sorted(picked.json(), key=lambda row: row["id"]) == sorted(
+                ({field: row[field] for field in fields} for row in listed.json()),
+                key=lambda row: row["id"],
+            )
+            names[key] = sorted(row["name"] for row in picked.json())
+        return names
+
+    assert compare(client) == {
+        "all": ["Code", "Failing", "Paused", "Peer"],
+        "search": ["Paused"],
+        "paused": ["Paused"],
+        "failing": ["Failing"],
+        "custom": ["Code", "Failing", "Paused", "Peer"],
+        "none": [],
+    }
+
+    def decision(ctx: Any, action: str, resource: Any) -> account_hooks.Decision:
+        """Refuse one definition."""
+        denied = getattr(resource, "id", None) == peer.id
+        return account_hooks.Decision("deny" if denied else "allow")
+
+    monkeypatch.setattr(account_hooks, "_authorizer", decision)
+    assert compare(client)["all"] == ["Code", "Failing", "Paused"]
+
+
+@pytest.mark.parametrize("purpose", ["ci", "chat"])
+def test_binding_lookups_refuse_list_filters(
+    db_session: Session, readers: dict[str, models.User], purpose: str
+) -> None:
+    """A selector that ignored a filter would offer flows outside of it."""
+    client = _reader(db_session, readers["executor"])
+    params = {"purpose": purpose, "status": "paused"}
+    assert client.get("/flows/lookup", params=params).status_code == 422
+
+
 def test_group_visibility(
     db_session: Session,
     readers: dict[str, models.User],
