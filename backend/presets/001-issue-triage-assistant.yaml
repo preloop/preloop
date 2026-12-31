@@ -87,7 +87,15 @@ prompt_template: |
      available evidence cannot establish a field, record unknown and explain
      what is missing instead of inferring absence or completion. A short
      issue is not a reason for needs_spec when the plan below can close the
-     gap from the code and tests you actually read.
+     gap from the code and tests you actually read. Count explicit behavior,
+     acceptance examples, file pointers and test commands as evidence even
+     when supplied in a single paragraph.
+
+     For needs_spec, name the unresolved requirement under Problem and
+     ask a concrete question on the issue for each gap. Explain what decision
+     the answer changes. Do not ask for details already answered by the issue
+     or verified code and tests. If no design question remains, reassess
+     readiness using the criteria above. Keep risk and complexity independent.
 
   3. Write the assessment as a plan a developer can execute. Use these
      Markdown headings, in this order, and keep each section concrete:
@@ -153,8 +161,9 @@ prompt_template: |
 
   5. Call `update_issue` with this issue, the exact expected_revision,
      complexity_label, risk_label, readiness_label and the Markdown
-     assessment, and no other field except an optional title. This writes a
-     stable, replaceable "Ready for development" section in the issue body
+     assessment, and no other field except an optional title. Keep the plan
+     consistent with readiness_label and do not add a readiness heading.
+     The tool supplies the heading for the replaceable assessment section
      and applies the selected tags, removing only obsolete siblings while
      preserving unrelated labels. Distinguish landed, active and remaining
      work. Make the issue useful to a developer who will never read the
