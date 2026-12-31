@@ -146,33 +146,49 @@ function watchRequests(page: Page): void {
 async function open(page: Page, url: string, wait = 15_000): Promise<void> {
   watchRequests(page);
   const list = failures.get(page)!;
-  let before = list.length;
-  try {
-    await page.goto(url);
-  } catch (error) {
-    if (!String(error).includes('net::ERR_NETWORK_CHANGED')) throw error;
-    // The same change can cost the second try a module: check that one too.
-    before = list.length;
-    await page.goto(url);
-  }
-  const lost = () =>
-    list.slice(before).some((failure) => failure.type === 'script');
-  const something = page.locator(SOMETHING).first();
-  const refused = page.getByRole('heading', { name: 'This page did not load' });
-  const opened = async () =>
-    (await something.isVisible()) && !(await refused.isVisible());
-  for (const end = Date.now() + wait; Date.now() < end && !lost();) {
+  for (const networkRetried of [false, true]) {
+    const before = list.length;
+    try {
+      await page.goto(url);
+    } catch (error) {
+      if (networkRetried || !String(error).includes('net::ERR_NETWORK_CHANGED'))
+        throw error;
+      // goto rejects before Chromium commits its error document. Starting
+      // another navigation now lets that late commit interrupt the new goto.
+      await page.waitForURL('chrome-error://chromewebdata/', {
+        waitUntil: 'commit',
+      });
+      continue;
+    }
+    const lost = () =>
+      list.slice(before).filter((failure) => failure.type === 'script');
+    const something = page.locator(SOMETHING).first();
+    const refused = page.getByRole('heading', {
+      name: 'This page did not load',
+    });
+    const opened = async () =>
+      (await something.isVisible()) && !(await refused.isVisible());
+    for (const end = Date.now() + wait; Date.now() < end && !lost().length;) {
+      if (await opened()) return;
+      await page.waitForTimeout(100);
+    }
+    if (!lost().length) return;
+    // A page can do without some modules: give it a moment to show itself.
+    await page.waitForTimeout(2_000);
     if (await opened()) return;
-    await page.waitForTimeout(100);
+    // A network change can hit startup before the lazy import is requested.
+    // Share the document's single network retry. A second change must stop.
+    const networkOnly = lost().every(
+      ({ reason }) => reason === 'net::ERR_NETWORK_CHANGED'
+    );
+    if (networkOnly && networkRetried) return;
+    console.log(
+      `page did not open, trying once more: ${new URL(url, page.url()).pathname}`
+    );
+    if (networkOnly) continue;
+    await page.goto(url);
+    return;
   }
-  if (!lost()) return;
-  // A page can do without some modules: give it a moment to show itself.
-  await page.waitForTimeout(2_000);
-  if (await opened()) return;
-  console.log(
-    `page did not open, trying once more: ${new URL(url, page.url()).pathname}`
-  );
-  await page.goto(url);
 }
 
 /** Read a token without ever using an assertion that would print its value. */
@@ -494,8 +510,28 @@ test.use({ trace: 'off', video: 'off', screenshot: 'off' });
 test.describe('opening a page', () => {
   test.skip(!directory, 'Requires the isolated totp_server clock and outbox');
 
+  // Keep the fault injection deterministic on runners whose network changes
+  // mid-load. Fetch the real Vite responses through Node, outside Chromium's
+  // network change notifications. Later routes still abort in the browser.
+  test.beforeEach(async ({ page, baseURL }) => {
+    await page.route(
+      (url) => url.origin === new URL(baseURL!).origin,
+      async (route) => {
+        if (!['document', 'script'].includes(route.request().resourceType()))
+          return route.continue();
+        await route.fulfill({
+          response: await route.fetch({ maxRedirects: 0 }),
+        });
+      }
+    );
+  });
+
   /** Count documents, and break one module of the page a number of times. */
-  async function breakModule(page: Page, module: string, times: number) {
+  async function breakModule(
+    page: Page,
+    module: string,
+    times: number
+  ): Promise<{ documents: number; broken: number }> {
     const seen = { documents: 0, broken: 0 };
     page.on('request', (request) => {
       if (request.isNavigationRequest()) seen.documents += 1;
@@ -503,7 +539,7 @@ test.describe('opening a page', () => {
     await page.route(
       (url) => url.pathname === module,
       async (route) => {
-        if (seen.broken >= times) return route.continue();
+        if (seen.broken >= times) return route.fallback();
         seen.broken += 1;
         await route.abort('failed');
       }
@@ -524,19 +560,64 @@ test.describe('opening a page', () => {
       expect(seen).toEqual({ documents: 2, broken: 1 });
     });
 
+  // Chromium commits its own error document after a failed goto. Keep the
+  // real abort and event ordering. Playwright cannot inject this reason.
   test('opens again when a module is lost after a network change', async ({
     page,
   }) => {
     const seen = await breakModule(page, '/src/main.ts', 1);
-    // Playwright cannot abort a request with this reason, so goto says it.
+    await page.route('**/register', (route) => route.abort('failed'), {
+      times: 1,
+    });
     const goto = page.goto.bind(page);
-    page.goto = async () => {
+    page.goto = async (...args) => {
       page.goto = goto;
-      throw new Error('page.goto: net::ERR_NETWORK_CHANGED');
+      try {
+        return await goto(...args);
+      } catch (error) {
+        if (!String(error).includes('net::ERR_FAILED')) throw error;
+        throw new Error('page.goto: net::ERR_NETWORK_CHANGED');
+      }
     };
     await open(page, '/register');
     await expect(page.locator('sl-input[name="username"]')).toBeVisible();
-    expect(seen).toEqual({ documents: 2, broken: 1 });
+    expect(seen).toEqual({ documents: 3, broken: 1 });
+  });
+
+  /** Substitute only the unsupported reason for an actual startup abort. */
+  function reportStartupNetworkChange(page: Page): void {
+    page.on('requestfailed', (request) => {
+      if (new URL(request.url()).pathname === '/src/main.ts') {
+        request.failure = () => ({ errorText: 'net::ERR_NETWORK_CHANGED' });
+      }
+    });
+  }
+
+  test('a second startup network change gets no further navigation', async ({
+    page,
+  }) => {
+    const seen = await breakModule(page, '/src/main.ts', 99);
+    reportStartupNetworkChange(page);
+    await open(page, '/register');
+    await expect(page.locator('sl-input[name="username"]')).toHaveCount(0);
+    expect(seen).toEqual({ documents: 2, broken: 2 });
+  });
+
+  test('recovers a lost startup script before a failed lazy module', async ({
+    page,
+  }) => {
+    const seen = await breakModule(
+      page,
+      '/src/views/public/register-view.ts',
+      1
+    );
+    await page.route('**/src/main.ts', (route) => route.abort('failed'), {
+      times: 1,
+    });
+    reportStartupNetworkChange(page);
+    await open(page, '/register');
+    await expect(page.locator('sl-input[name="username"]')).toBeVisible();
+    expect(seen).toEqual({ documents: 3, broken: 1 });
   });
 
   test('tries once only', async ({ page }) => {
