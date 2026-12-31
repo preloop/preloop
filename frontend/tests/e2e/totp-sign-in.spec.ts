@@ -560,25 +560,41 @@ test.describe('opening a page', () => {
       expect(seen).toEqual({ documents: 2, broken: 1 });
     });
 
-  // Chromium commits its own error document after a failed goto. Keep the
-  // real abort and event ordering. Playwright cannot inject this reason.
-  test('opens again when a module is lost after a network change', async ({
-    page,
-  }) => {
-    const seen = await breakModule(page, '/src/main.ts', 1);
+  /** Abort real navigations and substitute the unsupported network reason. */
+  async function breakDocuments(page: Page, times: number): Promise<void> {
     await page.route('**/register', (route) => route.abort('failed'), {
-      times: 1,
+      times,
     });
     const goto = page.goto.bind(page);
     page.goto = async (...args) => {
-      page.goto = goto;
       try {
         return await goto(...args);
       } catch (error) {
         if (!String(error).includes('net::ERR_FAILED')) throw error;
         throw new Error('page.goto: net::ERR_NETWORK_CHANGED');
+      } finally {
+        if (--times === 0) page.goto = goto;
       }
     };
+  }
+
+  test('propagates a second document network change', async ({ page }) => {
+    let documents = 0;
+    page.on('request', (request) => {
+      if (request.isNavigationRequest()) documents += 1;
+    });
+    await breakDocuments(page, 2);
+    await expect(open(page, '/register')).rejects.toThrow(
+      'net::ERR_NETWORK_CHANGED'
+    );
+    expect(documents).toBe(2);
+  });
+
+  test('opens again when a module is lost after a network change', async ({
+    page,
+  }) => {
+    const seen = await breakModule(page, '/src/main.ts', 1);
+    await breakDocuments(page, 1);
     await open(page, '/register');
     await expect(page.locator('sl-input[name="username"]')).toBeVisible();
     expect(seen).toEqual({ documents: 3, broken: 1 });
