@@ -71,7 +71,13 @@ class VersionInfo(BaseModel):
 class VersionStatus(BaseModel):
     """Admin-facing update status for this installation."""
 
-    version: str = Field(..., description="Version this server is running.")
+    version: str = Field(
+        ...,
+        description=(
+            "Release this installation runs: the product version on Enterprise, "
+            "the server version otherwise."
+        ),
+    )
     update_available: bool = Field(False)
     latest_version: Optional[str] = Field(None)
     update_url: Optional[str] = Field(None)

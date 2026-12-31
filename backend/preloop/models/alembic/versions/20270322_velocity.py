@@ -6,7 +6,7 @@ from alembic import op
 from preloop.models.concurrent_index_ddl import concurrent_index_ddl
 
 revision = "20270322_velocity"
-down_revision = "20270321_run_reference_idx"
+down_revision = "20270322_rollup_cached"
 branch_labels = None
 depends_on = None
 

@@ -1,4 +1,5 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
+import type { LitElement } from 'lit';
 import sinon from 'sinon';
 import { invalidateApiCaches } from '../../../api';
 import { ConsoleReadCache } from '../../../console-read-cache';
@@ -556,28 +557,34 @@ describe('Secondary Settings lists', () => {
   });
 
   it('distinguishes a missing hierarchy from a failed read and recovers without stale controls', async () => {
+    const denied = later();
     let status = 404;
-    serve = ({ pathname }) =>
-      pathname.endsWith('/me')
-        ? json({ account_id: 'one' })
-        : json(
-            {
-              items: [{ id: 'one-child', name: 'Branch workspace', tags: {} }],
-            },
-            status
-          );
+    serve = ({ pathname }) => {
+      if (pathname.endsWith('/me')) return json({ account_id: 'one' });
+      if (status === 403) return denied.promise;
+      return json(
+        { items: [{ id: 'one-child', name: 'Branch workspace', tags: {} }] },
+        status
+      );
+    };
     const hidden = (await fixture(html`<subaccounts-view></subaccounts-view>`))
       .shadowRoot!;
     await waitUntil(() => !!hidden.querySelector('.off-state'));
     expect(hidden.querySelector('#new-name')).not.to.exist;
     status = 503;
-    const root = (await fixture(html`<subaccounts-view></subaccounts-view>`))
-      .shadowRoot!;
+    const view = await fixture<LitElement>(
+      html`<subaccounts-view></subaccounts-view>`
+    );
+    const root = view.shadowRoot!;
     await waitUntil(() => !!root.querySelector('[role=alert]'));
     expect(root.querySelector('#new-name')).not.to.exist;
     status = 403;
     click(root, 'sl-button', 'Retry');
-    await tick();
+    await view.updateComplete;
+    // The 503 alert must be gone before waiting for the retry's result.
+    expect(root.querySelector('[role=alert]')).not.to.exist;
+    denied.finish(json({}, 403));
+    await waitUntil(() => !!root.querySelector('[role=alert]'));
     expect(cache.disposed).to.be.false;
     expect(windowRoot(root)).not.to.exist;
     expect(root.querySelector('#new-name')).not.to.exist;
@@ -587,12 +594,14 @@ describe('Secondary Settings lists', () => {
       windowRoot(root)?.textContent?.includes('Branch workspace')
     );
     click(root, 'sl-button', 'Add sub-account');
-    await tick();
+    await view.updateComplete;
     expect(root.querySelector('#new-name')).to.exist;
     scope('next');
-    await tick();
+    await view.updateComplete;
+    expect(cache.disposed).to.be.true;
     expect(windowRoot(root)).not.to.exist;
     expect(root.querySelector('#new-name')).not.to.exist;
+    expect(root.textContent).to.contain('Unavailable in this scope');
     expect(root.textContent).not.to.contain('Retry');
   });
 

@@ -23,7 +23,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any, Iterable, Optional, Sequence
 
-from sqlalchemy import and_, delete, func, literal_column, or_, select, text
+from sqlalchemy import and_, case, delete, func, literal_column, or_, select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -81,6 +81,8 @@ class RollupDelta:
     approvals_decided: int = 0
     prompt_tokens: int = 0
     completion_tokens: int = 0
+    #: None means not counted, which is what a worker unaware of it leaves.
+    cached_tokens: Optional[int] = None
     active_seconds: int = 0
     spend_usd: Optional[Decimal] = None
     reply_latency_hist: list[int] = field(default_factory=empty_histogram)
@@ -206,6 +208,7 @@ class CRUDLiveActivity:
                 "bucket_start": delta.bucket_start,
                 "subject_type": delta.subject_type,
                 "subject_id": delta.subject_id[:128],
+                "cached_tokens": delta.cached_tokens,
                 "spend_usd": delta.spend_usd,
                 "reply_latency_hist": list(delta.reply_latency_hist),
                 "approval_latency_hist": list(delta.approval_latency_hist),
@@ -226,6 +229,13 @@ class CRUDLiveActivity:
             ActivityRollup.spend_usd + stmt.excluded.spend_usd,
             ActivityRollup.spend_usd,
             stmt.excluded.spend_usd,
+        )
+        # NULL (requests folded without counting them) stays unknown. A
+        # side without requests has no cached tokens and decides nothing.
+        set_["cached_tokens"] = case(
+            (ActivityRollup.requests == 0, stmt.excluded.cached_tokens),
+            (stmt.excluded.requests == 0, ActivityRollup.cached_tokens),
+            else_=ActivityRollup.cached_tokens + stmt.excluded.cached_tokens,
         )
         set_["reply_latency_hist"] = _hist_sum("reply_latency_hist")
         set_["approval_latency_hist"] = _hist_sum("approval_latency_hist")
@@ -433,6 +443,10 @@ class CRUDLiveActivity:
                         SUM(approvals_decided) AS approvals_decided,
                         SUM(prompt_tokens) AS prompt_tokens,
                         SUM(completion_tokens) AS completion_tokens,
+                        CASE WHEN bool_or(requests > 0 AND cached_tokens IS NULL)
+                            THEN NULL
+                            ELSE COALESCE(SUM(cached_tokens), 0)
+                        END AS cached_tokens,
                         SUM(spend_usd) AS spend_usd,
                         SUM(active_seconds) AS active_seconds
                     FROM m GROUP BY 1, 2, 3, 4
@@ -441,7 +455,8 @@ class CRUDLiveActivity:
                         id, account_id, granularity, bucket_start, subject_type,
                         subject_id, requests, tool_calls, prompts, turn_ends,
                         approvals_requested, approvals_decided, prompt_tokens,
-                        completion_tokens, spend_usd, reply_latency_hist,
+                        completion_tokens, cached_tokens, spend_usd,
+                        reply_latency_hist,
                         approval_latency_hist, active_seconds, created_at,
                         updated_at
                     )
@@ -449,7 +464,8 @@ class CRUDLiveActivity:
                         agg.subject_type, agg.subject_id, agg.requests,
                         agg.tool_calls, agg.prompts, agg.turn_ends,
                         agg.approvals_requested, agg.approvals_decided,
-                        agg.prompt_tokens, agg.completion_tokens, agg.spend_usd,
+                        agg.prompt_tokens, agg.completion_tokens,
+                        agg.cached_tokens, agg.spend_usd,
                         COALESCE(rha.arr, '{}'::smallint[]),
                         COALESCE(aha.arr, '{}'::smallint[]),
                         agg.active_seconds, now(), now()
@@ -469,6 +485,13 @@ class CRUDLiveActivity:
                             + excluded.prompt_tokens,
                         completion_tokens = activity_rollup.completion_tokens
                             + excluded.completion_tokens,
+                        cached_tokens = CASE
+                            WHEN activity_rollup.requests = 0
+                                THEN excluded.cached_tokens
+                            WHEN excluded.requests = 0
+                                THEN activity_rollup.cached_tokens
+                            ELSE activity_rollup.cached_tokens
+                                + excluded.cached_tokens END,
                         spend_usd = COALESCE(
                             activity_rollup.spend_usd + excluded.spend_usd,
                             activity_rollup.spend_usd, excluded.spend_usd),
@@ -796,6 +819,8 @@ class CRUDLiveActivity:
                     models.ApiKey.context_data.op("->>")(
                         literal_column("'managed_agent_id'")
                     ).label("managed_agent_id"),
+                    # Last, so that the positions before it do not move.
+                    usage.cache_read_tokens,
                 )
                 .outerjoin(models.ApiKey, models.ApiKey.id == usage.api_key_id)
                 .where(

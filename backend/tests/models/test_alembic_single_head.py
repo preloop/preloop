@@ -1075,6 +1075,8 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
         "20270321_hosted_window",
         # Small indexes on the keys that name a run, built without blocking writes.
         "20270321_run_reference_idx",
+        # One nullable counter on the rollups; existing buckets stay unknown.
+        "20270322_rollup_cached",
         # An account switch and a concurrent index for the issue lookback.
         "20270322_velocity",
     ):

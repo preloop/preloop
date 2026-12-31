@@ -185,7 +185,8 @@ async def test_gitlab_ci_review_renders_verified_mr_metadata_from_bound_host(
     assert "- Author: jane" in rendered
     assert "- Source Branch: feature/PROJ-123" in rendered
     assert "PROJ-123 [branch" in rendered
-    assert f"`pull_request`: {expected_url}" in rendered
+    assert "`pull_request`: the PR URL" in rendered
+    assert rendered.count(expected_url) == 1
     assert "hostile.example.com" not in repr(event)
     with pytest.raises(ValidationError):
         type(binding).model_validate(

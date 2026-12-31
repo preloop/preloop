@@ -26,9 +26,9 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 
-from preloop.models.crud.member_display import member_label
+from preloop.models.crud.member_display import member_label, member_name
 from preloop.models import models
-from preloop.models.crud import console_inbox
+from preloop.models.crud import audit_events, console_inbox
 from preloop.models.crud import overview_pulse as pulse
 from preloop.models.crud.api_usage import internal_purpose_condition
 from preloop.models.crud.briefing_traffic import (
@@ -297,6 +297,7 @@ _COLUMNS = (
     "subject",
     "actor",
     "caller",
+    "client",
     "approval",
     "execution",
     "correlation",
@@ -553,6 +554,7 @@ def _events(
                 subject=subject,
                 actor=display_agent,
                 caller=log.user_id.cast(String),
+                client=audit_events.oauth_label(),
                 approval=log.details["approval_id"].astext,
                 execution=log.details["flow_execution_id"].astext,
                 correlation=log.details["correlation_id"].astext,
@@ -595,6 +597,15 @@ def _events(
                 status=approval.status.cast(String),
                 subject=approval.tool_name,
                 actor=approval.managed_agent_id.cast(String),
+                caller=case(
+                    (
+                        audit_events.approval_client(),
+                        audit_events.requester_id().cast(String),
+                    )
+                ),
+                client=case(
+                    (audit_events.approval_client(), approval.managed_agent_name)
+                ),
                 approval=approval.id.cast(String),
                 correlation=approval.correlation_id,
             ).where(*conditions)
@@ -1076,7 +1087,7 @@ def _digest(
     requests: dict[Any, set[str]] = {}
     routine: dict[Any, tuple[Any, Counter[str]]] = {}
     for row in rows:
-        who = row.actor or row.caller
+        who = row.actor or ((row.caller, row.client) if row.client else row.caller)
         asked = request(row)
         status = _state(row, asked)
         bad = status in ERROR_STATES or row.subject == "policy_deny"
@@ -1220,6 +1231,11 @@ def activity(
         target = row.object_name
         if approval and row.kind == "audit" and row.subject.startswith("approval_"):
             target = approval[1]
+        person = callers.get(row.caller) if not row.actor else None
+        if person and row.client:
+            if row.caller == str(read.user.id):
+                person = member_name(read.user)
+            person = audit_events.client_actor(row.client, person)
         return {
             "id": row.id,
             "kind": row.kind,
@@ -1234,7 +1250,7 @@ def activity(
             "flow_id": row.flow_id,
             "agent_id": row.actor if row.actor in agents else None,
             "agent_name": agents.get(row.actor),
-            "actor_name": callers.get(row.caller) if not row.actor else None,
+            "actor_name": person,
             "object_name": target,
             **({"tool_set": refused} if refused else {}),
             **({"denied_by": denials[row.id]} if row.id in denials else {}),
@@ -1266,6 +1282,7 @@ def activity(
             row.subject,
             row.actor,
             row.caller,
+            row.client,
             state,
             aid,
             run,

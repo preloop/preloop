@@ -168,6 +168,7 @@ describe('Rules panels in the personal console', () => {
       if (key === '/policies/current')
         return ok({
           text: policyText,
+          rule_ids: [['one']],
           baseline: 'base',
           data_revisions: { 'rules:one': 'r1' },
           version: { version_number: version, created_at: route.first_seen_at },
@@ -380,6 +381,47 @@ describe('Rules panels in the personal console', () => {
     await waitUntil(() => !!root.textContent?.includes('No pending routes'));
     expect(review.hasAttribute('disabled')).to.equal(true);
     expect(writes).to.be.empty;
+  });
+
+  it('opens the current file at its own address and searches folded rules', async () => {
+    policyText = `# Masked
+tools:
+- name: lookup
+  source: Archive
+  conditions:
+  - expression: amount > 400
+    action: deny
+`;
+    const panel = await mount(path + '/policy-file?q=archive');
+    const root = panel.shadowRoot!;
+    await waitUntil(() => !!root.querySelector('pre'));
+    const link = root.querySelector<HTMLAnchorElement>('a[href*="view=full"]');
+    expect(link).to.exist;
+    const full = await mount(link!.href);
+    await waitUntil(() => !!full.shadowRoot!.querySelector('policy-explorer'));
+    expect(full.shadowRoot!.querySelector('a')?.getAttribute('href')).to.equal(
+      path + '/policy-file?q=archive'
+    );
+    const page = full.shadowRoot!.querySelector('policy-explorer')!.shadowRoot!;
+    button(page, 'Collapse all').click();
+    await waitUntil(() => !page.textContent?.includes('amount >'));
+    const input = page.querySelector<HTMLInputElement>('input[type=search]')!;
+    input.value = 'AMOUNT';
+    input.dispatchEvent(new Event('input'));
+    await waitUntil(() => !!page.textContent?.includes('amount >'));
+    expect(page.textContent).to.contain('Archive');
+    expect(page.querySelectorAll('[aria-expanded=true]').length).to.equal(3);
+    expect(page.querySelector('.hljs-attr')).to.exist;
+    expect(
+      page.querySelector('a[href*="?rule="]')?.getAttribute('href')
+    ).to.equal('/console/rules/edit?rule=one');
+    const copy = sinon.stub(navigator.clipboard, 'writeText').resolves();
+    button(page, 'Copy').click();
+    expect(copy.calledOnceWithExactly(policyText)).to.equal(true);
+    const blob = sinon.spy(URL, 'createObjectURL');
+    sinon.stub(HTMLAnchorElement.prototype, 'click');
+    button(page, 'Download').click();
+    expect(await (blob.firstCall.args[0] as Blob).text()).to.equal(policyText);
   });
 
   it('does not open a file without a baseline and keeps static help during retry', async () => {

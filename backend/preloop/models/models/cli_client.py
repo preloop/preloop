@@ -15,10 +15,11 @@ and persists in its config directory at install/first-run time.
                        ▼
                   /admin/cli-clients (list) + /admin/map (map)
 
-Privacy: the CLI never sends its bearer token here — only a SHA-256 prefix
-fingerprint (non-reversible), its version/platform, and (for Preloop Cloud
-hosts only) the configured server URL. Self-hosted instance URLs are omitted
-from check-ins to preloop.ai; the CLI may send ``self_hosted=true`` instead.
+Privacy: for a self-hosted server, the CLI sends its address to preloop.ai
+as ``preloop_url`` (scheme, host and any port only) with ``self_hosted=true``.
+Only cloud check-ins can include a token fingerprint or bearer token. Set
+``PRELOOP_DISABLE_TELEMETRY=true`` or ``DISABLE_VERSION_CHECK=true`` in the
+CLI's environment to disable its check-ins.
 ``account_id`` is resolved server-side only when the client is authenticated
 against THIS server and presented a valid token.
 """

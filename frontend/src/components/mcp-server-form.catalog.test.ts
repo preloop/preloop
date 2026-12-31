@@ -336,6 +336,9 @@ describe('MCPServerForm catalog', () => {
     mode.value = 'per_member';
     mode.dispatchEvent(new Event('sl-change'));
     await el.updateComplete;
+    const options = header()!.closest('sl-details');
+    expect(options?.summary).to.equal('More options');
+    expect(options?.open).to.equal(false);
     expect(header()!.value).to.equal('Authorization');
     header()!.value = 'X-API-Key';
     header()!.dispatchEvent(new Event('sl-input'));
@@ -358,6 +361,52 @@ describe('MCPServerForm catalog', () => {
     connection_state: 'connected',
     auth_config: { scopes: ['read'], send_identity_headers: false },
   };
+
+  for (const saved of ['Authorization', 'authorization', 'X-Example']) {
+    it(`explains dedicated key headers in both forms and reveals a saved override · ${saved}`, async () => {
+      const server = { ...oauthServer, agent_key_header: saved };
+      const guided = await fixture<MCPServerForm>(
+        html`<connect-server
+          .canManageDiscovery=${true}
+          .server=${server}
+        ></connect-server>`
+      );
+      Object.assign(guided, {
+        step: 1,
+        impact: { can_manage: true, revision: 'inventory', sets: [] },
+      });
+      await guided.updateComplete;
+      const shared = await edit({ agent_key_header: saved });
+      for (const form of [guided, shared]) {
+        const field = form.shadowRoot!.querySelector(
+          'sl-input[name="agent_key_header"]'
+        )!;
+        const options = field.closest('sl-details');
+        expect(options?.summary).to.equal('More options');
+        expect(options?.open).to.equal(saved === 'X-Example');
+        expect(field.label).to.equal("Header for agents' own API keys");
+        expect(field.helpText).to.include('Members who sign in');
+        expect(field.helpText).to.include('provider');
+        expect(field.helpText).to.include('Authorization');
+        expect(field.maxlength).to.equal(128);
+        expect(field.value).to.equal(saved);
+      }
+      expect(
+        guided.shadowRoot!.querySelectorAll(
+          'sl-details[summary="More options"]'
+        )
+      ).to.have.length(1);
+      guided
+        .shadowRoot!.querySelector<HTMLElement>('footer [variant=primary]')!
+        .click();
+      await guided.updateComplete;
+      expect(guided.shadowRoot!.textContent).to.include(
+        saved === 'X-Example'
+          ? 'the raw key in X-Example'
+          : 'a Bearer token in Authorization'
+      );
+    });
+  }
 
   for (const result of [
     'saved',

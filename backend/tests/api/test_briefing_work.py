@@ -455,7 +455,10 @@ def test_activity_audit_facts(
                     "args": "private",
                     "username": "private",
                     "query_text": "private",
-                    "runtime_principal_name": "private",
+                    "runtime_principal_name": "Notebook, signed in as old"
+                    if index == 7
+                    else "private",
+                    "runtime_principal_type": "mcp_oauth" if index == 7 else "user",
                     "tool_name": "private",
                     "new_value": {"name": "private"},
                     **({"managed_agent_id": str(agent.id)} if index == 0 else {}),
@@ -496,7 +499,7 @@ def test_activity_audit_facts(
     assert items[4].get("object_name") is None
     assert items[5].get("object_name") is None
     assert items[6]["subject"] == "session_content_search"
-    assert items[7]["actor_name"] == "Review operator"
+    assert items[7]["actor_name"] == "Notebook, signed in as Review operator"
     assert items[8].get("actor_name") is None
     assert [row["subject"] for row in items[9:]] == [
         "artifact_search",
@@ -515,6 +518,7 @@ def test_activity_audit_facts(
     limited = client.get(path)
     assert limited.status_code == 200
     assert "Review operator" not in limited.text and "small-model" not in limited.text
+    assert "Notebook" not in limited.text
     assert limited.json()["items"][0]["agent_name"] is None
     monkeypatch.setattr(console_navigation, "get_user_permissions", lambda *_: [])
     mine = client.get(path)

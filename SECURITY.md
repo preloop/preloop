@@ -93,7 +93,7 @@ release hashes to
 
 ## Telemetry
 
-Preloop emits a small, fixed set of opt-out adoption events. All of them are pseudonymous (random UUIDs, no user data), and this section is the complete list.
+Preloop emits the following opt-out adoption events.
 
 ### Events
 
@@ -101,23 +101,34 @@ Preloop emits a small, fixed set of opt-out adoption events. All of them are pse
 
 - `instance_uuid` — random UUID generated at first server startup
 - `version`, `edition` (`oss` or `enterprise`)
-- `metadata` — instance metadata; on exactly one check-in it includes `install_completed: true`, plus `install_started_at` / `install_completed_at` **only if** the installer stamped `PRELOOP_INSTALL_STARTED_AT` / `PRELOOP_INSTALL_COMPLETED_AT` into the instance `.env` (absent stamps are omitted, never synthesized)
+- `product_version` — Enterprise only: its Enterprise release, which updates are compared with
+- `metadata` — a fixed list of fields: the previous check's result (`version_check`), `install_completed_emitted_at` and the ones below; on exactly one check-in it includes `install_completed: true`, plus `install_started_at` / `install_completed_at` **only if** the installer stamped `PRELOOP_INSTALL_STARTED_AT` / `PRELOOP_INSTALL_COMPLETED_AT` into the instance `.env` (absent stamps are omitted, never synthesized)
 - `metadata.ci: true` on every check-in (not only the `install_completed` one) when the server runs inside a CI job (`CI` truthy, or a CI vendor variable such as `GITHUB_ACTIONS` or `GITLAB_CI` set), so CI runs are left out of install counts. Nothing about the CI job itself is sent.
 
-**`cli_first_run`** — CLI-level, sent once per CLI install. It rides the existing CLI version check-in (`POST /api/v1/cli/version-check`), which carries:
+**`cli_first_run`** — CLI-level, sent once per CLI install. It rides the daily CLI version check-in (`POST https://preloop.ai/api/v1/cli/version-check`), which carries:
 
 - `client_id` — random UUID stored in the CLI config directory
 - `version`, `os`, `arch`
-- `preloop_url` — the server URL the CLI is configured against
-- `token_fingerprint` — first 16 hex characters of the SHA-256 of the access token; the token itself is never sent, and the bearer header is only attached when the CLI is authenticated against the version-check server itself
+- `preloop_url` — the saved server URL for Preloop Cloud. For a self-hosted
+  server, the CLI sends its address as the scheme, host and any port only.
+- `self_hosted: true` — included with a self-hosted server address. The
+  check-in omits the token fingerprint and `Authorization` header.
+- `token_fingerprint` — first 16 hex characters of the access token's SHA-256
+  hash, included when signed in to Preloop Cloud. The `Authorization` header
+  carries the bearer token only when the saved cloud URL and check-in endpoint
+  share the same scheme, host and port.
 - `metadata` — `first_run: true` on the very first run only, and `cmd_<category>` counters (top-level command names only, never arguments or user data)
+
+If the saved server URL is missing or invalid, the body omits `preloop_url`,
+`self_hosted` and `token_fingerprint`.
 
 **`first_session_seen`** — account-level, recorded when an account's first agent runtime session is recorded: account id and timestamp, once per account. This event exists only on deployments running the enterprise growth plugin and is written to that instance's **own database** — it is never transmitted anywhere. Open-source builds contain only an inert no-op hook.
 
 ### Opt-out
 
 - `PRELOOP_DISABLE_TELEMETRY=true` in the instance `.env` suppresses all server-side events: version check-ins, `install_completed`, and `first_session_seen`. (`DISABLE_VERSION_CHECK` is honored as a legacy alias.)
-- The same variable in the CLI's environment suppresses all CLI events: the check-in, `cli_first_run`, and command counters. Update notifications stop too — they are derived from the check-in response.
+- Set `PRELOOP_DISABLE_TELEMETRY=true` or `DISABLE_VERSION_CHECK=true` in the
+  CLI's environment to disable its check-ins and update notifications.
 - The bash installer itself never phones home.
 
 ## OpenSSF Best Practices

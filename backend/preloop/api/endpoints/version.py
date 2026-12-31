@@ -22,6 +22,7 @@ from preloop.schemas.version import ClientVersionInfo, VersionInfo, VersionStatu
 from preloop.services.cli_releases import cli_release_version
 from preloop.services.instance_service import (
     get_local_update_status,
+    installed_version,
     is_telemetry_disabled,
 )
 from preloop.utils import get_client_ip
@@ -257,7 +258,7 @@ async def get_version_status(
 
     status = get_local_update_status()
     return VersionStatus(
-        version=SERVER_VERSION,
+        version=installed_version(),
         update_available=bool(status.get("update_available")),
         latest_version=status.get("latest_version"),
         update_url=status.get("update_url"),

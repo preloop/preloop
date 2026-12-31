@@ -27,6 +27,9 @@ def _reset_module_state(monkeypatch):
     # These tests run in CI; the ci marker is covered explicitly below.
     for name in (instance_service.CI_ENV_FLAG, *instance_service.CI_VENDOR_ENV_VARS):
         monkeypatch.delenv(name, raising=False)
+    # Also runs where the Enterprise plugins are installed; tests of that
+    # edition ask for it.
+    monkeypatch.setattr(instance_service, "_is_enterprise", lambda: False)
     instance_service._current_instance = None
     instance_service._version_check_task = None
     yield
@@ -115,7 +118,6 @@ async def test_send_version_check_success_posts_expected_payload():
     assert payload["version"] == "9.9.9"
     assert payload["edition"] == "enterprise"
     assert payload["metadata"] == {
-        "key": "value",
         instance_service.INSTALL_COMPLETED_EMITTED_KEY: "2026-01-01T00:00:00+00:00",
     }
 
@@ -614,3 +616,138 @@ class TestCiMarker:
         ):
             await send_version_check(instance)
         assert "ci" not in mock_client.post.call_args.kwargs["json"]["metadata"]
+
+
+# --- exact request bodies -----------------------------------------------------
+
+CHECK = {
+    "latest_version": "1.1.0",
+    "update_available": False,
+    "update_url": None,
+    "changelog_url": None,
+    "checked_at": "2026-01-02T00:00:00+00:00",
+}
+
+
+class TestExactBody:
+    """The whole body, so that a new field cannot leave unnoticed."""
+
+    async def _body(self, instance: SimpleNamespace) -> dict:
+        client = _mock_success_client()
+        db = _mock_db_with_row(SimpleNamespace(metadata_={}))
+        with (
+            patch.object(instance_service.httpx, "AsyncClient", return_value=client),
+            patch(
+                "preloop.models.db.session.get_db_session",
+                side_effect=lambda: iter([db]),
+            ),
+        ):
+            assert await send_version_check(instance) is True
+        return client.post.call_args.kwargs["json"]
+
+    @pytest.mark.asyncio
+    async def test_oss(self) -> None:
+        instance = _make_instance(
+            metadata_={
+                "version_check": CHECK,
+                instance_service.INSTALL_COMPLETED_EMITTED_KEY: "2026-01-01",
+            }
+        )
+        assert await self._body(instance) == {
+            "instance_uuid": str(instance.instance_uuid),
+            "version": "1.2.3",
+            "edition": "oss",
+            "metadata": {
+                "version_check": CHECK,
+                "install_completed_emitted_at": "2026-01-01",
+            },
+        }
+
+    @pytest.mark.asyncio
+    async def test_enterprise_adds_only_the_product_version(self, monkeypatch) -> None:
+        monkeypatch.setattr(instance_service, "PRODUCT_VERSION", "1.1.0-rc.6")
+        monkeypatch.setenv("PRELOOP_INSTALL_STARTED_AT", "2026-01-01T10:00:00Z")
+        monkeypatch.setenv("PRELOOP_INSTALL_COMPLETED_AT", "2026-01-01T10:05:00Z")
+        monkeypatch.setenv("CI", "true")
+        instance = _make_instance(edition="enterprise", metadata_=None)
+        assert await self._body(instance) == {
+            "instance_uuid": str(instance.instance_uuid),
+            "version": "1.2.3",
+            "product_version": "1.1.0-rc.6",
+            "edition": "enterprise",
+            "metadata": {
+                "install_completed": True,
+                "install_started_at": "2026-01-01T10:00:00Z",
+                "install_completed_at": "2026-01-01T10:05:00Z",
+                "ci": True,
+            },
+        }
+
+    @pytest.mark.asyncio
+    async def test_other_stored_metadata_stays_here(self) -> None:
+        """The column is shared, so only named keys may leave."""
+        instance = _make_instance(
+            metadata_={
+                "owner": "ada@example.com",
+                "ci": "stored",
+                "install_completed": "stored",
+                "version_check": {**CHECK, "repository": "acme/secret"},
+                instance_service.INSTALL_COMPLETED_EMITTED_KEY: "2026-01-01",
+            }
+        )
+        body = await self._body(instance)
+        assert body["metadata"] == {
+            "version_check": CHECK,
+            "install_completed_emitted_at": "2026-01-01",
+        }
+
+
+class TestEnterpriseUpdate:
+    """Enterprise compares with its own release line, never with the core."""
+
+    @pytest.mark.parametrize(
+        ("latest", "running", "offered"),
+        [
+            ("1.1.0-rc.7", "1.1.0-rc.6", True),
+            ("1.1.0-rc.10", "1.1.0-rc.9", True),
+            ("1.1.0-rc.6", "1.1.0-rc.6", False),
+            ("1.1.0", "1.1.0-rc.6", True),
+            ("1.2.0-rc.1", "1.1.0", False),
+            ("1.1.1", "1.1.0", True),
+            (None, "1.1.0-rc.6", False),
+        ],
+    )
+    def test_offer(self, monkeypatch, latest, running, offered) -> None:
+        monkeypatch.setattr(instance_service, "_is_enterprise", lambda: True)
+        monkeypatch.setattr(instance_service, "PRODUCT_VERSION", running)
+        # The core is ahead of every release named here.
+        monkeypatch.setattr(instance_service, "SERVER_VERSION", "9.0.0")
+        row = SimpleNamespace(metadata_={})
+        with patch(
+            "preloop.models.db.session.get_db_session",
+            side_effect=lambda: iter([_mock_db_with_row(row)]),
+        ):
+            instance_service._persist_version_check_result(
+                {"update_available": True, "current_version": latest}
+            )
+            status = instance_service.get_local_update_status()
+        assert row.metadata_["version_check"]["update_available"] is offered
+        assert status["update_available"] is offered
+        assert instance_service.installed_version() == running
+
+    def test_oss_final_is_still_offered_a_prerelease(self, monkeypatch) -> None:
+        monkeypatch.setattr(instance_service, "_is_enterprise", lambda: False)
+        monkeypatch.setattr(instance_service, "SERVER_VERSION", "1.1.0")
+        assert instance_service.is_offered_update("1.2.0-rc.1") is True
+        assert instance_service.installed_version() == "1.1.0"
+
+
+def test_a_database_moved_to_enterprise_reports_enterprise(monkeypatch) -> None:
+    monkeypatch.setattr(instance_service, "_is_enterprise", lambda: True)
+    row = _make_instance(version=instance_service.SERVER_VERSION, edition="oss")
+    with patch(
+        "preloop.models.db.session.get_db_session",
+        return_value=iter([_mock_db_with_row(row)]),
+    ):
+        assert instance_service.get_or_create_instance() is row
+    assert row.edition == "enterprise"

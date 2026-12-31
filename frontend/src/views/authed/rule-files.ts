@@ -1,5 +1,6 @@
 import { disclose } from '../../console-motion';
 import '../../components/policy-simulator';
+import '../../components/policy-explorer';
 import '../../components/sensitive-data-panel';
 import type { SensitiveDataPanel } from '../../components/sensitive-data-panel';
 import { html, nothing } from 'lit';
@@ -50,6 +51,7 @@ interface Version {
   policies_count: number;
 }
 interface Export {
+  rule_ids?: string[][];
   text: string;
   baseline: string;
   can_view_workflows?: boolean;
@@ -270,6 +272,7 @@ export class PolicyFiles {
       this.openDraft = this.dirty;
       if (
         !this.defaults &&
+        !this.host.fullFile &&
         Object.entries(this.host.filters).some(([k, v]) => k !== 'sort' && v)
       ) {
         this.historyOpen = true;
@@ -964,7 +967,28 @@ export class PolicyFiles {
     `;
   }
 
+  private fileHref(full: boolean): string {
+    const url = new URL(this.host.address);
+    if (full) url.searchParams.set('view', 'full');
+    else url.searchParams.delete('view');
+    return url.pathname + url.search + url.hash;
+  }
   private fileBody(): unknown {
+    if (this.host.fullFile) {
+      return html`<a href=${this.fileHref(false)}>← Back to Policy file</a>
+        <h1 tabindex="-1">Current policy file</h1>
+        ${
+          this.export
+            ? html`<policy-explorer
+                .text=${this.export.text}
+                .ruleIds=${this.export.rule_ids}
+                @download=${() => download(this.export!.text, 'policy.yaml')}
+              ></policy-explorer>`
+            : this.failed
+              ? nothing
+              : this.host.skeleton()
+        }`;
+    }
     const active = this.export?.version;
     if (!this.export && !this.failed && !this.openDraft)
       return this.host.skeleton();
@@ -989,12 +1013,14 @@ export class PolicyFiles {
                       >${active ? html`Last saved ${time(active.created_at)} · ${this.author(active)}` : 'No saved version yet.'}</small
                     >
                   </div>
+                  <a href=${this.fileHref(true)}>Explore full file</a>
                   ${actions('Download', () => download(this.export!.text, 'policy.yaml'))}
                   ${actions('Choose file', () => this.host.shadowRoot?.querySelector<HTMLInputElement>('input[type=file]')?.click(), this.busy)}
                   ${actions(this.openDraft ? 'Compare' : 'Edit draft', () => (this.openDraft ? this.compare() : this.edit()), this.openDraft ? !this.canCheckFile : this.busy)}
                 </div>
+                ${this.export.text.split('\n', 13).length > 12 ? html`<small>Preview · First 12 lines</small>` : nothing}
                 <pre tabindex="0" aria-label="Current policy file">
-${this.export.text}</pre>
+${this.export.text.split('\n', 12).join('\n')}</pre>
                 <small
                   >Server credentials are masked. Extension overlays and usage
                   guidance are managed separately.</small

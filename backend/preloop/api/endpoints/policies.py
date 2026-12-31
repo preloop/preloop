@@ -13,6 +13,7 @@ import hashlib
 import json
 import logging
 import re
+from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime
@@ -70,7 +71,7 @@ from preloop.services.model_content_policy import (
     serialize_model_io_rules,
     upsert_model_io_rule,
 )
-from preloop.services.policy.loader import policy_write_conflict
+from preloop.services.policy.loader import PolicyExportOrigins, policy_write_conflict
 from preloop.services.policy.schema import (
     PIIDetectorConfig,
     SensitiveDataDetectorsConfig,
@@ -1623,7 +1624,8 @@ def current_file(
                 for row in _data_rows(config.model_dump(mode="json"))
             },
         }
-    policy = export_current_policy(db, account.id)
+    origins = PolicyExportOrigins()
+    policy = export_current_policy(db, account.id, origins=origins)
     active = PolicyVersionService(db, str(account.id)).get_active_snapshot()
     if defaults_only:
         from preloop.api.endpoints.console_rules import may
@@ -1647,8 +1649,18 @@ def current_file(
             if active
             else None,
         }
+    # Keep ids out of the portable file. Duplicate routes in a legacy
+    # export cannot be mapped unambiguously, so omit their links.
+    routes = [(tool.source, tool.name) for tool in policy.tools or []]
+    counts = Counter(routes)
     return {
         "text": export_policy_to_yaml(policy),
+        "rule_ids": [
+            [str(rule.id) for rule in origins.tools[key][1]]
+            if counts[key] == 1 and key in origins.tools
+            else []
+            for key in routes
+        ],
         "baseline": _baseline(policy, active),
         "data_revisions": {
             row["id"]: row["revision"]
