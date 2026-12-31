@@ -2753,6 +2753,45 @@ def test_caller_on_disabled_tool(
     assert row["config_id"] == config.id
 
 
+def test_long_caller_rule_name_keeps_the_list_working(
+    db_session: Session, test_user: models.User
+) -> None:
+    """A caller rule may be named by a description longer than any tool name."""
+    name = "Blocked for this member: " + "deletes data for good. " * 20
+    rule = dict(
+        id=str(uuid4()),
+        caller=dict(kind="member", label="Member"),
+        is_enabled=True,
+        action="deny",
+        description=name,
+        condition_expression="args.x == '" + "y" * 400 + "'",
+    )
+    callers = {("builtin", "search"): [rule]}
+    for sort in ("name", "source", "-source"):
+        page = console_rules.rule_index(
+            db_session,
+            test_user,
+            count=False,
+            callers=callers,
+            grouped=True,
+            routing=True,
+            defaults=False,
+            sort=sort,
+        )
+        assert name in [row["name"] for row in page["items"]]
+    counted = console_rules.rule_index(
+        db_session,
+        test_user,
+        count=True,
+        callers=callers,
+        grouped=True,
+        routing=True,
+        defaults=False,
+        q="deletes data for good",
+    )
+    assert counted["matched"] == 1
+
+
 def test_classic_stopped_local_tools(editor: TestClient) -> None:
     """The stop covers both native and built-in tools."""
     with patch("preloop.services.kill_switch.tools_halted", return_value=True):
