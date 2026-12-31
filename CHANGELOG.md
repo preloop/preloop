@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The classic Agents canvas now offers **Load more agents** beside the count.
+  Loading another page keeps manually placed nodes in position (#3751).
+
 ## [1.1.0-rc.14] - 2026-12-31
 
 ### Added
