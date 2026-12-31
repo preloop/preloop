@@ -47,6 +47,8 @@ def isolated_seed_session(db_session: Session) -> Session:
         models.ConsoleOutcome,
         models.ConsolePlanStep,
         models.UserGuidePreference,
+        # Creating a new person also saves their default console.
+        models.ConsolePreference,
         # Home derives team plan evidence from independent account queries.
         models.DiscoveryDevice,
         models.ExpectedDevice,
