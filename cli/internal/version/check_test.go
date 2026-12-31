@@ -117,17 +117,22 @@ func TestFetchVersionInfoServerPrivacy(t *testing.T) {
 		name       string
 		apiURL     string
 		cloud      bool
-		selfHosted bool
+		wantOrigin string
 	}{
 		{name: "cloud", apiURL: "https://preloop.ai", cloud: true},
 		{name: "cloud subdomain with port", apiURL: "https://API.PRELOOP.AI.:8443", cloud: true},
-		{name: "self-hosted", apiURL: "https://server.example.com", selfHosted: true},
-		{name: "lookalike", apiURL: "https://preloop.ai.example.com", selfHosted: true},
-		{name: "suffix without label boundary", apiURL: "https://notpreloop.ai", selfHosted: true},
-		{name: "cloud name in path", apiURL: "https://example.com/preloop.ai", selfHosted: true},
+		{name: "https with port", apiURL: "https://server.example.com:8443", wantOrigin: "https://server.example.com:8443"},
+		{name: "http", apiURL: "http://server.example.com", wantOrigin: "http://server.example.com"},
+		{name: "IPv4", apiURL: "http://192.0.2.1:8080", wantOrigin: "http://192.0.2.1:8080"},
+		{name: "IPv6", apiURL: "http://[2001:db8::1]:8080", wantOrigin: "http://[2001:db8::1]:8080"},
+		{name: "userinfo, path, query and fragment", apiURL: "https://user:password@server.example.com:8443/path?key=value#section", wantOrigin: "https://server.example.com:8443"},
+		{name: "lookalike", apiURL: "https://preloop.ai.example.com", wantOrigin: "https://preloop.ai.example.com"},
+		{name: "suffix without label boundary", apiURL: "https://notpreloop.ai", wantOrigin: "https://notpreloop.ai"},
+		{name: "cloud name in path", apiURL: "https://example.com/preloop.ai", wantOrigin: "https://example.com"},
 		{name: "missing URL"},
 		{name: "hostless URL", apiURL: "preloop.ai"},
 		{name: "unparseable URL", apiURL: "https://preloop.ai:%"},
+		{name: "unsupported scheme", apiURL: "ftp://server.example.com"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home := t.TempDir()
@@ -182,7 +187,8 @@ func TestFetchVersionInfoServerPrivacy(t *testing.T) {
 				want["preloop_url"] = fmt.Sprintf("%q", tc.apiURL)
 				want["token_fingerprint"] = fmt.Sprintf("%q", tokenFingerprint(token))
 			}
-			if tc.selfHosted {
+			if tc.wantOrigin != "" {
+				want["preloop_url"] = fmt.Sprintf("%q", tc.wantOrigin)
 				want["self_hosted"] = "true"
 			}
 			if !maps.EqualFunc(got, want, func(raw json.RawMessage, expected string) bool {
