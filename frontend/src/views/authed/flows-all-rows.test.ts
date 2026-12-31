@@ -40,6 +40,8 @@ describe('Classic Flows page with more flows than it loads (#3761)', () => {
   /** Reads of the list, without those that only count. */
   let reads: URL[];
   let lookups: URL[];
+  let groupReads: URL[];
+  let groups: Array<{ key: string; label: string }>;
   let writes: Array<{ method: string; id: string }>;
   /** Holds or refuses a read before the server answers it. */
   let meet: (url: URL) => Promise<Response | void> | Response | void;
@@ -52,6 +54,11 @@ describe('Classic Flows page with more flows than it loads (#3761)', () => {
     await setViewport({ width: 1440, height: 900 });
     reads = [];
     lookups = [];
+    groupReads = [];
+    groups = [
+      { key: 'none', label: 'No preset' },
+      { key: 'preset-late', label: 'Late preset' },
+    ];
     writes = [];
     meet = () => {};
     sinon.stub(window, 'fetch').callsFake(async (input, init) => {
@@ -69,14 +76,18 @@ describe('Classic Flows page with more flows than it loads (#3761)', () => {
         }
         return Response.json({});
       }
-      if (path === 'groups')
-        return Response.json({
-          items: [
-            { key: 'none', label: 'No preset' },
-            { key: 'preset-late', label: 'Late preset' },
-          ],
-          next_cursor: null,
-        });
+      if (path === 'groups') {
+        groupReads.push(url);
+        const start = Number(url.searchParams.get('cursor') ?? 0);
+        const end = start + Number(url.searchParams.get('limit'));
+        return (
+          (await meet(url)) ??
+          Response.json({
+            items: groups.slice(start, end),
+            next_cursor: end < groups.length ? String(end) : null,
+          })
+        );
+      }
       if (path !== 'summary' && path !== 'lookup') return Response.json([]);
       if (path === 'lookup') lookups.push(url);
       else if (url.searchParams.get('limit') !== '0') reads.push(url);
@@ -260,6 +271,41 @@ describe('Classic Flows page with more flows than it loads (#3761)', () => {
       expect(types(), 'a filter keeps the other types').to.have.length(2);
     });
 
+    const openTypes = () =>
+      root
+        .querySelector('.preset-filter')!
+        .dispatchEvent(new CustomEvent('sl-show'));
+
+    it('offers every type when there are more than one read returns', async () => {
+      await mount(600);
+      groups = Array.from({ length: 250 }, (_, i) => ({
+        key: `preset-${i}`,
+        label: `Preset ${i}`,
+      }));
+      openTypes();
+      const offered = () =>
+        [...root.querySelectorAll('.preset-filter sl-option')].map((option) =>
+          option.textContent!.trim()
+        );
+      await waitUntil(() => offered().includes('Preset 249'));
+      expect(offered(), 'and "Custom flow"').to.have.length(251);
+      expect(
+        groupReads.map((url) => url.searchParams.get('cursor'))
+      ).to.deep.equal([null, '100', '200']);
+    });
+
+    it('stops reading types when the server repeats itself', async () => {
+      await mount(600);
+      meet = (url) =>
+        url.pathname.endsWith('/groups')
+          ? Response.json({ items: groups, next_cursor: '100' })
+          : undefined;
+      openTypes();
+      await waitUntil(() => groupReads.length === 2);
+      await settle();
+      expect(groupReads).to.have.length(2);
+    });
+
     it('offers to try again when the next flows fail to load', async () => {
       await mount(250);
       meet = () => Response.json({}, { status: 500 });
@@ -320,6 +366,80 @@ describe('Classic Flows page with more flows than it loads (#3761)', () => {
       expect(names()).to.deep.equal(
         fleet.slice(0, 100).map((flow) => flow.name)
       );
+    });
+
+    /** Scrolls to the end and holds the next flows, then the live update. */
+    async function updateWhileLoading() {
+      await mount(250);
+      const release: Array<(answer?: Response) => void> = [];
+      meet = () => new Promise((resolve) => release.push(resolve));
+      reads = [];
+      page.scrollTop = page.scrollHeight;
+      await waitUntil(() => release.length === 1);
+      const update = el['refreshSummaryStats']();
+      await waitUntil(() => release.length === 2);
+      await settle();
+      expect(skips(), 'the update reads the next flows too').to.deep.equal([
+        '50+50',
+        '0+100',
+      ]);
+      expect(root.querySelector('.load-more')!.textContent).to.contain(
+        'Loading more flows…'
+      );
+      meet = () => {};
+      return { page: release[0], update: release[1], updated: update };
+    }
+
+    it('goes on loading after a live update replaced a page on its way', async () => {
+      const held = await updateWhileLoading();
+      held.update();
+      await held.updated;
+      held.page();
+      await settle();
+      expect(names().length).to.be.at.least(100);
+      await toEnd();
+      expect(names()).to.deep.equal(fleet.map((flow) => flow.name));
+    });
+
+    it('goes on loading after that live update failed', async () => {
+      const held = await updateWhileLoading();
+      held.update(Response.json({}, { status: 500 }));
+      await held.updated;
+      held.page();
+      await toEnd();
+      expect(names()).to.deep.equal(fleet.map((flow) => flow.name));
+    });
+
+    it('asks again when a live update reordered the flows meanwhile', async () => {
+      await mount(51);
+      let releaseUpdate!: () => void;
+      let releasePage!: () => void;
+      meet = (url) => {
+        if (url.searchParams.get('skip') === '0')
+          return new Promise<void>((resolve) => (releaseUpdate = resolve));
+        // The server answers from the order before the run.
+        const before = flowListResponse(fleet, url);
+        return new Promise((resolve) => (releasePage = () => resolve(before)));
+      };
+      const update = el['refreshSummaryStats']();
+      const more = el['loadMoreFlows']();
+      await waitUntil(() => releaseUpdate && releasePage);
+      meet = () => {};
+      // A run moves the last flow to the top, and another one to its place.
+      fleet[50] = {
+        ...fleet[50],
+        execution_stats: {
+          ...fleet[50].execution_stats,
+          last_run_at: '2026-01-02T00:00:00' as never,
+        },
+      };
+      releaseUpdate();
+      await update;
+      releasePage();
+      await more;
+      await toEnd();
+      expect(names()).to.have.length(51);
+      expect(names()).to.include('Example flow 0049');
     });
 
     it('starts a change of range from the first flows', async () => {

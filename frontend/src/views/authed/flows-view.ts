@@ -69,7 +69,11 @@ import {
 import { ConsoleStatus } from '../../controllers/console-status';
 import { NearEnd } from '../../controllers/near-end';
 import { WindowedRows } from '../../controllers/windowed-rows';
-import { flowGroups } from '../../run-groups-api';
+import {
+  flowGroups,
+  type CursorList,
+  type FlowGroup,
+} from '../../run-groups-api';
 import { tableScrollStyles } from '../../styles/table-scroll';
 import { flowAmount, flowPrice } from './flow-price';
 import {
@@ -1753,12 +1757,27 @@ export class FlowsView extends LitElement {
    */
   private async readFlows(): Promise<FlowRows> {
     const same = this.rowsCurrent;
-    // A page on its way was asked for the rows that this read replaces.
-    const more = this.loadingMoreFlows ? FLOW_PAGE_SIZE : 0;
+    // A page on its way was asked for the rows that this read replaces, so
+    // this read brings it instead. Until then no other read may ask for it.
+    const more = same && this.loadingMoreFlows;
     this.dropMoreRead();
-    const wanted = same
-      ? Math.max(FLOW_PAGE_SIZE, this.flows.length + more)
-      : FLOW_PAGE_SIZE;
+    const read = this.moreFlowsRead;
+    this.loadingMoreFlows = more;
+    try {
+      return await this.readRows(
+        same
+          ? Math.max(
+              FLOW_PAGE_SIZE,
+              this.flows.length + (more ? FLOW_PAGE_SIZE : 0)
+            )
+          : FLOW_PAGE_SIZE
+      );
+    } finally {
+      if (read === this.moreFlowsRead) this.loadingMoreFlows = false;
+    }
+  }
+
+  private async readRows(wanted: number): Promise<FlowRows> {
     const { signal } = this.summaryReads;
     const query = (this.askedQuery = this.queryKey);
     const filters = this.filterKey;
@@ -1804,6 +1823,7 @@ export class FlowsView extends LitElement {
   private loadMoreFlows = async (): Promise<void> => {
     if (this.loadingMoreFlows || !this.hasMoreFlows) return;
     const read = ++this.moreFlowsRead;
+    const { flows } = this;
     this.loadingMoreFlows = true;
     this.moreFlowsFailed = false;
     const scope = getConsoleSnapshotScope(['view_flows']);
@@ -1811,7 +1831,7 @@ export class FlowsView extends LitElement {
       const page = await getFlowSummaryPage({
         ...this.listFilters(this.loadedSince),
         sort: this.serverSort,
-        skip: this.flows.length,
+        skip: flows.length,
         limit: FLOW_PAGE_SIZE,
         signal: this.summaryReads.signal,
       });
@@ -1821,7 +1841,8 @@ export class FlowsView extends LitElement {
         .filter((flow) => !known.has(flow.id))
         .map(flowSummaryRow);
       if (!this.canViewCost) withholdFlowUsage(added);
-      this.moreFlowsEnded = !added.length;
+      // Rows that changed meanwhile can hold this page; the next one may not.
+      this.moreFlowsEnded = !added.length && flows === this.flows;
       this.matched = page.total;
       this.flows = [...this.flows, ...added];
       this.noteTypes();
@@ -1898,13 +1919,24 @@ export class FlowsView extends LitElement {
     if (this.paged || this.accountFlows <= this.flows.length) return;
     const { connection } = this;
     try {
-      const { items } = await flowGroups('preset', {}, null, 100);
-      if (connection !== this.connection) return;
-      this.noteTypes(
-        items.map(({ key, label }) =>
-          key === 'none' ? ['custom', 'Custom flow'] : [key, label]
-        )
-      );
+      let cursor: string | null = null;
+      do {
+        const page: CursorList<FlowGroup> = await flowGroups(
+          'preset',
+          {},
+          cursor,
+          100
+        );
+        if (connection !== this.connection) return;
+        this.noteTypes(
+          page.items.map(({ key, label }) =>
+            key === 'none' ? ['custom', 'Custom flow'] : [key, label]
+          )
+        );
+        // An empty page or a cursor that does not move ends the walk.
+        const next: string | null = page.next_cursor;
+        cursor = page.items.length && next !== cursor ? next : null;
+      } while (cursor);
     } catch (error) {
       console.error('Failed to load flow types:', error);
     }
