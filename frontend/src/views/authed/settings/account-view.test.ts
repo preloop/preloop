@@ -147,7 +147,7 @@ describe('AccountView', () => {
                 ? {
                     plan_id: 'plan-pro',
                     status: 'active',
-                    current_period_end: '2026-12-31T00:00:00Z',
+                    current_period_end: '2099-12-31T00:00:00Z',
                   }
                 : opts.subscription,
             plan:
@@ -1335,7 +1335,7 @@ describe('AccountView', () => {
       subscription: {
         plan_id: 'teams',
         status: 'active',
-        current_period_end: '2026-12-31T00:00:00Z',
+        current_period_end: '2099-12-31T00:00:00Z',
       },
       summaryPlan: { id: 'teams', name: 'Legacy Teams', features: {} },
       effectivePlan: { id: 'teams', name: 'Legacy Teams' },
