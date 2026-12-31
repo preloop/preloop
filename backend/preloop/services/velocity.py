@@ -204,9 +204,16 @@ def build_report(
     runs: dict[str, list[CiRun]],
     end: datetime,
     group: Grouping,
+    *,
+    linked_only: bool = False,
 ) -> list[Row]:
     """Compare two complete weeks without attributing repository CI to people."""
+    # Resolve before restricting volumes. Dropping one candidate must never
+    # turn a conflicting reference into a unique match.
     links = _links(issues, pulls)
+    if linked_only:
+        linked_ids = set(links.values())
+        issues = [issue for issue in issues if issue["id"] in linked_ids]
     members: dict[str, dict[str, Row]] = defaultdict(dict)
     changes: dict[str, list[Row]] = defaultdict(list)
     pipelines: dict[str, list[tuple[str, CiRun]]] = defaultdict(list)
@@ -335,26 +342,30 @@ async def collect(
                 warnings.append(f"{repo} reached the pull request page limit.")
         except (HTTPException, TrackerError, httpx.HTTPError, TimeoutError, ValueError):
             warnings.append(f"{repo} pull request collection failed.")
+        if group not in {"codebase", "repository"}:
+            continue
         adapter = _adapter(client, budget)
         if adapter:
             try:
                 scan = await asyncio.wait_for(
                     adapter.scan(repo, since, max_runs=500, branches=()), 45
                 )
-                runs[repo] = scan.runs
+                runs[repo] = [run for run in scan.runs if since <= run.created_at < end]
                 if scan.partial:
                     warnings.append(f"{repo} CI coverage is partial.")
             except (BudgetExhaustedError, ProviderError, httpx.HTTPError, TimeoutError):
                 warnings.append(f"{repo} CI is unavailable.")
-    if repository:
-        linked = set(_links(list(tickets.values()), list(pulls.values())).values())
-        tickets = {uid: t for uid, t in tickets.items() if uid in linked}
     return {
         "groups": build_report(
-            list(tickets.values()), list(pulls.values()), runs, end, group
+            list(tickets.values()),
+            list(pulls.values()),
+            runs,
+            end,
+            group,
+            linked_only=bool(repository),
         ),
         "warnings": warnings,
         "has_issues": bool(tickets),
         "has_forge": loaded > 0,
-        "has_ci": bool(runs),
+        "has_ci": any(runs.values()),
     }

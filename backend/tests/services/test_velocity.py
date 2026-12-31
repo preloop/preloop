@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from preloop.models import models
 from preloop.models.crud import velocity
-from preloop.services.velocity import build_report, read_pulls
+from preloop.services.velocity import Grouping, build_report, read_pulls
 
 END = datetime(2026, 12, 28, tzinfo=UTC)
 
@@ -259,3 +259,57 @@ async def test_ci_survives_pr_outage(
     data = await collect(db_session, test_user, END, "codebase")
     scan.assert_awaited_once()
     assert data["warnings"] and not data["has_forge"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("group", ["team", "person", "codebase", "repository"])
+@pytest.mark.parametrize("unique", [True, False])
+async def test_scoped_collection(
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+    group: Grouping,
+    unique: bool,
+) -> None:
+    """Preserve conflicts, distinguish zero linked issues and skip unused CI."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+    from preloop.services.velocity import collect
+
+    projects = [
+        SimpleNamespace(
+            id=uuid4(),
+            slug="example/api",
+            organization_id=uuid4(),
+            organization=SimpleNamespace(tracker=SimpleNamespace(tracker_type=kind)),
+        )
+        for kind in ("linear", "github")
+    ]
+    monkeypatch.setattr(velocity, "projects", lambda *_: projects)
+    monkeypatch.setattr(
+        velocity, "issues", lambda *_: [ticket("API-1"), ticket("API-2")]
+    )
+    monkeypatch.setattr("preloop.services.delivery_schedule.permitted", lambda *_: True)
+    items = [pull(1, title="API-1 API-2")]
+    if unique:
+        items.append(pull(2, title="API-1"))
+    client = SimpleNamespace(
+        tracker_type="github",
+        list_pull_requests=AsyncMock(return_value={"items": items, "has_more": False}),
+    )
+    monkeypatch.setattr(
+        "preloop.api.common.get_tracker_client", AsyncMock(return_value=client)
+    )
+    scan = AsyncMock(return_value=SimpleNamespace(runs=[], partial=False))
+    adapter = Mock(return_value=SimpleNamespace(scan=scan))
+    monkeypatch.setattr("preloop.services.ci_health.tool._adapter", adapter)
+    data = await collect(db_session, test_user, END, group, "example/api")
+    if group in {"team", "person"}:
+        adapter.assert_not_called()
+    else:
+        scan.assert_awaited_once()
+    groups = data["groups"]
+    assert sum(len(g["weeks"][0]["unlinked"]) for g in groups) == 1
+    assert sum(len(g["issues"]) for g in groups) == int(unique)
+    assert data["has_issues"]
+    assert not data["has_ci"]
