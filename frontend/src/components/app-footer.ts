@@ -265,6 +265,7 @@ export class AppFooter extends LitElement {
           </div>
           <div class="footer-groups">
             ${this._renderGroup('Product', productLinks)}
+            ${this._renderGroup('Use cases', saas ? (config.use_cases ?? []) : [])}
             ${this._renderGroup('Company', companyLinks)}
             ${this._renderGroup('Account', accountLinks)}
             ${this._renderGroup('Regulations', regulationLinks)}

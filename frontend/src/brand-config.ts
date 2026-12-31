@@ -349,6 +349,9 @@ export interface BrandRuntimeConfig {
    * footer "Compare" block. Optional for the same reason as above.
    */
   vs_pages?: RegulationNavLink[];
+  use_cases?: Array<
+    RegulationNavLink & { title: string; description: string; preview?: string }
+  >;
   /**
    * Public markdown pages discovered at build time from
    * `content/<brand>/*.md` and `content/<brand>/resources/*.md`. EE adds

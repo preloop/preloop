@@ -387,6 +387,14 @@ server {
         try_files /vs/$1.html /index.html;
     }
 
+    location = /use-cases/ {
+        try_files /use-cases.html /index.html;
+    }
+
+    location ~ ^/use-cases/([a-z0-9][a-z0-9-]*)/?$ {
+        try_files /use-cases/$1.html /index.html;
+    }
+
     # Long-form resource pages (/resources/<slug>): same prerender-first serving.
     location ~ ^/resources/([a-z0-9][a-z0-9-]*)/?$ {
         try_files /resources/$1.html /index.html;

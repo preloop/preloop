@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'vite';
@@ -179,6 +179,35 @@ test('the public MCP logo serves the instance brand as a square PNG', async () =
         await site.close();
       }
     }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('use cases ship as crawlable links and nested SaaS pages', async () => {
+  const { discover_static_markdown_pages: discover } =
+    await server.ssrLoadModule('/vite-plugin-brand.ts');
+  const { get_route_from_filename, get_meta_for_route } =
+    await server.ssrLoadModule('/src/brand-seo.ts');
+  const dir = await mkdtemp(join(tmpdir(), 'use-cases-'));
+  const entry = {
+    href: '/use-cases/fintech',
+    title: 'Review a refund',
+    label: 'Payments & banking',
+    description: 'Check the charge before issuing a refund.',
+  };
+  const config = { ...brand({}), use_cases: [entry] };
+  try {
+    await mkdir(join(dir, 'example', 'use-cases'), { recursive: true });
+    await writeFile(join(dir, 'example/use-cases/fintech.md'), '# Refunds');
+    assert.deepEqual(discover(dir, 'example', 'saas'), [
+      { path: entry.href, src: '/content/use-cases/fintech.md' },
+    ]);
+    assert.deepEqual(discover(dir, 'example', 'selfhosted'), []);
+    const html = await render('/', config, 'example', dir);
+    assert.ok(html.includes('href="/use-cases/fintech">Payments &amp; banking'));
+    assert.equal(get_route_from_filename('dist/use-cases/fintech.html'), entry.href);
+    assert.equal(get_meta_for_route(entry.href, config).description, entry.description);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
