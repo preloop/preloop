@@ -10498,7 +10498,11 @@ class OpenAIGatewayService:
         # Allow only the normalized tools left after gateway filtering.
         if (
             supports_ambient
-            and kwargs["model"] == "bedrock/converse/global.amazon.ergo-1.0"
+            and kwargs["model"]
+            in {
+                "bedrock/converse/global.amazon.ergo-1.0",
+                "bedrock/converse/us.amazon.ergo-1.0",
+            }
             and kwargs.get("tools")
         ):
             if kwargs.get("tool_choice") == "none":

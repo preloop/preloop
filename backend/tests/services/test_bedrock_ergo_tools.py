@@ -16,9 +16,10 @@ from preloop.services.subject_governance import (
 )
 
 
+@pytest.mark.parametrize("profile", ["global.amazon.ergo-1.0", "us.amazon.ergo-1.0"])
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize("choice", [None, "auto", "required", "none"])
-def test_ergo_converse_tools(stream: bool, choice: str | None) -> None:
+def test_ergo_converse_tools(profile: str, stream: bool, choice: str | None) -> None:
     """Capture the serialized request after LiteLLM parameter filtering."""
     service = OpenAIGatewayService(
         MagicMock(),
@@ -32,7 +33,7 @@ def test_ergo_converse_tools(stream: bool, choice: str | None) -> None:
     )
     model = SimpleNamespace(
         provider_name="bedrock",
-        model_identifier="global.amazon.ergo-1.0",
+        model_identifier=profile,
         api_endpoint=None,
         meta_data={"provider_runtime": {"region": "eu-central-1"}},
     )
@@ -100,7 +101,7 @@ def test_ergo_converse_tools(stream: bool, choice: str | None) -> None:
             response.completion_stream.close()
     transport.assert_called_once()
     request = transport.call_args.args[0]
-    assert request.url.path == "/model/global.amazon.ergo-1.0/" + (
+    assert request.url.path == f"/model/{profile}/" + (
         "converse-stream" if stream else "converse"
     )
     assert request.headers["Authorization"] == "Bearer synthetic-key"
