@@ -33,11 +33,6 @@ EVENT_TYPE_ALIASES: Dict[str, Tuple[str, ...]] = {
 # trigger condition on these must be read as "this event carried label X",
 # not as "the issue currently has label X"; otherwise every later label on
 # an already-qualifying object matches again.
-#
-# GitHub's ``pull_request.labeled`` has no normalized name of its own today
-# (it stays ``pull_request_opened``), so callers also check the raw
-# ``action``. The two forward-looking names below cost nothing and stop the
-# same defect from reappearing when those actions are normalized.
 LABEL_CHANGE_EVENT_TYPES: frozenset = frozenset(
     {
         "issue_labeled",
@@ -269,11 +264,24 @@ GITLAB_EVENT_MAP: Dict[str, str] = {
     "Release Hook": "release",
 }
 
+# Unrecognized actions keep the raw event type. In particular, never infer
+# an open or a head update from an arbitrary action name.
+_GITHUB_PR_ACTIONS = {
+    "opened": "pull_request_opened",
+    "edited": "pull_request_updated",
+    "synchronize": "pull_request_updated",
+    "reopened": "pull_request_reopened",
+    "review_requested": "pull_request_review_requested",
+    "ready_for_review": "pull_request_ready_for_review",
+    "labeled": "pull_request_labeled",
+    "unlabeled": "pull_request_unlabeled",
+}
+
 # Mapping of GitHub webhook events to normalized event types
 GITHUB_EVENT_MAP: Dict[str, str] = {
     "issues": "issue_opened",
     "issue_comment": "comment_created",
-    "pull_request": "pull_request_opened",
+    "pull_request": "pull_request",
     "push": "push",
     "release": "release",
     "deployment_status": "deployment",
@@ -482,27 +490,14 @@ def normalize_event_type(
                         normalized = "issue_assigned"
                     elif action == "unassigned":
                         normalized = "issue_unassigned"
-                elif normalized == "pull_request_opened":
-                    if action == "opened":
-                        pass  # Keep as pull_request_opened
-                    elif action == "edited":
-                        # Title, description, or base branch changed
-                        normalized = "pull_request_updated"
-                    elif action == "synchronize":
-                        # New commits pushed to the PR - also treated as "updated"
-                        # This matches user expectation that "PR Updated" includes new commits
-                        normalized = "pull_request_updated"
-                    elif action == "closed":
+                elif normalized == "pull_request" and isinstance(action, str):
+                    if action == "closed":
                         if payload.get("pull_request", {}).get("merged"):
                             normalized = "pull_request_merged"
                         else:
                             normalized = "pull_request_closed"
-                    elif action == "reopened":
-                        normalized = "pull_request_reopened"
-                    elif action == "review_requested":
-                        normalized = "pull_request_review_requested"
-                    elif action == "ready_for_review":
-                        normalized = "pull_request_ready_for_review"
+                    else:
+                        normalized = _GITHUB_PR_ACTIONS.get(action, raw_event_type)
                 elif normalized == "comment_created":
                     if action == "created":
                         pass  # Keep as comment_created

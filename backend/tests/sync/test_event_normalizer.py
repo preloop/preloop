@@ -89,12 +89,38 @@ class TestEventNormalization:
         normalized = normalize_event_type("github", "issues", GITHUB_ISSUE_CLOSED)
         assert normalized == "issue_closed"
 
-    def test_github_pull_request_normalization(self):
-        """Test GitHub 'pull_request' normalizes to 'pull_request_opened'."""
-        normalized = normalize_event_type(
-            "github", "pull_request", {"action": "opened"}
-        )
-        assert normalized == "pull_request_opened"
+    @pytest.mark.parametrize(
+        ("action", "expected"),
+        [
+            ("opened", "pull_request_opened"),
+            ("reopened", "pull_request_reopened"),
+            ("edited", "pull_request_updated"),
+            ("synchronize", "pull_request_updated"),
+            ("review_requested", "pull_request_review_requested"),
+            ("ready_for_review", "pull_request_ready_for_review"),
+            ("labeled", "pull_request_labeled"),
+            ("unlabeled", "pull_request_unlabeled"),
+            ("assigned", "pull_request"),
+            ("unassigned", "pull_request"),
+            ("review_request_removed", "pull_request"),
+            ("converted_to_draft", "pull_request"),
+            ("future_action", "pull_request"),
+            ("updated", "pull_request"),
+            ("", "pull_request"),
+            (None, "pull_request"),
+        ],
+    )
+    def test_github_pull_request_normalization(
+        self, action: str | None, expected: str
+    ) -> None:
+        """Only explicit GitHub actions select a specific PR trigger."""
+        payload = {"action": action, "pull_request": {}}
+        assert normalize_event_type("github", "pull_request", payload) == expected
+
+    @pytest.mark.parametrize("payload", [None, {}, {"pull_request": {}}])
+    def test_github_pull_request_without_action(self, payload: dict | None) -> None:
+        """An incomplete delivery cannot establish that the PR was opened."""
+        assert normalize_event_type("github", "pull_request", payload) == "pull_request"
 
     def test_jira_issue_created_normalization(self):
         """Test Jira 'jira:issue_created' normalizes to 'issue_opened'."""

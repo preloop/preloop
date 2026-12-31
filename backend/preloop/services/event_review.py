@@ -316,6 +316,14 @@ def _mapping(value: Any) -> dict[str, Any] | None:
     return dict(value) if isinstance(value, Mapping) else None
 
 
+def is_fork_review_label(payload: Mapping[str, Any]) -> bool:
+    """Identify a review request by label, pending live fork and permission checks."""
+    return (
+        payload.get("action") == "labeled"
+        and (_mapping(payload.get("label")) or {}).get("name") == FORK_REVIEW_LABEL
+    )
+
+
 def _same_repository(repo: Any, identifier: str, slug: str) -> bool:
     """Whether a provider repo object is the bound repository."""
     if not isinstance(repo, Mapping):
@@ -368,10 +376,7 @@ async def build_event_review_binding(
         return EventReviewDecision(binding=None)
     payload = _mapping(event_data.get("payload")) or {}
     action = payload.get("action")
-    labeled = (
-        action == "labeled"
-        and (_mapping(payload.get("label")) or {}).get("name") == FORK_REVIEW_LABEL
-    )
+    labeled = is_fork_review_label(payload)
     if action not in EVENT_REVIEW_ACTIONS and not labeled:
         return _skip("action_not_allowlisted")
     if str(getattr(flow, "trigger_event_source", "") or "") != str(

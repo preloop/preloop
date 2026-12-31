@@ -9,6 +9,7 @@ import yaml
 from sqlalchemy.orm import Session
 
 from preloop.services.flow_trigger_service import FlowTriggerService
+from preloop.sync.event_normalizer import normalize_event_type
 
 pytestmark = pytest.mark.asyncio
 
@@ -1538,6 +1539,25 @@ class TestIsPreloopTriggeredEvent:
         assert flow_trigger_service._is_preloop_triggered_event(event) is True
 
     # -- Bot-opened PR events: MUST pass (the fix for #306/#307) --
+
+    @pytest.mark.parametrize(
+        "action", ["labeled", "unlabeled", "assigned", "converted_to_draft", "unknown"]
+    )
+    def test_github_bot_pr_metadata_is_guarded(
+        self, flow_trigger_service: FlowTriggerService, action: str
+    ) -> None:
+        """PR metadata changes by the bot must pass through the loop guard."""
+        payload = {
+            "action": action,
+            "sender": {"login": "preloop[bot]"},
+            "label": {"name": "preloop-review"},
+        }
+        event = {
+            "source": "github",
+            "type": normalize_event_type("github", "pull_request", payload),
+            "payload": payload,
+        }
+        assert flow_trigger_service._is_preloop_triggered_event(event)
 
     def test_github_bot_pr_opened_passes(self, flow_trigger_service):
         """PR opened by the Preloop App is an intentional action, not a
