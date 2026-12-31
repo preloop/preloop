@@ -714,28 +714,29 @@ prompt_template: |
   | LOW only                | approve          | Only minor suggestions remain          |
   | No active issues        | approve          | No blocking findings remain            |
 
+  On GitLab a comment does not clear a vote. If the verdict would be approve
+  and Step 1.1 reports `gitlab_independent_reviewer` false or null, use
+  `review_action='comment'` directly. Never attempt approval as the author.
+  Keep request_changes for blocking findings. Do not infer identity from names.
+
   **IMPORTANT: Clear Previous Change Requests When Issues Are Resolved**
 
   If Preloop previously submitted a "request_changes" review, but now:
   - All CRITICAL and HIGH issues have been addressed, resolved, or dismissed
   - Only MEDIUM or LOW issues remain (or none at all)
 
-  Then you MUST submit an "approve" or "comment" review to CLEAR the "Changes Requested"
-  status. GitHub/GitLab show the LATEST review from each reviewer, so submitting a new
-  review replaces the old status.
+  On GitHub submit an "approve" or "comment" review to replace the old verdict.
 
   **Step 4.2: Compose Review Body**
 
-  Use a BRIEF review body (this appears in the GitHub review); the detailed
-  summary lives in the Phase 6 comment. Pick one:
-  - Approving after previous issues were resolved:
-    `**Preloop review complete.** All previously raised issues have been addressed. See the summary comment below for the full review history.`
-  - Approving with only minor (LOW) suggestions:
-    `**Preloop review complete.** A few minor suggestions below. See the summary comment for details.`
-  - Commenting (MEDIUM issues only):
-    `**💬 Preloop has suggestions for this PR.** Some improvements are recommended. See the summary comment for details.`
-  - Requesting changes (CRITICAL/HIGH issues):
-    `**Preloop has reviewed this PR.** See the pinned summary comment below for the full review details and issue tracker.`
+  State a concrete assessment of this revision in one brief sentence.
+  Never announce completion or point to a later summary. Phase 6 may be held
+  or fail. Do not post a separate notice or copy the summary into the verdict.
+
+  On GitLab omit `review_body` for approval or when submitting file findings.
+  Otherwise provide a substantive assessment (a specific check result or
+  blocking reason). A comment without findings needs actual review content.
+  Use only the triggering MR URL for every write, never a same-number issue.
 
   On Azure DevOps, the review body updates the single summary thread; do not
   also post a separate review notice. Phase 6 updates that same marked summary.
@@ -744,8 +745,9 @@ prompt_template: |
   are only cast when the tracker's "cast the token owner's vote" setting is on.
 
   Include `<!-- preloop-review:reviewed-sha:{FULL_40_CHAR_SHA_OF_REVIEWED_HEAD} -->`
-  in `review_body` and every file finding body. Azure DevOps uses this to anchor
-  to the reviewed iteration even if a new push arrives during publication.
+  in `review_body` and every file finding body when present. Azure DevOps uses
+  this to anchor to the reviewed iteration even if a new push arrives during
+  publication.
 
   **Step 4.3: Prepare Inline Review Comments**
 
@@ -798,7 +800,8 @@ prompt_template: |
   On GitLab, if the tool explicitly says no approval or comments were posted
   because the connected user is the author or either ID is unknown, do not
   retry approval. Submit the findings once with `review_action='comment'` and
-  a neutral body. On confirmation, use "💬 Comment only" in Phase 6 and
+  the Step 4.2 body rules. For either independence fallback, on confirmation
+  use "💬 Comment only" in Phase 6 and
   review_action "comment" in Step 8.2. Explain that independent GitLab approval
   is still needed. Never use this fallback on permission errors, timeouts or
   uncertain delivery. Report those as blockers without replaying the call.
@@ -808,7 +811,7 @@ prompt_template: |
   Use `update_pull_request` with:
   - `pull_request`: {{trigger_event.payload.object_attributes.url}}
   - `review_action`: "approve" | "request_changes" | "comment"
-  - `review_body`: The review summary from Step 4.2
+  - `review_body`: The assessment from Step 4.2, when required
   - `review_comments`: The inline comments array from Step 4.3
 
   Send the verdict in a call of its own: no title, description or reaction
@@ -1015,6 +1018,11 @@ prompt_template: |
   previous summary, and update the marker to the new HEAD SHA.
 
   **Step 6.4: Create or Update Summary Comment**
+
+  Wait for confirmation before reporting success. If the summary is held,
+  denied or unconfirmed, never announce completion or bypass the hold with
+  another tool. Report the blocker in Step 8.2 with status "error" if delivery
+  remains unconfirmed. Keep the actual Phase 4 verdict and review_posted value.
 
   If an existing summary comment was found (the canonical one from Step 6.2):
   - Use `update_comment` with:

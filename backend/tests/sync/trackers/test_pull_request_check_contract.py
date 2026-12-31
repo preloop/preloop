@@ -88,7 +88,12 @@ async def test_partial_or_unavailable_checks_are_not_success(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("pipeline_sha", [HEAD, "stale"])
-async def test_gitlab_mapper_reads_current_head_pipeline(pipeline_sha: str) -> None:
+@pytest.mark.parametrize(
+    ("actor", "independent"), [("007", False), (8, True), (None, None)]
+)
+async def test_gitlab_mapper_reads_current_head_pipeline(
+    pipeline_sha: str, actor: str | int | None, independent: bool | None
+) -> None:
     from types import SimpleNamespace
     from unittest.mock import MagicMock
     from preloop.sync.trackers.gitlab import GitLabTracker
@@ -97,6 +102,7 @@ async def test_gitlab_mapper_reads_current_head_pipeline(pipeline_sha: str) -> N
         "test", "token", {"project_id": "1"}, initialize_client=False
     )
     tracker.gl = MagicMock()
+    tracker.gl.user.id = actor
     project = MagicMock()
     mr = SimpleNamespace(
         id=1,
@@ -104,7 +110,7 @@ async def test_gitlab_mapper_reads_current_head_pipeline(pipeline_sha: str) -> N
         title="Fix",
         description="",
         state="merged",
-        author={"username": "dev"},
+        author={"username": "dev", "id": 7},
         web_url="https://gitlab.com/acme/app/-/merge_requests/1",
         source_branch="fix",
         target_branch="main",
@@ -119,6 +125,7 @@ async def test_gitlab_mapper_reads_current_head_pipeline(pipeline_sha: str) -> N
     )
     tracker._make_request = AsyncMock(side_effect=[project, mr, [], {"changes": []}])
     raw = await tracker.get_merge_request("1")
+    assert raw["gitlab_independent_reviewer"] is independent
     assert raw["head_sha"] == HEAD
     assert raw["merge_commit_sha"] == MERGE
     assert check_conclusion(raw) == ("success" if pipeline_sha == HEAD else "unknown")
