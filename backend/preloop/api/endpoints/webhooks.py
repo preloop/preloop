@@ -325,7 +325,9 @@ async def receive_webhook(
                 if not tracker.is_active:
                     return {"status": "ignored"}
                 # A delivery is only a wake-up. Never import unscoped payloads.
-                plan.queue_task("poll_tracker_on_demand", str(tracker.id))
+                plan.queue_task(
+                    "poll_tracker_on_demand", str(tracker.id), force_update=False
+                )
                 return {"status": "queued"}
             if tracker_type.lower() == "jira":
                 return _prepare_shared_jira_webhook(

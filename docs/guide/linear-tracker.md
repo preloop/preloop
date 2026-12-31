@@ -18,9 +18,14 @@ For faster updates, edit the saved tracker and expand **Optional signed
 webhook**. In Linear's webhook settings, add the displayed HTTPS URL and
 subscribe to issue and attachment events for the selected teams. Copy the
 signing secret into the tracker and save. Use a unique secret per tracker.
-Preloop verifies the raw body and signed timestamp before requesting a fresh
+Preloop verifies the raw body and signed timestamp before requesting an incremental
 scan with the tracker's own scope. Keep the server clock synchronized. Polling
 continues if delivery fails.
 
 The tracker reads the latest issue state. It does not import historical
 state transitions or remove local rows when an issue is permanently deleted.
+
+For issue lookup, use the key after sync. Shared lookup cannot fetch missing
+Linear issues on demand or resolve Linear issue URLs. A team key alone does
+not identify a selected project or workspace. If an issue is missing, check
+the team and project selection and use **Sync**.

@@ -1,3 +1,4 @@
+import { confirmScriptReplacement, scriptLimit } from './script-preset';
 import { canReviewToolRule } from '../utils/rule-authority';
 import { LitElement, css, html, nothing, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
@@ -8,9 +9,18 @@ import type { ConsoleSession } from '../console-session';
 import type { EditorSession } from '../utils/editor-session';
 import {
   saveSuggestedRules,
+  ShadowedPresetError,
+  type BlanketRemovals,
   suggestServerRules,
   type CodePreset,
 } from '../api';
+
+const scriptConditions = new Map([
+  ['code.writes', 'Write or unreadable script'],
+  ['code.read_only', 'Read-only script'],
+  ['code.requests.exists(r, r.method == "DELETE")', 'Script sends DELETE'],
+  ['true', 'Every script'],
+]);
 
 const outcomes = {
   allow: 'Runs',
@@ -55,6 +65,22 @@ export class CodeRulePresets extends LitElement {
     .inspection > summary {
       font-weight: 500;
     }
+    .script-row {
+      overflow-wrap: anywhere;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      gap: 0 var(--sl-spacing-small);
+      margin-block: var(--sl-spacing-small);
+    }
+    .script-row code {
+      grid-column: 1 / -1;
+      color: var(--console-meta-color);
+      font-size: 0.92em;
+    }
+    h3 {
+      overflow-wrap: anywhere;
+      font-size: var(--console-text-body);
+    }
     .inspection li span {
       flex-shrink: 0;
     }
@@ -66,7 +92,7 @@ export class CodeRulePresets extends LitElement {
     }
     @media (pointer: coarse), (max-width: 767px) {
       .inspection summary,
-      .inspection sl-button::part(base) {
+      sl-button::part(base) {
         box-sizing: border-box;
         min-height: 44px;
         align-content: center;
@@ -249,13 +275,24 @@ export class CodeRulePresets extends LitElement {
       this.presets.includes(preset);
     try {
       if (!(await verified())) return;
-      const results = await saveSuggestedRules(
-        serverId,
-        preset.rules,
-        undefined,
-        undefined,
-        { retryAuth: false }
-      );
+      const save = (removals?: BlanketRemovals) =>
+        saveSuggestedRules(serverId, preset.rules, undefined, undefined, {
+          retryAuth: false,
+          removals,
+        });
+      let results;
+      try {
+        results = await save();
+      } catch (error) {
+        if (!(error instanceof ShadowedPresetError)) throw error;
+        if (
+          !(await verified()) ||
+          !(await confirmScriptReplacement(error.blockers)) ||
+          !(await verified())
+        )
+          return;
+        results = await save(error.blockers);
+      }
       if (!(await verified())) return;
       this.dispatchEvent(
         new CustomEvent('code-rules-added', {
@@ -312,11 +349,23 @@ export class CodeRulePresets extends LitElement {
         ? html`<sl-skeleton effect="none"></sl-skeleton>`
         : nothing;
     }
-    if (!this.session) return this.choices();
+    if (!this.session) {
+      const byTool = new Map<string, CodePreset[]>();
+      for (const preset of this.presets) {
+        const group = byTool.get(preset.tool) ?? [];
+        group.push(preset);
+        byTool.set(preset.tool, group);
+      }
+      return Array.from(
+        byTool,
+        ([tool, presets]) => html`
+          <h3>${this.heading(presets)} · ${tool}</h3>
+          ${this.choices(presets)}
+        `
+      );
+    }
     return html`<details class="inspection">
-      <summary>
-        ${this.scriptProfile ? 'Code inspection presets' : 'SQL inspection presets'}
-      </summary>
+      <summary>${this.heading(this.presets)}</summary>
       <p>
         <strong>Add</strong> saves the listed rules immediately for
         <strong>${this.toolName}</strong>. Your draft stays separate. Earlier
@@ -331,24 +380,48 @@ export class CodeRulePresets extends LitElement {
               : 'Uses the default approval route.'
         }
       </p>
-      ${this.choices()}
+      ${this.choices(this.presets)}
       ${this.confirmed ? html`<p role="status">${this.scriptProfile ? 'Saved rules verified in order.' : 'Approval and allow rules verified in order.'} Review your draft again before saving.</p>` : nothing}
       ${this.saved && this.error ? html`<sl-button size="small" @click=${this.retryCheck}>Check again</sl-button>` : nothing}
     </details>`;
   }
 
-  private choices(): unknown {
+  private isScript(presets: CodePreset[]): boolean {
+    return (
+      !!this.scriptProfile ||
+      presets.some((p) =>
+        p.rules.some((r) => r.expression?.startsWith('code.'))
+      )
+    );
+  }
+
+  private heading(presets: CodePreset[]): string {
+    return this.isScript(presets)
+      ? 'Script inspection presets'
+      : 'SQL inspection presets';
+  }
+
+  private choices(presets: CodePreset[]): unknown {
     return html`
-      ${this.presets.some((p) => p.rules.some((r) => r.expression?.startsWith('code.'))) ? html`<p>One decision covers the entire script. The provider runs it. Preloop cannot stop individual requests inside the provider.</p>` : nothing}
-      <p>Anything Preloop cannot read for certain is treated as a write.</p>
       ${
-        this.presets.some((p) => p.rules.some((r) => r.enable_fetch_inspection))
+        this.isScript(presets)
+          ? html`<p>
+                One decision covers the entire script. The provider runs it.
+                Preloop cannot stop individual requests inside the provider.
+              </p>
+              <p>${scriptLimit}</p>`
+          : html`<p>
+              Anything Preloop cannot read for certain is treated as a write.
+            </p>`
+      }
+      ${
+        presets.some((p) => p.rules.some((r) => r.enable_fetch_inspection))
           ? html`<p>
               Adding a preset enables JavaScript fetch inspection on this tool.
             </p>`
           : nothing
       }
-      ${this.presets.map(
+      ${presets.map(
         (preset) =>
           html`<section>
             <header>
@@ -377,7 +450,18 @@ export class CodeRulePresets extends LitElement {
                   : nothing
             }
             <ul>
-              ${preset.rules.map((r) => html`<li><code>${r.expression}</code> ${outcomes[r.action]}</li>`)}
+              ${preset.rules.map((r) => {
+                const label = scriptConditions.get(r.expression ?? '');
+                return label
+                  ? html`<li class="script-row">
+                      <span>${label}</span>
+                      <strong>${outcomes[r.action]}</strong>
+                      <code>${r.expression}</code>
+                    </li>`
+                  : html`<li>
+                      <code>${r.expression}</code> ${outcomes[r.action]}
+                    </li>`;
+              })}
             </ul>
             <details>
               <summary>Example calls for ${preset.tool}</summary>

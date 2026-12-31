@@ -1017,6 +1017,8 @@ async def scan_tracker(
     force_update: bool = False,
     since: Optional[datetime.datetime] = None,
     verbose: bool = False,
+    *,
+    bypass_cooldown: bool = False,
 ) -> Dict[str, Any]:
     """Scan a single tracker."""
     # Store tracker info before any operations that might fail
@@ -1053,6 +1055,7 @@ async def scan_tracker(
                 and org.last_polling_update
                 and (now - org.last_polling_update) < RECHECK_PROJECT_WEBHOOK_INTERVAL
                 and not force_update
+                and not bypass_cooldown
             ):
                 stats["organizations"]["skipped_webhook"] += 1
                 continue
@@ -1060,6 +1063,7 @@ async def scan_tracker(
                 org.last_polling_update
                 and (now - org.last_polling_update) < POLLING_THRESHOLD
                 and not force_update
+                and not bypass_cooldown
             ):
                 stats["organizations"]["skipped_polling"] += 1
                 continue

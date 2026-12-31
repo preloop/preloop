@@ -26,11 +26,12 @@ import json
 import logging
 import re
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple, cast
 
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 from sqlalchemy.orm import Session
 
 from preloop.models import models
@@ -85,6 +86,17 @@ logger = logging.getLogger(__name__)
 
 #: First match wins; this is the order suggested rules are saved in.
 _ORDER = {"deny": 0, "require_approval": 1, "allow": 2}
+
+# Preview and save must agree on exactly which ordered steps form a preset.
+_SCRIPT_READS: tuple[tuple[str, Action], ...] = (
+    ("code.writes", "require_approval"),
+    ("code.read_only", "allow"),
+)
+_SCRIPT_ASK: tuple[tuple[str, Action], ...] = (("true", "require_approval"),)
+_SCRIPT_NO_DELETE: tuple[tuple[str, Action], ...] = (
+    ('code.requests.exists(r, r.method == "DELETE")', "deny"),
+    *_SCRIPT_READS,
+)
 
 OTHERWISE_WITH_EXISTING = (
     "Everything else follows your existing rules, or runs if none apply."
@@ -906,13 +918,10 @@ class RuleSuggestionService:
             )
             opt_in = profile is None
             profile = profile or Profile(argument=arg)
-            writes = ("code.writes", "require_approval")
-            reads = ("code.read_only", "allow")
-            deletes = ('code.requests.exists(r, r.method == "DELETE")', "deny")
             for title, conditions in (
-                ("Reads run, writes need approval", [writes, reads]),
-                ("Every call needs approval", [("true", "require_approval")]),
-                ("Deny deletes, approve other writes", [deletes, writes, reads]),
+                ("Inspect scripts on this tool", _SCRIPT_READS),
+                ("Every call needs approval", _SCRIPT_ASK),
+                ("Deny deletes, approve other writes", _SCRIPT_NO_DELETE),
             ):
                 rules = [
                     SuggestedRule(
@@ -1635,10 +1644,85 @@ def _reads_line(
 
 
 class ExpectedRule(BaseModel):
-    """The sole every-call rule a user reviewed before a bulk edit."""
+    """Identity and decision of a rule seen in a review."""
 
     id: uuid.UUID
     action: Action
+
+
+# Only an exact, ordered inspection pair can be kept as a conditional policy.
+ExpectedPolicy = ExpectedRule | tuple[ExpectedRule, ExpectedRule] | None
+
+
+class PresetReview(BaseModel):
+    """The provider hint seen at review and the user's separate decision."""
+
+    hint: StrictBool | None
+    choice: Literal["default", "allow", "inspect"]
+
+
+class ShadowedPresetError(ValueError):
+    """An earlier every-call rule would prevent script inspection."""
+
+    def __init__(self, blockers: dict[str, list[ExpectedRule]]) -> None:
+        super().__init__("Every-call rules take priority over script inspection.")
+        self.blockers = blockers
+
+
+def _steps(rules: Sequence[DraftRule]) -> tuple[tuple[str | None, Action], ...]:
+    """Return the ordered conditions and actions, ignoring client-supplied prose."""
+    return tuple((r.expression, r.action) for r in rules)
+
+
+def _check_preset_choices(
+    server: InventoryServer,
+    grouped: dict[str, list[DraftRule]],
+    review: dict[str, PresetReview] | None,
+) -> None:
+    """Validate the exact reviewed hints and the rules each choice permits.
+
+    Args:
+        server: Current inventory under the discovery lock.
+        grouped: Submitted rules in order for each selected tool.
+        review: Complete review, or None for legacy hint-only clients.
+
+    Raises:
+        ValueError: A hint changed or the submitted actions differ from the review.
+    """
+    changed = "The server's read-only hints changed. Refresh tools and review the preset again."
+    if review is not None and review.keys() != grouped.keys():
+        raise ValueError(changed)
+    for name, rules in grouped.items():
+        tool = server.tools[name]
+        hint = tool.read_only_hint
+        choice = "default"
+        if review is not None:
+            if review[name].hint is not hint:
+                raise ValueError(changed)
+            choice = review[name].choice
+        if choice == "inspect":
+            profile = resolve_profile(
+                server.url,
+                tool.upstream_name,
+                tool.input_schema,
+                tool.inspection_setting,
+            )
+            if (
+                _steps(rules) != _SCRIPT_READS
+                or tool.sql_setting is not None
+                or not code_argument(tool.upstream_name, tool.input_schema)
+                or any(r.enable_fetch_inspection != (profile is None) for r in rules)
+            ):
+                raise ValueError("Review script inspection for this tool again.")
+            continue
+        action = "allow" if hint is True or choice == "allow" else "require_approval"
+        if (
+            len(rules) != 1
+            or rules[0].action != action
+            or not _unconditional(rules[0])
+            or rules[0].enable_fetch_inspection
+        ):
+            raise ValueError(changed)
 
 
 class SavedRule(BaseModel):
@@ -1658,8 +1742,10 @@ def save_rules(
     server_row: Any,
     rules: Sequence[DraftRule],
     approval_workflow_id: Optional[str] = None,
-    expected_rules: Optional[Dict[str, Optional[ExpectedRule]]] = None,
+    expected_rules: Mapping[str, ExpectedPolicy] | None = None,
     read_only_preset: bool = False,
+    preset_review: dict[str, PresetReview] | None = None,
+    remove_every_call: dict[str, list[ExpectedRule]] | None = None,
 ) -> List[SavedRule]:
     """Check the chosen rules again and create them as access rules.
 
@@ -1667,9 +1753,23 @@ def save_rules(
     tool's existing rules, so the order the checks used is the order the
     evaluator sees.
 
+    Args:
+        db: Session for the atomic rule batch.
+        account_id: Account owning the tools.
+        server_row: Reviewed MCP server.
+        rules: Selected rules in preview order.
+        approval_workflow_id: Optional approval route override.
+        expected_rules: Every-call rules or inspection pairs seen before review.
+        read_only_preset: Require provider hint validation.
+        preset_review: Exact hints and explicit exceptions for all enabled tools.
+        remove_every_call: Confirmed blockers, keyed by their executor.
+
+    Returns:
+        One result per submitted rule, in decision order.
+
     Raises:
-        ValueError: A rule names something the server does not have, or its
-            condition does not parse or type-check.
+        ShadowedPresetError: An earlier rule needs explicit removal.
+        ValueError: The review is stale or a rule is invalid.
     """
     from preloop.models.crud import (
         crud_approval_workflow,
@@ -1683,18 +1783,16 @@ def save_rules(
     if server is None:
         raise ValueError("This server has no tools yet.")
     scoped = ToolInventory(servers={server.name: server})
+    grouped: dict[str, list[DraftRule]] = {}
     for rule in rules:
         problem = rule_problem(rule, server, scoped)
         if problem:
             raise ValueError(f"A rule was not saved: {problem.rstrip('.')}.")
-        if read_only_preset:
-            hints = server.tools[rule.tool].annotations
-            read = isinstance(hints, dict) and hints.get("readOnlyHint") is True
-            if rule.action != ("allow" if read else "require_approval"):
-                raise ValueError(
-                    "The server's read-only hints changed. Refresh tools and review "
-                    "the preset again."
-                )
+        grouped.setdefault(rule.tool, []).append(rule)
+    if preset_review is not None and (not read_only_preset or expected_rules is None):
+        raise ValueError("Review all enabled tools before applying the server preset.")
+    if read_only_preset:
+        _check_preset_choices(server, grouped, preset_review)
 
     workflow = None
     if approval_workflow_id:
@@ -1704,10 +1802,31 @@ def save_rules(
     if workflow is None:
         workflow = crud_approval_workflow.get_default(db, account_id=account_id)
 
+    scripts = {
+        name
+        for name, steps in grouped.items()
+        if _steps(steps) in (_SCRIPT_READS, _SCRIPT_NO_DELETE)
+    }
+    if expected_rules is None and not read_only_preset:
+        # A standalone "Every call needs approval" uses an explicit true.
+        scripts.update(
+            name
+            for name, steps in grouped.items()
+            if _steps(steps) == _SCRIPT_ASK
+            and code_argument(
+                server.tools[name].upstream_name, server.tools[name].input_schema
+            )
+        )
     if expected_rules is not None and (
-        set(expected_rules) != {rule.tool for rule in rules}
-        or len(expected_rules) != len(rules)
-        or any((rule.expression or "").strip() not in {"", "true"} for rule in rules)
+        expected_rules.keys() != grouped.keys()
+        or any(
+            (not preset_review or name not in scripts)
+            and (
+                len(steps) != 1
+                or (steps[0].expression or "").strip() not in {"", "true"}
+            )
+            for name, steps in grouped.items()
+        )
     ):
         raise ValueError("Review one every-call rule for each selected tool.")
 
@@ -1719,6 +1838,58 @@ def save_rules(
             rule.tool: server.tools[rule.tool].upstream_name for rule in rules
         },
     )
+    blockers: dict[str, list[ExpectedRule]] = {}
+    for name in scripts:
+        current = sorted(
+            configs[name].access_rules, key=lambda row: (row.priority, row.id)
+        )
+        expected = expected_rules[name] if expected_rules is not None else None
+        if isinstance(expected, tuple):
+            if (
+                len(current) != 2
+                or any(not row.is_enabled for row in current)
+                or tuple((row.condition_expression, row.action) for row in current)
+                != _SCRIPT_READS
+                or tuple(ExpectedRule(id=row.id, action=row.action) for row in current)
+                != expected
+                or any(rule.enable_fetch_inspection for rule in grouped[name])
+            ):
+                raise ValueError("Script rules changed. Review the preset again.")
+            # Both steps already exist. The normal duplicate check returns
+            # their outcomes without rewriting priority, description or route.
+            continue
+        blanket = [
+            ExpectedRule(id=row.id, action=row.action)
+            for row in current
+            if row.is_enabled
+            and (row.condition_expression or "").strip() in {"", "true"}
+        ]
+        if expected_rules is not None:
+            if len(current) != len(blanket) or blanket != (
+                [expected] if expected else []
+            ):
+                raise ValueError("Tool rules changed. Review the preset again.")
+        if _steps(grouped[name]) == _SCRIPT_ASK:
+            # Keep an existing ask and any rules behind it. Only earlier
+            # decisions can prevent it from taking effect.
+            for index, row in enumerate(blanket):
+                if row.action == "require_approval":
+                    blanket = blanket[:index]
+                    break
+        if blanket:
+            blockers[name] = blanket
+    if blockers != (remove_every_call or {}):
+        if blockers:
+            raise ShadowedPresetError(blockers)
+        raise ValueError("The every-call rule changed. Review the preset again.")
+    for name, confirmed in blockers.items():
+        for blocker in confirmed:
+            crud_tool_access_rule.stage_blanket_removal(
+                db,
+                config=configs[name],
+                rule_id=blocker.id,
+                expected_action=blocker.action,
+            )
     existing = {
         name: {
             (row.condition_expression or None, row.action)
@@ -1757,10 +1928,10 @@ def save_rules(
             status="created",
             summary=summary,
         )
-        if expected_rules is not None:
+        if expected_rules is not None and rule.tool not in scripts:
             expected = expected_rules[rule.tool]
             current = config.access_rules
-            if expected is not None and len(current) == 1:
+            if isinstance(expected, ExpectedRule) and len(current) == 1:
                 status = crud_tool_access_rule.stage_every_call_action(
                     db,
                     rule=current[0],

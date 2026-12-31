@@ -13,7 +13,9 @@ import {
   presetSnapshot,
   presetService,
   presetVerified,
-  renderReadPreset,
+  PresetSelection,
+  presetStyles,
+  type Choices,
   saveReadPreset,
 } from '../../components/read-only-preset';
 import {
@@ -824,6 +826,7 @@ export class ToolsView extends LitElement {
 
   static styles = [
     consoleDialogStyles,
+    presetStyles,
     unsafeCSS(consoleStyles),
     css`
       @media (max-width: 767px), (pointer: coarse) {
@@ -1557,11 +1560,13 @@ export class ToolsView extends LitElement {
     this.editingPolicy = null;
   }
 
+  private presetSelection = new PresetSelection();
   private review?: EditorSession;
   private reviewGeneration = 0;
 
   private _watchReview(server: MCPServer): EditorSession {
     this.review?.dispose();
+    this.presetSelection = new PresetSelection();
     this.reviewGeneration = this.toolsLoadGeneration;
     const member = this.currentUser;
     this.review = new EditorSession(async (review) => {
@@ -2431,12 +2436,19 @@ export class ToolsView extends LitElement {
       return nothing;
     const snapshot = this._presetSnapshot(current, tools);
     const reviewer = getConsoleAuthIdentity();
-    return renderReadPreset(tools, {
+    const selection = this.presetSelection;
+    return selection.render(tools, {
+      server: current.name,
+      snapshot,
+      update: () => this.requestUpdate(),
       warning: warningAlreadyShown ? nothing : this._approvalWarning(),
       cancel:
         this.presetOnly && this.accessServer ? this._cancelPreset() : nothing,
       busy: this.accessSaving || this.checkingPreset,
-      apply: () => void this._applyReadPreset(current, snapshot, reviewer),
+      apply: (choices) => {
+        if (selection === this.presetSelection)
+          void this._applyReadPreset(current, snapshot, reviewer, choices);
+      },
     });
   }
 
@@ -2506,7 +2518,8 @@ export class ToolsView extends LitElement {
   private async _applyReadPreset(
     server: MCPServer,
     snapshot: string,
-    reviewer: string | null
+    reviewer: string | null,
+    choices: Choices
   ): Promise<void> {
     const target = this.accessServer ?? this.suggestRulesFor?.server;
     const review = this.review;
@@ -2555,7 +2568,7 @@ export class ToolsView extends LitElement {
         return;
       }
       this.accessSaving = true;
-      const results = await saveReadPreset(server, tools);
+      const results = await saveReadPreset(server, tools, choices);
       await review.verified();
       if (!stillOpen()) return;
       this.presetSaved = results;
@@ -2672,7 +2685,7 @@ export class ToolsView extends LitElement {
         this.codeModeServerId === server.id && !failed
           ? !this.showInspection
             ? html`<sl-button @click=${() => (this.showInspection = true)}
-                >Review code inspection</sl-button
+                >Review script inspection</sl-button
               >`
             : enabled
                 .filter((tool) => tool.free_form_code)

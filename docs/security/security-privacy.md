@@ -8,7 +8,7 @@ This page explains what Preloop sees and stores, and how to deploy it securely.
 
 Preloop is open source under [Apache 2.0](https://github.com/preloop/preloop/blob/main/LICENSE). You can read every line that touches your data, and you can run it on your own infrastructure ([Deployment Options](#deployment-options)).
 
-**Self-hosted (open source or Enterprise):** your tool calls, model traffic and audit records stay in your network. The only thing sent to us is an optional daily version check (instance id, version, edition and instance metadata, listed in full under [Self-Hosted](#self-hosted-open-source)), and `PRELOOP_DISABLE_TELEMETRY=true` turns it off.
+**Self-hosted (open source or Enterprise):** your tool calls, model traffic and audit records stay in your network. The server and CLI make separate [version check-ins](#version-check-ins) to preloop.ai, each with its own opt-out.
 
 **Preloop Cloud:** we store your sessions to give you search, audit trails, cost reports and policy enforcement. We use them for nothing else. We do not train models on them, and we do not sell or share them. Where Preloop Cloud runs and which subprocessors handle your data: [Hosting and subprocessors](hosting.md).
 
@@ -101,7 +101,8 @@ page. The OWASP page states the same posture under
 
 - **Full control**: Deploy on your own infrastructure
 - **Your data stays yours**: tool calls, model traffic, and audit data never leave your network
-- **Telemetry is limited and opt-out**: the only phone-home is a pseudonymous daily version check-in to preloop.ai that powers the update notice. It sends a random instance id, the version, the edition and the instance metadata record. That record holds the result of the previous check-in and the time the install marker was delivered. The first successful check-in of a fresh install also carries a one-time `install_completed` marker with the installer's start and completion timestamps. When the server runs inside a CI job, every check-in also carries `ci: true` so CI runs are not counted as installs. Nothing else is sent. Set `PRELOOP_DISABLE_TELEMETRY=true` to disable it entirely: opted-out installs never phone home. See [Upgrading Preloop](../operations/upgrade.md#disabling-telemetry-internaltest-installs).
+- **Optional version check-ins**: The server checks in with preloop.ai at
+  startup and daily to power its update notice. See [Version check-ins](#version-check-ins).
 - **Docker Compose** or **Kubernetes (Helm)** deployment
 
 ```bash
@@ -119,6 +120,42 @@ See [Install the OSS Stack](../operations/installation.md).
     Contact [sales@preloop.ai](mailto:sales@preloop.ai).
 
 CEL conditions on access rules ship in OSS.
+
+## Version check-ins
+
+The server and CLI send separate POST requests to `preloop.ai`.
+
+**Server** (`/api/v1/version`). The body includes `instance_uuid` (a random
+instance ID), `version`, `edition` and `metadata`. The metadata copies the
+instance record, which can include `version_check` (`latest_version`,
+`update_available`, `update_url`, `changelog_url` and `checked_at`) and the
+timestamp recording delivery of the install marker
+(`install_completed_emitted_at`). It also includes `install_completed: true`
+until the marker is first delivered, with `install_started_at` and
+`install_completed_at` when supplied by the installer, and `ci: true` when
+the server runs in CI.
+
+**CLI** (`/api/v1/cli/version-check`). The body includes `client_id` (a random
+installation ID), `version`, `os` and `arch`. Optional `metadata` includes
+`first_run: true` when the CLI creates the installation ID and
+`cmd_<category>` counts for top-level commands, without arguments or command
+contents. The CLI also sends `User-Agent` with its version and platform, and
+`X-Client-Version` with its version.
+
+- If the saved server URL points to `preloop.ai` or one of its subdomains, the
+  body also includes `preloop_url` and, when signed in, `token_fingerprint`
+  (the first 16 hex characters of the access token's SHA-256 hash). The
+  `Authorization` header carries a bearer token only if the saved cloud URL
+  and check-in endpoint share the same scheme, host and port.
+- For a self-hosted server, the body includes `self_hosted: true` and omits the
+  URL and fingerprint. If the saved URL is missing or invalid, the body omits
+  all three fields.
+
+Set `PRELOOP_DISABLE_TELEMETRY=true` or the legacy `DISABLE_VERSION_CHECK=true`
+in the environment of the process whose check-in you want to disable. The
+server opt-out disables the server check-in only. Set the variable in the CLI
+process environment separately to disable its check-ins and update notices.
+See [Upgrading Preloop](../operations/upgrade.md#disabling-telemetry-internaltest-installs).
 
 ## Encryption
 
@@ -142,7 +179,8 @@ Preloop does **not** need access to:
 
 - Your LLM provider (unless using the AI Model Gateway)
 - Your source code repositories (unless using the GitHub App integration)
-- Any third-party analytics service. The only outbound telemetry is the optional daily version check-in to preloop.ai, disabled with `PRELOOP_DISABLE_TELEMETRY=true`
+- Any third-party analytics service. See [Version check-ins](#version-check-ins)
+  for the server and CLI requests to preloop.ai.
 
 ## AI-Driven Approvals
 

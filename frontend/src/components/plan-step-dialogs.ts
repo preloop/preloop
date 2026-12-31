@@ -1,3 +1,4 @@
+import { presetStyles } from './read-only-preset';
 import { disclose } from '../console-motion';
 import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
@@ -85,6 +86,7 @@ export class PlanStepDialogs extends LitElement {
 
   static styles = [
     unsafeCSS(consoleStyles),
+    presetStyles,
     css`
       :host {
         display: block;

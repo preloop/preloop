@@ -781,8 +781,39 @@ sidecar:
 ```
 
 The daily update notice asks whether to upgrade when stdin is a
-TTY and the binary is writable; otherwise it stays silent. Version lookup
-is skipped when `PRELOOP_DISABLE_TELEMETRY` is set.
+TTY and the binary is writable.
+
+#### Version check-in data
+
+The CLI checks in with `preloop.ai` for update notices. The POST body includes
+`client_id` (a random installation ID), `version`, `os` and `arch`. Optional
+`metadata` includes `first_run: true` when the CLI creates the installation ID
+and `cmd_<category>` counts for top-level commands, without arguments or
+command contents. The CLI also sends `User-Agent` with its version and
+platform, and `X-Client-Version` with its version.
+
+- If the saved server URL points to `preloop.ai` or one of its subdomains, the
+  body also includes `preloop_url` and, when signed in, `token_fingerprint`
+  (the first 16 hex characters of the access token's SHA-256 hash). The
+  `Authorization` header carries a bearer token only if the saved cloud URL
+  and check-in endpoint share the same scheme, host and port.
+- For a self-hosted server, the body includes `self_hosted: true` and omits the
+  URL and fingerprint. If the saved URL is missing or invalid, the body omits
+  all three fields.
+
+The server has its own check-in with `preloop.ai`. Its POST body includes
+`instance_uuid` (a random instance ID), `version`, `edition` and `metadata`.
+The metadata copies the instance record, which can include `version_check`
+(`latest_version`, `update_available`, `update_url`, `changelog_url` and
+`checked_at`) and the timestamp recording delivery of the install marker
+(`install_completed_emitted_at`). It also includes
+`install_completed: true` until the marker is first delivered, with
+`install_started_at` and `install_completed_at` when supplied by the installer,
+and `ci: true` when the server runs in CI.
+
+Set `PRELOOP_DISABLE_TELEMETRY=true` or the legacy `DISABLE_VERSION_CHECK=true`
+in the CLI process environment to disable its check-ins and update notices.
+Setting either variable on the server disables only the server check-in.
 
 For a local build with bundled npm packages, run `make runtime-packages`
 before `make build` or `make install-local` in the CLI directory. Plain Go

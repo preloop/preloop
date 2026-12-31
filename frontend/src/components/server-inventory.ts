@@ -1,3 +1,4 @@
+import { presetStyles } from './read-only-preset';
 import { unreachableSentence } from '../utils/server-contact';
 import type { ConsoleColumn } from './console-windowed-list';
 import { sortChoices } from './page-filters';
@@ -460,6 +461,7 @@ function recentToolCall(tool: ToolRoute, cases: CaseLink[]): unknown {
 @customElement('server-inventory')
 export class ServerInventory extends LitElement {
   static styles = [
+    presetStyles,
     ...toolsStyles,
     css`
       @media (max-width: 767px) {
@@ -1895,7 +1897,7 @@ export class ServerInventory extends LitElement {
       data-preset
       size="small"
       @click=${(event: Event) => this.openReview({ ...target, last_scan_at: time }, event.currentTarget as HTMLElement)}
-      >Review read-only preset</sl-button
+      >Review server preset</sl-button
     >`;
   }
 

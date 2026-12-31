@@ -69,8 +69,8 @@ const (
 	defaultVersionCheckOrigin = "https://preloop.ai"
 
 	// CliVersionCheckPath is the rich check-in endpoint (instance_tracker
-	// plugin): carries the install id, configured server URL, and a
-	// non-secret token fingerprint so installed clients are distinguishable.
+	// plugin): carries the install id and platform, plus cloud-only server
+	// and credential identifiers or a self-hosted flag.
 	CliVersionCheckPath = paths.RESTPrefix + "/cli/version-check"
 
 	// LegacyVersionPath is the pre-0.10 endpoint, used as a fallback when
@@ -218,11 +218,9 @@ func updateLastCheckTime() error {
 
 // checkInPayload is the body sent to the rich version-check endpoint.
 //
-// Privacy contract: the access token itself is NEVER sent — only a SHA-256
-// prefix fingerprint that lets servers distinguish credentials without being
-// able to recover them. The bearer header is attached only when the CLI is
-// configured against the version-check server itself (same origin), so a
-// self-hosted user's credentials never travel to preloop.ai.
+// The URL and token fingerprint are included only for a configured cloud
+// server. A bearer token may be sent separately in the Authorization header
+// when the configured cloud server shares the check-in origin.
 type checkInPayload struct {
 	ClientID         string `json:"client_id"`
 	Version          string `json:"version"`
@@ -230,6 +228,7 @@ type checkInPayload struct {
 	Arch             string `json:"arch"`
 	PreloopURL       string `json:"preloop_url,omitempty"`
 	TokenFingerprint string `json:"token_fingerprint,omitempty"`
+	SelfHosted       bool   `json:"self_hosted,omitempty"`
 	// Metadata carries privacy-safe extras: {"first_run": true} on the very
 	// first check-in and {"cmd_<category>": N} local command-usage counters
 	// (top-level command names only — never arguments or user data).
@@ -283,13 +282,25 @@ func buildCheckInPayload(clientID string, firstRun bool) (checkInPayload, string
 		payload.Metadata = metadata
 	}
 
-	accessToken := ""
-	if cfg, err := config.Load(); err == nil && cfg != nil {
-		payload.PreloopURL = cfg.APIURL
-		payload.TokenFingerprint = tokenFingerprint(cfg.AccessToken)
-		accessToken = cfg.AccessToken
+	cfg, err := config.Load()
+	if err != nil {
+		return payload, ""
 	}
-	return payload, accessToken
+	configuredURL, err := url.Parse(cfg.ConfiguredAPIURL)
+	if err != nil || (configuredURL.Scheme != "https" && configuredURL.Scheme != "http") {
+		return payload, ""
+	}
+	host := strings.TrimSuffix(strings.ToLower(configuredURL.Hostname()), ".")
+	if host == "" {
+		return payload, ""
+	}
+	if host != "preloop.ai" && !strings.HasSuffix(host, ".preloop.ai") {
+		payload.SelfHosted = true
+		return payload, ""
+	}
+	payload.PreloopURL = cfg.ConfiguredAPIURL
+	payload.TokenFingerprint = tokenFingerprint(cfg.AccessToken)
+	return payload, cfg.AccessToken
 }
 
 // fetchVersionInfo fetches the latest version information from the server.

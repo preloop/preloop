@@ -29,7 +29,7 @@ _PAGE = "pageInfo { hasNextPage endCursor }"
 _CHILDREN = {"labels": "name", "attachments": "url title"}
 _FIELDS = """
 id identifier title description url createdAt updatedAt startedAt completedAt canceledAt
-state { id name type } team { id key name } project { id name } assignee { id name }
+state { id name type } team { id key name } project { id name } assignee { id name } creator { id name }
 """ + " ".join(
     f"{key}(first:10) {{ nodes {{ {fields} }} {_PAGE} }}"
     for key, fields in _CHILDREN.items()
@@ -59,6 +59,48 @@ def _delay(headers: httpx.Headers) -> float:
         ):
             delays.append(float(headers[prefix + "reset"]) / 1000 - time.time())
     return max(0.0, *delays)
+
+
+def _utc(value: datetime) -> datetime:
+    """Treat filter dates without a timezone as UTC."""
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
+def _matches(issue: Issue, filters: IssueFilter) -> bool:
+    """Match common filters after expanding all pages of issue labels."""
+    text = " ".join((issue.key, issue.title, issue.description or ""))
+    if (filters.query or "").casefold() not in text.casefold():
+        return False
+    states = {
+        "closed" if issue.resolved_at else "open",
+        issue.status.name.casefold(),
+        issue.status.category.casefold(),
+    }
+    if filters.status and states.isdisjoint(s.casefold() for s in filters.status):
+        return False
+    labels = {label.casefold() for label in issue.labels}
+    if any(label.casefold() not in labels for label in filters.labels or []):
+        return False
+    for person, expected in (
+        (issue.assignee, filters.assigned_to),
+        (issue.reporter, filters.reported_by),
+    ):
+        if expected and (
+            not person
+            or expected.casefold() not in {person.id.casefold(), person.name.casefold()}
+        ):
+            return False
+    for date, after, before in (
+        (issue.created_at, filters.created_after, filters.created_before),
+        (issue.updated_at, filters.updated_after, filters.updated_before),
+    ):
+        if after and _utc(date) <= _utc(after):
+            return False
+        if before and _utc(date) >= _utc(before):
+            return False
+    return True
 
 
 class LinearTracker(BaseTracker):
@@ -192,7 +234,7 @@ class LinearTracker(BaseTracker):
             "project": {"null": True} if project == "none" else {"id": {"eq": project}},
         }
         if since:
-            filters["updatedAt"] = {"gte": since.astimezone(timezone.utc).isoformat()}
+            filters["updatedAt"] = {"gte": _utc(since).isoformat()}
         rows = await self._pages("issues", _FIELDS, filters=filters)
         return [await self._expand(row) for row in rows]
 
@@ -247,6 +289,7 @@ class LinearTracker(BaseTracker):
                 updated_at=row["updatedAt"],
                 resolved_at=row["completedAt"] or row["canceledAt"],
                 assignee=row["assignee"],
+                reporter=row.get("creator"),
                 labels=[label["name"] for label in row["labels"]],
                 url=row["url"],
                 tracker_type="linear",
@@ -287,10 +330,22 @@ class LinearTracker(BaseTracker):
             project_key.split(":")[0], project_key, filter_params.updated_after
         )
         matches = [
-            self._issue(row)
-            for row in rows
-            if (filter_params.query or "").casefold() in row["title"].casefold()
+            issue for issue in map(self._issue, rows) if _matches(issue, filter_params)
         ]
+        field = (filter_params.sort_by or "updated").removesuffix("_at")
+        reverse = (filter_params.sort_direction or "desc").lower() == "desc"
+        if field == "created":
+            matches.sort(key=lambda issue: issue.created_at, reverse=reverse)
+        elif field == "updated":
+            matches.sort(key=lambda issue: issue.updated_at, reverse=reverse)
+        elif field == "title":
+            matches.sort(key=lambda issue: issue.title.casefold(), reverse=reverse)
+        elif field == "status":
+            matches.sort(
+                key=lambda issue: issue.status.name.casefold(), reverse=reverse
+            )
+        else:
+            raise ValueError("Linear can sort by created, updated, title or status")
         return matches[offset : offset + limit], len(matches)
 
     async def get_project_metadata(self, project_key: str) -> ProjectMetadata:

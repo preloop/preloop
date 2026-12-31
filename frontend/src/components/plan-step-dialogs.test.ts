@@ -262,6 +262,11 @@ describe('Rollout plan · Controls · Rules preset', () => {
         path: '/api/v1/mcp-servers/records/rule-suggestions/save',
         body: {
           read_only_preset: true,
+          preset_review: {
+            list_items: { hint: true, choice: 'default' },
+            edit_item: { hint: false, choice: 'default' },
+            get_unknown: { hint: null, choice: 'default' },
+          },
           rules: [
             { tool: 'list_items', action: 'allow' },
             { tool: 'edit_item', action: 'require_approval' },
