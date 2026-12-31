@@ -129,17 +129,25 @@ func TestRunClaudeLauncherLoopRespawnsOnceOnRelease(t *testing.T) {
 // tty. Setpgid on the TUI child put it in a background group and it stopped
 // on SIGTTIN before drawing anything.
 func TestStartClaudeTUIStaysInLauncherProcessGroup(t *testing.T) {
-	// Run sleep directly so the isolated PATH needs no shell utilities and
-	// terminating the TUI cannot leave a grandchild behind.
+	// BusyBox selects the applet by name. Keep sleep under its real name
+	// and exec it so the fake TUI cannot leave a grandchild behind.
 	sleep, err := exec.LookPath("sleep")
 	if err != nil {
 		t.Fatal(err)
 	}
 	binDir := t.TempDir()
-	if err := os.Symlink(sleep, filepath.Join(binDir, "claude")); err != nil {
+	if err := os.Symlink(sleep, filepath.Join(binDir, "sleep")); err != nil {
+		t.Fatal(err)
+	}
+	shim := []byte("#!/bin/sh\nexec sleep \"$@\"\n")
+	if err := os.WriteFile(filepath.Join(binDir, "claude"), shim, 0700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", binDir)
+	// Getpgid can win the race with a broken shim exiting.
+	if out, err := exec.Command("claude", "0").CombinedOutput(); err != nil {
+		t.Fatalf("check fake TUI: %v: %s", err, out)
+	}
 
 	child, err := startClaudeTUI([]string{"30"}, "")
 	if err != nil {
