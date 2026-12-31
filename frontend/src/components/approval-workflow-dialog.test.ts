@@ -135,6 +135,9 @@ describe('ApprovalWorkflowDialog', () => {
     expect(el.shadowRoot!.textContent).to.include(
       'One denial closes the request'
     );
+    const help = el.shadowRoot!.textContent!.replace(/\s+/g, ' ');
+    expect(help).to.include('each status check wait up to 40 seconds');
+    expect(help).to.include('the agent must keep checking');
     expect(options).to.include('slack');
     expect(options).to.include('mattermost');
     expect(options).to.include('teams');

@@ -72,6 +72,7 @@ async def test_entrypoint_queues_chat_before_push(
             "is_default": True,
             "approver_user_ids": [f.user.id],
             "async_approval_enabled": async_workflow,
+            "blocking_wait_seconds": 1 if async_workflow else 100,
         },
     )
     crud_chat.identities.update(

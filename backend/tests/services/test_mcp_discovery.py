@@ -205,6 +205,7 @@ async def test_discovered_approval(
                 "is_default": True,
                 "approver_user_ids": [user_id],
                 "async_approval_enabled": True,
+                "blocking_wait_seconds": 1,
             },
         )
         crud.crud_tool_configuration.create(

@@ -319,11 +319,16 @@ class TestRequireApprovalSessionRelease:
     """approval_helper.require_approval must not hold a session while polling."""
 
     @pytest.mark.parametrize("halt_during_wait", [False, True])
-    async def test_session_released_before_first_poll_sleep(self, halt_during_wait):
+    @pytest.mark.parametrize("async_mode", [False, True])
+    async def test_session_released_before_first_poll_sleep(
+        self, halt_during_wait: bool, async_mode: bool
+    ) -> None:
+        """Both modes return the connection and recheck the account halt."""
         from preloop.services.approval_helper import require_approval
 
         ledger = SessionLedger()
         workflow = make_workflow()
+        workflow.async_approval_enabled = async_mode
         pending = make_request("pending")
         approved = make_request("approved")
         approved.id = pending.id
@@ -504,3 +509,37 @@ class TestDynamicMcpServerSessionRelease:
             "a DB session was still checked out while waiting for the "
             f"approval decision: {held_during_wait}"
         )
+
+
+@pytest.mark.parametrize(("route_limit", "expected"), [(1, 1), (100, 40)])
+async def test_status_wait_releases_every_session(
+    route_limit: int, expected: int
+) -> None:
+    """The replay lock and every intermediate read end before a progress sleep."""
+    from preloop.services.initialize_mcp import _wait_for_replay
+
+    ledger = SessionLedger()
+    session = ledger.make_session_factory()
+    request = make_request("pending")
+    request.rule_context = {"mcp_execution": "poll"}
+    request.execution_id = None
+    request.tool_name = "example_call"
+    request.approval_workflow = make_workflow()
+    request.approval_workflow.async_approval_enabled = True
+    request.approval_workflow.blocking_wait_seconds = route_limit
+    ctx = AsyncMock()
+    with (
+        patch("preloop.models.db.session.get_async_db_session", new=session),
+        patch(
+            "preloop.models.crud.approval_request.get_approval_request_async",
+            new=AsyncMock(return_value=request),
+        ),
+        patch("asyncio.sleep", new=AsyncMock(side_effect=ledger.make_sleep())) as sleep,
+    ):
+        async with session() as db:
+            assert await _wait_for_replay(db, request, ctx)
+    assert ledger.at_sleep and max(ledger.at_sleep) == 0
+    assert sum(call.args[0] for call in sleep.await_args_list) == pytest.approx(
+        expected, abs=0.1
+    )
+    assert ctx.report_progress.await_count == (1 if expected == 1 else 4)

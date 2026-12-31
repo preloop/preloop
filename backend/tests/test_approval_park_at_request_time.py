@@ -129,7 +129,10 @@ def _patches(workflow, pending, *, execution_id: str | None, on_poll=None):
 
 
 @pytest.mark.asyncio
-async def test_a_window_over_the_threshold_parks_before_any_poll(monkeypatch):
+@pytest.mark.parametrize("async_enabled", [False, True])
+async def test_a_window_over_the_threshold_parks_before_any_poll(
+    monkeypatch: pytest.MonkeyPatch, async_enabled: bool
+) -> None:
     """Multi-day ask_user: WAITING_FOR_HUMAN, container stopped, zero polls."""
     from preloop.services.approval_helper import require_approval
     from preloop.services import flow_orchestrator as module
@@ -149,7 +152,10 @@ async def test_a_window_over_the_threshold_parks_before_any_poll(monkeypatch):
     monkeypatch.setattr(approval_park, "request_park", write)
 
     patches = _patches(
-        _workflow(), pending, execution_id=execution_id, on_poll=lambda _state: None
+        _workflow(async_enabled=async_enabled),
+        pending,
+        execution_id=execution_id,
+        on_poll=lambda _state: None,
     )
     with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
         with patch("preloop.services.approval_helper.asyncio.sleep", new=clock.sleep()):
@@ -398,6 +404,13 @@ async def test_polling_client_runs_call_approved_after_200_seconds(window: int) 
             stack.enter_context(mocked)
             for mocked in _patches(route, row, execution_id=None)
         ]
+        pause = stack.enter_context(patch("asyncio.sleep", new_callable=AsyncMock))
+        handoff = stack.enter_context(
+            patch(
+                "preloop.models.crud.approval_request.hand_off_pending_call",
+                return_value=row,
+            )
+        )
         outcomes = []
         stack.callback(mcp_approval_outcomes.reset, mcp_approval_outcomes.set(outcomes))
         allowed, text = await require_approval(
@@ -416,7 +429,12 @@ async def test_polling_client_runs_call_approved_after_200_seconds(window: int) 
     row.rule_context = mocks[3].return_value.create_and_notify.await_args.kwargs[
         "rule_context"
     ]
-    assert row.rule_context["mcp_execution"] == "poll"
+    assert row.rule_context["mcp_execution"] == "inline"
+    handoff.assert_awaited_once()
+    assert sum(call.args[0] for call in pause.await_args_list) == pytest.approx(
+        40, abs=0.1
+    )
+    row.rule_context["mcp_execution"] = "poll"
     elapsed = 0
     interval = payload["poll_interval_seconds"]
     with (

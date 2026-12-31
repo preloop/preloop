@@ -162,7 +162,10 @@ class ApprovalWorkflowBase(RouteFields):
     )
     async_approval_enabled: Optional[bool] = Field(
         False,
-        description="When enabled, tool calls return immediately and agents poll for status",
+        description=(
+            "Replayable MCP calls and status checks wait up to 40 seconds or "
+            "the blocking limit, whichever is shorter. Keep checking while pending."
+        ),
     )
     is_default: Optional[bool] = Field(
         False, description="Whether this is the default route for the account"

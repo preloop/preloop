@@ -161,26 +161,6 @@ class TestAsyncWorkflowParks:
         )
         assert approval_helper._beyond_async_polling(259200) is True
 
-    async def test_the_async_branch_reaches_the_park_helper(self, monkeypatch):
-        """Regression guard for the defect itself.
-
-        The async branch returned ~70 lines above the poll loop, so the park
-        was unreachable. Pin that the async payload is only built when the
-        park helper declines.
-        """
-        import inspect
-
-        from preloop.services import approval_helper
-
-        source = inspect.getsource(approval_helper.require_approval)
-        async_at = source.index("if workflow_async_enabled:")
-        park_at = source.index("_park_and_build_payload", async_at)
-        pending_at = source.index("return False, await pending_response()", async_at)
-        assert park_at < pending_at, (
-            "the park attempt must precede the pending_approval payload, "
-            "or an async workflow can never park"
-        )
-
 
 @pytest.mark.asyncio
 class TestParkSurvivesAFastAgentExit:

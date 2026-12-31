@@ -1,9 +1,44 @@
 """Polling guidance shared by approval handoffs and status reads."""
 
+import asyncio
+import logging
 from datetime import UTC, datetime
 from math import ceil
+from time import monotonic
 from typing import Any
 from uuid import UUID
+
+
+# Leave room for setup, execution and transport on a 60-second MCP client.
+ASYNC_WAIT_SECONDS = 40
+
+
+async def wait_tick(
+    ctx: Any,
+    message: str,
+    *,
+    elapsed: float,
+    total: float,
+    started: float,
+    limit: float | None,
+) -> float:
+    """Report progress and yield until the next status read, outside any session."""
+    if ctx and elapsed % 10 == 0:
+        try:
+            await ctx.report_progress(
+                progress=min(99, 100 * elapsed / max(total, 1)),
+                total=100,
+                message=message,
+            )
+        except Exception as exc:
+            logging.getLogger(__name__).debug(
+                "Approval progress unavailable: %s", type(exc).__name__
+            )
+    delay = 2.0
+    if limit is not None:
+        delay = min(delay, max(0.0, limit - max(elapsed, monotonic() - started)))
+    await asyncio.sleep(delay)
+    return delay
 
 
 def seconds_until(deadline: datetime) -> float:
@@ -40,11 +75,13 @@ def polling_fields(
     )
     fields: dict[str, Any] = {
         "message": (
-            "Still waiting for a person. Keep checking "
-            f"get_approval_status(request_id='{request_id}') while the request is open. "
-            "Poll every 15 seconds for the first 5 minutes after the request, "
+            "Nothing will wake you up. Call "
+            f"get_approval_status(request_id='{request_id}') again now. "
+            "Do not finish your turn or ask the person to report back "
+            "while the request is open. "
+            "Continue with other work between checks if available. "
+            "For longer waits, check every 15 seconds for the first 5 minutes, "
             "every minute until 1 hour, then every 5 minutes. "
-            "Continue with other work between checks if there is any. "
             "Check once at the deadline if still pending."
         ),
         "poll_interval_seconds": interval,

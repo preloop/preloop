@@ -283,11 +283,7 @@ class TestRequireApprovalSuccess:
             return_value=approval_workflow
         )
 
-        approval_request.status = (
-            "pending"
-            if hold in {"async", "builtin_async", "gateway", "read_only"}
-            else "approved"
-        )
+        approval_request.status = "pending" if hold == "async" else "approved"
         approval_request.approver_comment = "Looks good"
 
         mock_approval_result = AsyncMock()
@@ -384,23 +380,24 @@ class TestRequireApprovalSuccess:
         if tool_source == "builtin":
             # The marker names a call that its agent has to ask for again. A
             # filed item is no such call, and a waiting caller needs no poll.
-            asks_again = hold == "builtin_async"
-            assert context.get("mcp_execution") == ("poll" if asks_again else None)
+            assert context.get("mcp_execution") == (
+                "inline" if hold == "builtin_async" else None
+            )
             for status in ("pending", "approved"):
                 held = ApprovalRequest(
                     status=status, tool_name="test_tool", rule_context=context
                 )
-                assert held.awaiting_poll is asks_again
-            assert approved is (hold == "builtin_inline")
-            if hold != "builtin_inline":
+                assert held.awaiting_poll is False
+            assert approved is (hold != "builtin_filed")
+            if hold == "builtin_filed":
                 filed = json.loads(error)["status"]
-                assert filed == ("pending_approval" if asks_again else "filed")
+                assert filed == "filed"
             return
         if hold in {"gateway", "read_only"}:
-            assert not approved
+            assert approved
             assert context["tool_set_caller"] == caller.set_approval_caller()
-            assert context["mcp_execution"] == "poll"
-            assert "get_approval_status" in json.loads(error)["message"]
+            assert context["mcp_execution"] == "inline"
+            assert mock_context.report_progress.called
             return
         if hold == "async":
             assert not approved

@@ -429,7 +429,7 @@ def test_slack_composite_visibility(
                 request_row, "receipt", None, requester
             )
             assert ("Example member" in str(modal)) is visible
-            assert message["text"].count("Example member") == 2 * int(visible)
+            assert message["text"].count("Example member") == int(visible)
     assert request_row.managed_agent_name.endswith("Example member")
 
 

@@ -113,7 +113,7 @@ async def test_a_retry_after_a_disconnect_gets_the_corrected_result(
 
 async def test_a_poll_runs_the_corrected_call_once(shop: Shop) -> None:
     """A call that was told to poll is corrected the same way."""
-    shop.workflow(async_approval_enabled=True)
+    shop.workflow(async_approval_enabled=True, blocking_wait_seconds=1)
     waiting, request_id = await shop.held()
     pending = await asyncio.wait_for(waiting, 15)
     assert "pending_approval" in said(pending)
@@ -334,7 +334,7 @@ async def test_the_rules_are_read_again_when_it_runs(
     shop: Shop, monkeypatch: pytest.MonkeyPatch, change: str
 ) -> None:
     """A rule that changed after the approval still counts."""
-    shop.workflow(async_approval_enabled=True)
+    shop.workflow(async_approval_enabled=True, blocking_wait_seconds=1)
     waiting, request_id = await shop.held()
     await asyncio.wait_for(waiting, 15)
     await shop.correct(request_id, amount=80)
@@ -461,3 +461,46 @@ async def test_the_request_says_why_it_cannot_be_edited(
     assert (
         approval_edit.edit_refusal(SimpleNamespace(**{**request, **values})) == reason
     )
+
+
+async def test_async_retry_after_disconnect_runs_once(shop: Shop) -> None:
+    """An identical retry owns the decision even when a poll arrives later."""
+    shop.workflow(async_approval_enabled=True)
+    waiting, request_id = await shop.held()
+    await asyncio.sleep(0.2)
+    waiting.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiting
+    await shop.decide(request_id)
+    result = await asyncio.wait_for(shop.call(), 10)
+    assert "refunded 120" in said(result)
+    assert (await shop.status(request_id))["execution"] == "handled_by_original_call"
+    assert shop.sent == [("create_refund", CALL)]
+    assert len(shop.rows()) == 1
+
+
+async def test_overlapping_async_checks_run_once(shop: Shop) -> None:
+    """Two pending checks release the lock so the vote and one replay can win."""
+    shop.workflow(async_approval_enabled=True, blocking_wait_seconds=1)
+    waiting, request_id = await shop.held()
+    pending = said(await asyncio.wait_for(waiting, 5))
+    assert "Nothing will wake you up" in pending
+    assert "Do not finish your turn" in pending
+    assert "get_approval_status" in pending
+    shop.workflow(blocking_wait_seconds=10)
+    tool = await shop.server.get_tool("get_approval_status")
+    contexts = [AsyncMock(), AsyncMock()]
+    checks = [
+        asyncio.create_task(tool.fn(request_id=str(request_id), ctx=ctx))
+        for ctx in contexts
+    ]
+    await asyncio.sleep(0.5)
+    assert all(ctx.report_progress.await_count for ctx in contexts)
+    assert not any(check.done() for check in checks)
+    await asyncio.wait_for(shop.decide(request_id), 3)
+    replies = await asyncio.wait_for(asyncio.gather(*checks), 6)
+    assert all(
+        json.loads(reply)["status"] in {"approved", "executing"} for reply in replies
+    )
+    assert "refunded 120" in json.dumps((await shop.status(request_id))["tool_result"])
+    assert shop.sent == [("create_refund", CALL)]
