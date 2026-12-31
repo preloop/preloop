@@ -6,6 +6,7 @@ signing secret being unreachable, and for a null or fragment ``summary``.
 """
 
 import uuid
+from copy import deepcopy
 from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -255,6 +256,37 @@ def test_fallback_summary_redacts_and_skips_markers():
     assert summary.startswith("Allow deploy with env=prod")
     assert "sk-123" not in summary
     assert "_preloop_source" not in summary
+
+
+@pytest.mark.parametrize("key", ["body", "items"])
+def test_fallback_summary_keeps_nested_amounts_readable(key: str) -> None:
+    """Keep printable text, expose controls and redact only the displayed copy."""
+    item = {"amount": "€84", "reason": "返品\n\u202e", "token": "private"}
+    args = {key: {"pay": item} if key == "body" else [item]}
+    original = deepcopy(args)
+
+    summary = approval_summary.fallback_approval_summary("refund", args)
+
+    assert '"amount": "€84"' in summary
+    assert r'"reason": "返品\n\u{202E}"' in summary
+    assert '"token": "***REDACTED***"' in summary
+    assert "private" not in summary
+    assert args == original
+
+
+def test_fallback_summary_marks_shortened_values_and_total() -> None:
+    """Signal omissions at both the argument and summary limits."""
+    body = {"amount": "€84", "reason": "返品" * 50}
+    summary = approval_summary.fallback_approval_summary("refund", {"body": body})
+    assert (
+        summary
+        == 'Allow refund with body={"amount": "€84", "reason": "' + "返品" * 25 + "…?"
+    )
+
+    args = {f"body{i}": body for i in range(6)}
+    summary = approval_summary.fallback_approval_summary("refund", args)
+    assert len(summary) == approval_summary.SUMMARY_MAX_CHARS
+    assert summary.endswith("…")
 
 
 class _FakeAsync:
