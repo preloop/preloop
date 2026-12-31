@@ -112,7 +112,12 @@ def test_gitlab_publication_preserves_instance_url(
         ("feedback", 0, True),
         ("wrong_iid", 0, False),
         ("lag", 2, True),
-        ("missing", 3, False),
+        ("late", 7, True),
+        ("missing", 7, False),
+        ("late_timeout", 4, False),
+        ("extra_error", 1, False),
+        ("duplicate_key", 1, False),
+        ("server_error", 1, False),
         ("invalid", 1, False),
         ("duplicate", 1, True),
         ("wrong", 1, False),
@@ -137,7 +142,8 @@ def test_gitlab_push_and_publish(
     # Repository zero already published. Repository one is being rerun.
     previous = evidence / "mr-rejected-0-1.json"
     previous.write_text("previous repository")
-    for attempt in (1, 2):
+    delays = [1, 2, 4, 8, 16, 32]
+    for attempt in range(1, len(delays) + 1):
         (evidence / f"mr-rejected-1-{attempt}.json").write_text("stale")
     env = dict(
         os.environ,
@@ -178,7 +184,23 @@ if "POST" in args:
     with Path("posts").open("ab") as stream:
         stream.write(raw + b"\\n")
     code, body = 400, {"message":{"source_branch":["does not exist"]}}
-    if scenario == "lag" and len(Path("posts").read_bytes().splitlines()) > 1:
+    sleeps = Path("sleeps")
+    elapsed = sum(map(int, sleeps.read_text().split())) if sleeps.exists() else 0
+    if scenario == "late" and elapsed >= 60:
+        code, body = 201, mr
+    elif scenario == "late_timeout" and elapsed >= 7:
+        out.write_text(json.dumps(body))
+        print(400, end="")
+        sys.exit(28)
+    elif scenario == "extra_error":
+        body["error"] = "invalid request"
+    elif scenario == "duplicate_key":
+        out.write_text('{"message":"other","message":{"source_branch":["does not exist"]}}')
+        print(400, end="")
+        sys.exit(0)
+    elif scenario == "server_error":
+        code = 500
+    elif scenario == "lag" and elapsed >= 1:
         code, body = 201, mr
     elif scenario == "invalid":
         body = {"message":{"target_branch":["does not exist"]}}
@@ -207,7 +229,7 @@ else:
     curl.chmod(0o755)
     executor = ContainerAgentExecutor("codex", {}, "test-image")
     script = executor._build_git_push_shell(branch, resume_rebase=False)
-    script += "\nCOMMIT_COUNT=1\nsleep() { :; }\n"
+    script += "\nCOMMIT_COUNT=1\nsleep() { echo $1 >> sleeps; }\n"
     context = {}
     if not attempts:
         context["feedback_pr_url"] = (
@@ -242,13 +264,20 @@ else:
     posts = posts_file.read_bytes().splitlines() if posts_file.exists() else []
     assert posts == [(evidence / "pr-payload.json").read_bytes()] * attempts
     assert previous.read_text() == "previous repository"
-    for attempt in range(max(attempts, 1), 3):
+    sleeps = repo / "sleeps"
+    waited = list(map(int, sleeps.read_text().split())) if sleeps.exists() else []
+    assert waited == delays[: max(attempts - 1, 0)]
+    for attempt in range(max(attempts, 1), len(delays) + 1):
         assert not (evidence / f"mr-rejected-1-{attempt}.json").exists()
     for attempt in range(1, attempts):
         rejection = json.loads(
             (evidence / f"mr-rejected-1-{attempt}.json").read_bytes()
         )
         assert rejection == {"message": {"source_branch": ["does not exist"]}}
+    if scenario == "missing":
+        assert json.loads((evidence / "pr.json").read_bytes()) == {
+            "message": {"source_branch": ["does not exist"]}
+        }
     payload = json.loads((evidence / "pr-payload.json").read_bytes())
     assert payload["source_branch"] == branch
     assert payload["target_branch"] == "main"

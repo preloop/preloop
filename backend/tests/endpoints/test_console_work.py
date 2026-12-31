@@ -1020,6 +1020,7 @@ def test_cause_label_fallback() -> None:
     from preloop.services.flow_failure_category import failure_category_label
 
     assert failure_category_label(None) == "Cause unknown"
+    assert failure_category_label("publication_failed") == "Publication failed"
     assert failure_category_label("none") == "No failure"
     assert failure_category_label("model_auth") == "Model credentials rejected"
     assert failure_category_label("brand_new_cause") == "Brand new cause"
