@@ -13234,7 +13234,9 @@ export interface SavedSuggestedRule {
 }
 
 export type PresetChoice = 'default' | 'allow' | 'inspect';
-export type BlanketRemovals = Record<string, { id: string; action: string }[]>;
+export type ExpectedRule = { id: string; action: string };
+export type ExpectedPolicy = ExpectedRule | [ExpectedRule, ExpectedRule] | null;
+export type BlanketRemovals = Record<string, ExpectedRule[]>;
 
 export class ShadowedPresetError extends Error {
   constructor(readonly blockers: BlanketRemovals) {
@@ -13246,7 +13248,7 @@ export class ShadowedPresetError extends Error {
 export async function saveSuggestedRules(
   serverId: string,
   rules: DraftRule[],
-  expectedRules?: Record<string, { id: string; action: string } | null>,
+  expectedRules?: Record<string, ExpectedPolicy>,
   readOnlyPreset?: boolean,
   options?: Pick<AuthFetchOptions, 'retryAuth'> & {
     review?: Record<string, { hint: boolean | null; choice: PresetChoice }>;

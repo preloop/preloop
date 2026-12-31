@@ -181,6 +181,7 @@ describe('New Tools · server preset', () => {
                       priority: number
                     ) => ({
                       ...existing,
+                      id: tool.name + priority,
                       priority,
                       action: rule.action,
                       condition_expression: rule.expression ?? null,
@@ -597,6 +598,32 @@ describe('New Tools · server preset', () => {
     expect(
       tools[3].access_rules.map((r) => r.condition_expression)
     ).to.deep.equal(['code.writes', 'code.read_only']);
+
+    button(root, 'Close')!.click();
+    await waitUntil(
+      () => !root.querySelector('.read-preset') && !!button(root, label)
+    );
+    await review();
+    const again = root.querySelector('.read-preset')!;
+    expect(again.textContent).to.include('Read-only scripts run');
+    expect(again.textContent).not.to.include('Existing rules to review');
+    expect(button(again, 'Inspect scripts on this tool')).to.be.undefined;
+    again
+      .querySelector<HTMLElement>('[aria-label="Run docs without approval"]')!
+      .click();
+    await aTimeout(0);
+    button(again, 'Apply preset')!.click();
+    await waitUntil(
+      () => posts.length === 2 && root.textContent!.includes('Preset applied')
+    );
+    expect(body.remove_every_call).to.be.undefined;
+    expect(body.expected_rules).to.deep.include({
+      execute: [
+        { id: 'execute0', action: 'require_approval' },
+        { id: 'execute1', action: 'allow' },
+      ],
+    });
+    expect(tools[1].access_rules[0].action).to.equal('require_approval');
   });
 
   it('checks the inventory and explains the default after a rejected preset', async () => {

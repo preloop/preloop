@@ -8,6 +8,7 @@ import {
   saveSuggestedRules,
   type BlanketRemovals,
   type DraftRule,
+  type ExpectedPolicy,
   type PresetChoice,
   type SavedSuggestedRule,
   type UserProfile,
@@ -62,14 +63,37 @@ export function canSetBulkRule(tool: PresetTool): boolean {
   );
 }
 
-/** Snapshot the rules that a bulk change would replace. */
+/** Only this ordered, active pair is safe to carry through another review. */
+function hasScriptPair(tool: PresetTool): boolean {
+  const rules = tool.access_rules ?? [];
+  return (
+    (tool.inspection_profile === 'fetch' ||
+      tool.inspection_profile === 'cloudflare') &&
+    rules.length === 2 &&
+    rules.every((r) => r.is_enabled && !!r.id) &&
+    rules[0].id !== rules[1].id &&
+    rules[0].action === 'require_approval' &&
+    rules[0].condition_expression === 'code.writes' &&
+    rules[1].action === 'allow' &&
+    rules[1].condition_expression === 'code.read_only'
+  );
+}
+
+/** Snapshot both decisions when keeping inspection, or the one blanket rule. */
 export function expectedRules(
   tools: PresetTool[]
-): Record<string, { id: string; action: string } | null> {
+): Record<string, ExpectedPolicy> {
   return Object.fromEntries(
-    tools.map((tool) => {
-      const rule = tool.access_rules?.[0];
-      return [tool.name, rule ? { id: rule.id, action: rule.action } : null];
+    tools.map((tool): [string, ExpectedPolicy] => {
+      const [first, second] = tool.access_rules ?? [];
+      if (!first) return [tool.name, null];
+      const rule = { id: first.id, action: first.action };
+      return [
+        tool.name,
+        hasScriptPair(tool)
+          ? [rule, { id: second.id, action: second.action }]
+          : rule,
+      ];
     })
   );
 }
@@ -224,7 +248,11 @@ export class PresetSelection {
   ): TemplateResult {
     if (this.snapshot !== options.snapshot) {
       this.snapshot = options.snapshot;
-      this.choices = new Map();
+      this.choices = new Map(
+        tools
+          .filter(hasScriptPair)
+          .map((tool) => [tool.name, 'inspect' as const])
+      );
     }
     const choices = this.choices;
     const set = (name: string, choice: PresetChoice): void => {
@@ -259,7 +287,7 @@ export class PresetSelection {
     const tooManyRules = tools.length + inspected.length > 5000;
     const conflicts = tools.filter(
       (tool) =>
-        !canSetBulkRule(tool) ||
+        (!canSetBulkRule(tool) && !hasScriptPair(tool)) ||
         (options.keepApprovals &&
           readPresetAction(tool) === 'allow' &&
           action(tool) === 'allow' &&
@@ -276,6 +304,7 @@ export class PresetSelection {
     const changing = tools.filter(
       (tool) =>
         tool.access_rules?.length &&
+        !hasScriptPair(tool) &&
         tool.access_rules[0].action !== action(tool)
     );
     const reason = (tool: PresetTool): string => {
@@ -311,31 +340,33 @@ export class PresetSelection {
           ${choices.get(name) === 'allow' ? html`<b>You chose to run every call.</b>` : nothing}
         </div>
         ${
-          inspect || choices.get(name) === 'allow'
-            ? html`<sl-button
-                size="small"
-                ?disabled=${options.busy}
-                aria-label=${'Undo choice for ' + name}
-                @click=${() => set(name, 'default')}
-                >Undo</sl-button
-              >`
-            : script
+          hasScriptPair(tool)
+            ? html`<span>Keep saved script rules</span>`
+            : inspect || choices.get(name) === 'allow'
               ? html`<sl-button
                   size="small"
                   ?disabled=${options.busy}
-                  aria-label=${scriptPresetName + ' · ' + name}
-                  @click=${() => set(name, 'inspect')}
-                  >${scriptPresetName}</sl-button
+                  aria-label=${'Undo choice for ' + name}
+                  @click=${() => set(name, 'default')}
+                  >Undo</sl-button
                 >`
-              : !allowed
+              : script
                 ? html`<sl-button
                     size="small"
                     ?disabled=${options.busy}
-                    aria-label=${'Run ' + name + ' without approval'}
-                    @click=${() => set(name, 'allow')}
-                    >Run without approval</sl-button
+                    aria-label=${scriptPresetName + ' · ' + name}
+                    @click=${() => set(name, 'inspect')}
+                    >${scriptPresetName}</sl-button
                   >`
-                : nothing
+                : !allowed
+                  ? html`<sl-button
+                      size="small"
+                      ?disabled=${options.busy}
+                      aria-label=${'Run ' + name + ' without approval'}
+                      @click=${() => set(name, 'allow')}
+                      >Run without approval</sl-button
+                    >`
+                  : nothing
         }
       </li>`;
     };
@@ -397,7 +428,10 @@ function scriptRemovals(
   choices: Choices
 ): BlanketRemovals | undefined {
   const removals = tools.filter(
-    (t) => choices.get(t.name) === 'inspect' && t.access_rules?.length
+    (t) =>
+      choices.get(t.name) === 'inspect' &&
+      !hasScriptPair(t) &&
+      t.access_rules?.length
   );
   return removals.length
     ? Object.fromEntries(
@@ -488,8 +522,7 @@ export function presetVerified(
       if (expected.length === 1)
         return canSetBulkRule(tool) && rules[0].action === expected[0].action;
       return (
-        (tool.inspection_profile === 'fetch' ||
-          tool.inspection_profile === 'cloudflare') &&
+        hasScriptPair(tool) &&
         expected.every(
           (r, i) =>
             rules[i].is_enabled &&

@@ -26,6 +26,7 @@ import json
 import logging
 import re
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple, cast
 
@@ -1643,10 +1644,14 @@ def _reads_line(
 
 
 class ExpectedRule(BaseModel):
-    """The sole every-call rule a user reviewed before a bulk edit."""
+    """Identity and decision of a rule seen in a review."""
 
     id: uuid.UUID
     action: Action
+
+
+# Only an exact, ordered inspection pair can be kept as a conditional policy.
+ExpectedPolicy = ExpectedRule | tuple[ExpectedRule, ExpectedRule] | None
 
 
 class PresetReview(BaseModel):
@@ -1737,7 +1742,7 @@ def save_rules(
     server_row: Any,
     rules: Sequence[DraftRule],
     approval_workflow_id: Optional[str] = None,
-    expected_rules: Optional[Dict[str, Optional[ExpectedRule]]] = None,
+    expected_rules: Mapping[str, ExpectedPolicy] | None = None,
     read_only_preset: bool = False,
     preset_review: dict[str, PresetReview] | None = None,
     remove_every_call: dict[str, list[ExpectedRule]] | None = None,
@@ -1754,7 +1759,7 @@ def save_rules(
         server_row: Reviewed MCP server.
         rules: Selected rules in preview order.
         approval_workflow_id: Optional approval route override.
-        expected_rules: Every-call rules seen before a bulk edit.
+        expected_rules: Every-call rules or inspection pairs seen before review.
         read_only_preset: Require provider hint validation.
         preset_review: Exact hints and explicit exceptions for all enabled tools.
         remove_every_call: Confirmed blockers, keyed by their executor.
@@ -1835,15 +1840,31 @@ def save_rules(
     )
     blockers: dict[str, list[ExpectedRule]] = {}
     for name in scripts:
-        current = configs[name].access_rules
+        current = sorted(
+            configs[name].access_rules, key=lambda row: (row.priority, row.id)
+        )
+        expected = expected_rules[name] if expected_rules is not None else None
+        if isinstance(expected, tuple):
+            if (
+                len(current) != 2
+                or any(not row.is_enabled for row in current)
+                or tuple((row.condition_expression, row.action) for row in current)
+                != _SCRIPT_READS
+                or tuple(ExpectedRule(id=row.id, action=row.action) for row in current)
+                != expected
+                or any(rule.enable_fetch_inspection for rule in grouped[name])
+            ):
+                raise ValueError("Script rules changed. Review the preset again.")
+            # Both steps already exist. The normal duplicate check returns
+            # their outcomes without rewriting priority, description or route.
+            continue
         blanket = [
             ExpectedRule(id=row.id, action=row.action)
-            for row in sorted(current, key=lambda row: (row.priority, row.id))
+            for row in current
             if row.is_enabled
             and (row.condition_expression or "").strip() in {"", "true"}
         ]
         if expected_rules is not None:
-            expected = expected_rules[name]
             if len(current) != len(blanket) or blanket != (
                 [expected] if expected else []
             ):
@@ -1910,7 +1931,7 @@ def save_rules(
         if expected_rules is not None and rule.tool not in scripts:
             expected = expected_rules[rule.tool]
             current = config.access_rules
-            if expected is not None and len(current) == 1:
+            if isinstance(expected, ExpectedRule) and len(current) == 1:
                 status = crud_tool_access_rule.stage_every_call_action(
                     db,
                     rule=current[0],

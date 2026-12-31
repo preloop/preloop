@@ -142,6 +142,8 @@ discovery. Filters do not limit which tools you review.
 3. For an execute tool, check whether the preview says every script
    needs approval. Choose [**Inspect scripts on this tool**](code-call-inspection.md)
    to run verified reads and ask for writes or unreadable scripts.
+   When you review the server again, **Keep saved script rules** means
+   both rules stay in place while you change other tools.
 4. Check the default approval route and any rules to replace. Choose
    **Apply preset**. If an earlier rule decides every script, review
    its action and confirm **Remove and save** or cancel the change.

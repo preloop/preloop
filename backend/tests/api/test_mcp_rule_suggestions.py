@@ -1548,6 +1548,37 @@ def test_reviewed_script_preset_replaces_only_confirmed_blanket(
         )
         assert outcome.action == action
 
+    if bulk:
+        # Review again and change a lookup without replacing the executor.
+        inventory = client.get("/api/v1/tools/summary").json()
+        prior = {t["name"]: t["access_rules"] for t in inventory if t["name"] in hints}
+        reviewed = {
+            name: [{"id": row["id"], "action": row["action"]} for row in rows]
+            for name, rows in prior.items()
+        }
+        pair = reviewed["execute"]
+        del payload["remove_every_call"]
+        payload["expected_rules"] = {
+            name: rows if name == "execute" else rows[0]
+            for name, rows in reviewed.items()
+        }
+        for step in payload["rules"]:
+            if step["tool"] == "execute":
+                step["enable_fetch_inspection"] = False
+            if step["tool"] == "search":
+                step["action"] = "require_approval"
+        payload["preset_review"]["search"]["choice"] = "default"
+        for stale_pair in (list(reversed(pair)), [pair[0], pair[0]]):
+            payload["expected_rules"]["execute"] = stale_pair
+            assert client.post(route, json=payload).status_code == 400
+        payload["expected_rules"]["execute"] = pair
+        repeated = client.post(route, json=payload)
+        assert repeated.is_success, repeated.text
+        rows = client.get("/api/v1/tools/summary").json()
+        after = {t["name"]: t["access_rules"] for t in rows}
+        assert after["execute"] == prior["execute"]
+        assert after["search"][0]["action"] == "require_approval"
+
 
 def test_script_ask_preset_cannot_hide_behind_an_allow(
     client: TestClient, db_session: Session, test_user: Any

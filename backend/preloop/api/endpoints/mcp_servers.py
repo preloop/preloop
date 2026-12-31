@@ -111,6 +111,7 @@ from preloop.services.tool_access_intent import class_actions
 from preloop.services.server_rule_suggestions import (
     NO_SUGGESTIONS,
     DraftRule,
+    ExpectedPolicy,
     ExpectedRule,
     PresetReview,
     ShadowedPresetError,
@@ -705,9 +706,9 @@ class SaveSuggestedRulesRequest(RouteFields):
     )
     preset_review: dict[str, PresetReview] | None = None
     remove_every_call: dict[str, list[ExpectedRule]] | None = None
-    expected_rules: dict[str, ExpectedRule | None] | None = Field(
+    expected_rules: dict[str, ExpectedPolicy] | None = Field(
         None,
-        description="For a bulk edit, the reviewed every-call rule per tool, or null if none.",
+        description="Reviewed blanket rule, ordered script pair or null for each tool.",
     )
     approval_workflow_id: Optional[UUID] = Field(
         None, description="Workflow for approval rules; the default when omitted"
@@ -830,14 +831,14 @@ def suggest_mcp_server_rules(
 
 
 def _check_read_preset(
-    db: Session, server: MCPServer, expected: dict[str, ExpectedRule | None]
+    db: Session, server: MCPServer, expected: dict[str, ExpectedPolicy]
 ) -> None:
     """Verify the reviewed inventory before the batch checks individual rules.
 
     Args:
         db: Session holding the server lock shared with discovery.
         server: Account-owned discovery server.
-        expected: Every enabled tool and the blanket rule reviewed for it.
+        expected: Every enabled tool and the policy reviewed for it.
 
     Raises:
         ValueError: Discovery, enablement or a protected rule prevents Apply.
@@ -862,7 +863,10 @@ def _check_read_preset(
     if discovered.keys() - disabled != expected.keys():
         raise ValueError("The enabled tools changed. Review the preset again.")
     # save_rules checks the original hints independently of approved exceptions.
-    if any(rule and rule.action == "deny" for rule in expected.values()) or any(
+    if any(
+        isinstance(rule, ExpectedRule) and rule.action == "deny"
+        for rule in expected.values()
+    ) or any(
         row.tool_name in expected
         and expected[row.tool_name] is None
         and row.approval_workflow_id

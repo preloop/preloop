@@ -84268,7 +84268,7 @@ components:
       - id
       - action
       title: ExpectedRule
-      description: The sole every-call rule a user reviewed before a bulk edit.
+      description: Identity and decision of a rule seen in a review.
     ExtensionAggregate:
       properties:
         agent_kind:
@@ -115928,12 +115928,18 @@ components:
           - additionalProperties:
               anyOf:
               - $ref: '#/components/schemas/ExpectedRule'
+              - prefixItems:
+                - $ref: '#/components/schemas/ExpectedRule'
+                - $ref: '#/components/schemas/ExpectedRule'
+                type: array
+                maxItems: 2
+                minItems: 2
               - type: 'null'
             type: object
           - type: 'null'
           title: Expected Rules
-          description: For a bulk edit, the reviewed every-call rule per tool, or
-            null if none.
+          description: Reviewed blanket rule, ordered script pair or null for each
+            tool.
         approval_workflow_id:
           anyOf: &id045
           - type: string
