@@ -30,8 +30,13 @@ an exhausted quota, pending webhook updates wait for the reset. The first
 import and **Sync** bypass the webhook timer. Scheduled polling continues
 if delivery fails.
 
-The tracker reads the latest issue state. It does not import historical
-state transitions or remove local rows when an issue is permanently deleted.
+The tracker reads the latest issue state without importing historical
+transitions. When an issue moves between selected projects or into a
+selected team backlog, its existing record follows it. After **Sync** reads
+a complete project, Preloop marks missing issues as **removed**. This
+includes deleted issues and issues moved outside the selection. They leave
+the open count without receiving a completion date. Incremental and failed
+reads never mark issues as removed. A later sync can restore the record.
 
 For issue lookup, use the key after sync. Shared lookup cannot fetch missing
 Linear issues on demand or resolve Linear issue URLs. A team key alone does

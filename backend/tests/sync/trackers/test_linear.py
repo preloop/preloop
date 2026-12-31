@@ -320,3 +320,41 @@ async def test_webhook_team_scope(team: str | None, expected: list[str]) -> None
             MagicMock(), tracker, bypass_cooldown=True, linear_team_id=team
         )
         assert [call.args[2].identifier for call in process.await_args_list] == expected
+
+
+@pytest.mark.asyncio
+async def test_nested_label_cursor_repeats_in_reverse() -> None:
+    """A cursor can overlap the first page and omit the remaining labels."""
+    client = LinearTracker("tracker", "example", {})
+    labels = [{"name": f"label-{index}"} for index in range(12)]
+    row = {
+        "id": "one",
+        "labels": page(labels[:10], "bad"),
+        "attachments": page([], "files"),
+    }
+
+    async def query(query: str, **variables: Any) -> dict[str, Any]:
+        """Simulate Linear returning the wrong page after a label cursor."""
+        if "attachments" in query:
+            assert variables["after"] == "files"
+            return {"issue": {"attachments": page([{"url": "https://example.com"}])}}
+        if variables.get("after"):
+            return {"issue": {"labels": page(labels[8::-1])}}
+        assert "labels(first:250)" in query
+        return {"issue": {"labels": page([*labels, labels[0]])}}
+
+    with patch.object(client, "_query", side_effect=query):
+        expanded = await client._expand(row)
+    assert expanded["labels"] == labels
+    assert len(expanded["attachments"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_incomplete_label_refetch_fails_scan() -> None:
+    """Do not reconcile a project after even the largest label page truncates."""
+    client = LinearTracker("tracker", "example", {})
+    with patch.object(
+        client, "_query", return_value={"issue": {"labels": page([], "more")}}
+    ):
+        with pytest.raises(TrackerConnectionError):
+            await client._expand({"id": "one", "labels": page([], "more")})

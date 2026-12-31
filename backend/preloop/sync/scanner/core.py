@@ -26,6 +26,7 @@ from preloop.models.crud import (
     crud_comment,
     crud_tracker,
     crud_tracker_scope_rule,
+    linear_issue,
 )
 from preloop.models.crud.project import (
     REPOSITORY_ID_TRACKER_TYPES,
@@ -539,7 +540,9 @@ class TrackerClient:
         issues_processed = []
         embedding_updates = 0
         for issue_data in issue_data_list:
-            issue, updates = self.ingest_issue(db, project, issue_data, force_update)
+            issue, updates = self.ingest_issue(
+                db, project, issue_data, force_update, observed=started
+            )
             issues_processed.append(issue)
             embedding_updates += updates
 
@@ -550,6 +553,10 @@ class TrackerClient:
             db.commit()
 
         if linear:
+            if force_update and since is None:
+                linear_issue.mark_missing(
+                    db, self.tracker.id, project.id, started.replace(tzinfo=None)
+                )
             # Overlap the last minute for clock skew. Failed pages never advance it.
             watermark = started - datetime.timedelta(minutes=1)
             crud_project.update(
@@ -570,6 +577,8 @@ class TrackerClient:
         project: Project,
         issue_data: Dict[str, Any],
         force_update: bool = False,
+        *,
+        observed: datetime.datetime | None = None,
     ) -> Tuple[Issue, int]:
         """Store one provider payload using the scanner's transforms and embeddings.
 
@@ -578,6 +587,7 @@ class TrackerClient:
             project: Already synced project that owns the issue.
             issue_data: Source payload in the same format as ``get_issues``.
             force_update: Rebuild embeddings even when content is unchanged.
+            observed: Start of the provider read for Linear reconciliation.
 
         Returns:
             Stored issue and number of issue embeddings refreshed.
@@ -589,11 +599,16 @@ class TrackerClient:
         comment_data = xformed_issue_data.pop("comments", [])
         dependencies = xformed_issue_data.pop("dependencies", [])
 
-        current_issue_model = crud_issue.get_by_external_id(
-            db,
-            external_id=xformed_issue_data["external_id"],
-            project_id=project.id,
-            account_id=self.tracker.account_id,
+        linear = getattr(self, "tracker_type", None) == "linear"
+        current_issue_model = (
+            None
+            if linear
+            else crud_issue.get_by_external_id(
+                db,
+                external_id=xformed_issue_data["external_id"],
+                project_id=project.id,
+                account_id=self.tracker.account_id,
+            )
         )
 
         issue_changed = False
@@ -609,7 +624,16 @@ class TrackerClient:
                 tzinfo=datetime.timezone.utc
             )
 
-        if current_issue_model:
+        if linear:
+            for field in ("updated_at", "last_updated_external", "closed_at"):
+                xformed_issue_data[field] = _naive_utc(xformed_issue_data[field])
+            current_issue_model, issue_changed = linear_issue.store(
+                db,
+                xformed_issue_data,
+                _naive_utc(observed)
+                or datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None),
+            )
+        elif current_issue_model:
             # Ensure database datetime is timezone-aware for comparison
             current_updated_at = current_issue_model.updated_at
             if not current_updated_at.tzinfo:
@@ -617,12 +641,7 @@ class TrackerClient:
                     tzinfo=datetime.timezone.utc
                 )
 
-            if current_updated_at < xformed_issue_data["updated_at"] or (
-                "linear" in (xformed_issue_data.get("meta_data") or {})
-                and current_updated_at == xformed_issue_data["updated_at"]
-                and (current_issue_model.meta_data or {}).get("linear")
-                != xformed_issue_data["meta_data"]["linear"]
-            ):
+            if current_updated_at < xformed_issue_data["updated_at"]:
                 issue_changed = True
                 current_issue_model = crud_issue.update(
                     db, db_obj=current_issue_model, obj_in=xformed_issue_data

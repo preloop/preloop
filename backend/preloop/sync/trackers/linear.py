@@ -233,10 +233,28 @@ class LinearTracker(BaseTracker):
 
     async def _expand(self, row: dict[str, Any]) -> dict[str, Any]:
         """Complete labels and attachments even for unusually large issues."""
-        for key, fields in _CHILDREN.items():
-            row[key] = await self._pages(
-                key, fields, parent="issue", entity=row["id"], first=row[key]
+        labels = row["labels"]
+        if labels["pageInfo"]["hasNextPage"]:
+            # Linear's nested label cursor can repeat earlier labels in
+            # reverse order and silently omit the tail. Restart at the cap.
+            data = await self._query(
+                "query($id:String!) { issue(id:$id) { labels(first:250) "
+                "{ nodes { name } pageInfo { hasNextPage } } } }",
+                id=row["id"],
             )
+            labels = data["issue"]["labels"]
+            if labels["pageInfo"]["hasNextPage"]:
+                raise TrackerConnectionError("Incomplete Linear issue labels")
+        row["labels"] = list(
+            {label["name"]: label for label in labels["nodes"]}.values()
+        )
+        row["attachments"] = await self._pages(
+            "attachments",
+            _CHILDREN["attachments"],
+            parent="issue",
+            entity=row["id"],
+            first=row["attachments"],
+        )
         return row
 
     async def get_issues(
