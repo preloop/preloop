@@ -127,19 +127,27 @@ After adding the server:
 
 ### Let reads run without approval
 
-If a server supplies `readOnlyHint` annotations, look for **Reads run, writes
-need approval** in **Tool access** after discovery. For an existing server,
-open **Tools → MCP tools → Actions for your server → Review read-only
-preset**. This works for custom servers, including OAuth connections.
-Choose **Write rules for multiple tools** when you want suggestions.
+Choose **Review server preset** on the server page in New or in the
+server’s actions menu under **Tools → MCP tools** in Classic. You can also
+review **Server preset · All enabled tools** in **Tool access** after
+discovery. Filters do not limit which tools you review.
 
-Expand **Run without approval** and **Need approval** to review the tool names
-before choosing **Apply preset**. Only an explicit `readOnlyHint: true` gets
-an allow rule. False or missing hints require approval. Check that you trust
-the provider's annotations and have a default approval route.
+1. Check **Run without approval**. Only tools the provider explicitly
+   marks read-only (`readOnlyHint: true`) start here.
+2. Check **Need approval**. The preview distinguishes a provider’s
+   `readOnlyHint: false` from a missing hint. Both require approval by
+   default. If you have verified that a lookup is safe for every call,
+   choose **Run without approval** beside that tool. **Undo** restores
+   its default. Names and descriptions never grant this exception.
+3. For an execute tool, check whether the preview says every script
+   needs approval. Choose [**Inspect scripts on this tool**](code-call-inspection.md)
+   to run verified reads and ask for writes or unreadable scripts.
+4. Check the default approval route and any rules to replace. Choose
+   **Apply preset**. If an earlier rule decides every script, review
+   its action and confirm **Remove and save** or cancel the change.
 
-The preset saves rules for the enabled tools shown. Review the split again
-when the server adds tools or changes its annotations.
+If the enabled tools or their read-only hints change before you apply,
+review the refreshed list and choose your exceptions again.
 
 ---
 

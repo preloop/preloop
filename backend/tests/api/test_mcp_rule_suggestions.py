@@ -1454,3 +1454,140 @@ def test_read_write_split_uses_only_active_inspectors(
             record=False,
         )
         assert decision.action == expected, name
+
+
+@pytest.mark.parametrize("bulk", [False, True])
+def test_reviewed_script_preset_replaces_only_confirmed_blanket(
+    client: TestClient, db_session: Session, test_user: Any, bulk: bool
+) -> None:
+    """Apply the reviewed choices once and exercise the real policy evaluator."""
+    hints = {"docs": False, "search": False, "whoami": True, "execute": None}
+    server = _server(
+        db_session,
+        test_user,
+        model=False,
+        tools=[
+            {
+                "name": name,
+                "description": name,
+                "annotations": {"readOnlyHint": hint}
+                if hint is not None
+                else {"destructiveHint": True},
+                "input_schema": {
+                    "type": "object",
+                    "required": ["code"],
+                    "properties": {"code": {"type": "string"}},
+                }
+                if name == "execute"
+                else {"type": "object", "properties": {}},
+            }
+            for name, hint in hints.items()
+        ],
+    )
+    route = f"/api/v1/mcp-servers/{server.id}/rule-suggestions/save"
+    ask = {"tool": "execute", "action": "require_approval"}
+    assert client.post(route, json={"rules": [ask]}).is_success
+    tools = client.get("/api/v1/tools/summary").json()
+    blanket = next(t for t in tools if t["name"] == "execute")["access_rules"][0]
+    expected = {"id": blanket["id"], "action": blanket["action"]}
+    preset = _suggest(client, server, code_tool="execute")["code_presets"][0]
+    payload: dict[str, Any] = {"rules": preset["rules"]}
+    if bulk:
+        payload["read_only_preset"] = True
+        payload["expected_rules"] = {**dict.fromkeys(hints), "execute": expected}
+        payload["rules"].extend(
+            {"tool": tool, "action": "allow"} for tool in ("docs", "search", "whoami")
+        )
+        review = payload["preset_review"] = {
+            "docs": {"hint": False, "choice": "allow"},
+            "search": {"hint": False, "choice": "allow"},
+            "whoami": {"hint": True, "choice": "default"},
+            "execute": {"hint": None, "choice": "inspect"},
+        }
+        for stale in (None, True):
+            review["docs"]["hint"] = stale
+            rejected = client.post(route, json=payload)
+            assert rejected.status_code == 400
+            assert "read-only hints changed" in rejected.json()["detail"]
+        review["docs"]["hint"] = False
+        review["docs"]["choice"] = "default"
+        assert client.post(route, json=payload).status_code == 400
+        review["docs"]["choice"] = "allow"
+        malformed = copy.deepcopy(payload)
+        malformed["rules"][0]["expression"] = "code.read_only"
+        assert client.post(route, json=malformed).status_code == 400
+        missing = copy.deepcopy(payload)
+        del missing["preset_review"]["search"]
+        assert client.post(route, json=missing).status_code == 400
+    rejected = client.post(route, json=payload)
+    assert rejected.status_code == 409, rejected.text
+    removal = rejected.json()["detail"]["remove_every_call"]
+    assert removal == {"execute": [expected]}
+    payload["remove_every_call"] = {"execute": [{**expected, "action": "allow"}]}
+    assert client.post(route, json=payload).status_code == 409
+    payload["remove_every_call"] = removal
+    saved = client.post(route, json=payload)
+    assert saved.is_success, saved.text
+    assert preset["name"] == "Inspect scripts on this tool"
+    for tool, args, action in [
+        ("execute", {"code": 'fetch("/items")'}, "allow"),
+        ("execute", {"code": 'fetch("/items", {method:"DELETE"})'}, "require_approval"),
+        ("execute", {"code": "fetch(destination, options)"}, "require_approval"),
+        ("execute", {"code": 'fetch("/items")' + " " * 8192}, "require_approval"),
+        *((name, {}, "allow") for name in ("docs", "search", "whoami") if bulk),
+    ]:
+        outcome = evaluate_policy(
+            db_session,
+            tool_name=tool,
+            tool_args=args,
+            account_id=test_user.account_id,
+            tool_source="mcp",
+            mcp_server_id=server.id,
+            upstream_name=tool,
+            record=False,
+        )
+        assert outcome.action == action
+
+
+def test_script_ask_preset_cannot_hide_behind_an_allow(
+    client: TestClient, db_session: Session, test_user: Any
+) -> None:
+    """An explicit ask for every script must replace a preceding allow."""
+    server = _server(
+        db_session,
+        test_user,
+        model=False,
+        tools=[
+            {
+                "name": "execute",
+                "description": "Run a script",
+                "input_schema": {
+                    "type": "object",
+                    "required": ["code"],
+                    "properties": {"code": {"type": "string"}},
+                },
+            }
+        ],
+    )
+    route = f"/api/v1/mcp-servers/{server.id}/rule-suggestions/save"
+    assert client.post(
+        route, json={"rules": [{"tool": "execute", "action": "allow"}]}
+    ).is_success
+    ask = _suggest(client, server, code_tool="execute")["code_presets"][1]
+    result = client.post(route, json={"rules": ask["rules"]})
+    assert result.status_code == 409
+    removal = result.json()["detail"]["remove_every_call"]
+    assert client.post(
+        route, json={"rules": ask["rules"], "remove_every_call": removal}
+    ).is_success
+    outcome = evaluate_policy(
+        db_session,
+        tool_name="execute",
+        tool_args={"code": 'fetch("/items")'},
+        account_id=test_user.account_id,
+        tool_source="mcp",
+        mcp_server_id=server.id,
+        upstream_name="execute",
+        record=False,
+    )
+    assert outcome.action == "require_approval"

@@ -168,8 +168,8 @@ on JavaScript tools to check the selected identity and tool sets.
    repeats where approvals go
 
 For a request such as "Allow read-only tools on Demo MCP, require approval
-for anything that changes data", Preloop uses the server's read-only preset
-when the server supplies read-only hints. Only tools explicitly marked
+for anything that changes data", Preloop uses the server’s read-only hints to draft rules
+when available. Only tools explicitly marked
 read-only can run without approval. Destructive tools and tools with missing
 hints require approval. On servers without read-only hints, Preloop checks
 destructive hints and tool names. Write verbs take priority over read verbs,

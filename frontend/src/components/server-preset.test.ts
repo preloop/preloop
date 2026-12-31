@@ -13,6 +13,7 @@ import {
   pendingRuleSuggestions,
   rememberRuleSuggestions,
 } from '../utils/pending-rule-suggestions';
+import { resetConfirmDialogForTests } from './confirm-dialog';
 import { answerConfirmDialog } from '../utils/test-confirm-dialog';
 import '../views/authed/tools-view';
 import { rememberSetup } from './connection-setup-page';
@@ -61,7 +62,7 @@ const rows = ['list', 'edit', 'unknown', 'disabled', 'shadowed', 'later'].map(
     access_rules: i === 1 ? [existing] : [],
   })
 );
-const label = 'Review read-only preset';
+const label = 'Review server preset';
 const original = location.href;
 function button(root: ParentNode, text: string): HTMLElement | undefined {
   return [...root.querySelectorAll<HTMLElement>('sl-button')].find(
@@ -168,10 +169,24 @@ describe('New Tools · server preset', () => {
           const saved = JSON.parse(String(init?.body));
           body = saved;
           if (confirmSave)
-            for (const rule of saved.rules) {
-              tools.find((t) => t.name === rule.tool)!.access_rules = [
-                { ...existing, action: rule.action },
-              ];
+            for (const tool of tools) {
+              const selected = saved.rules.filter(
+                (rule: { tool: string }) => rule.tool === tool.name
+              );
+              if (selected.length)
+                Object.assign(tool, {
+                  access_rules: selected.map(
+                    (
+                      rule: { action: string; expression?: string },
+                      priority: number
+                    ) => ({
+                      ...existing,
+                      priority,
+                      action: rule.action,
+                      condition_expression: rule.expression ?? null,
+                    })
+                  ),
+                });
             }
           return Response.json({ results: saved.rules });
         }
@@ -215,6 +230,7 @@ describe('New Tools · server preset', () => {
     });
   });
   afterEach(() => {
+    resetConfirmDialogForTests();
     sinon.restore();
     setConsoleSession(null);
     resetConsolePreferencesForTest();
@@ -376,6 +392,11 @@ describe('New Tools · server preset', () => {
     expect(posts).to.deep.equal(['/mcp-servers/records/rule-suggestions/save']);
     expect(body).to.deep.equal({
       read_only_preset: true,
+      preset_review: Object.fromEntries(
+        tools
+          .filter((t) => t.is_enabled && !t.shadowed)
+          .map((t) => [t.name, { hint: t.read_only_hint, choice: 'default' }])
+      ),
       expected_rules: {
         list: null,
         edit: { id: 'existing', action: 'allow' },
@@ -520,6 +541,63 @@ describe('New Tools · server preset', () => {
     await waitUntil(() => button(root, label));
     await review();
   }
+
+  it('reviews explicit lookups and replaces an every-call ask only on confirmation', async () => {
+    tools = ['docs', 'search', 'whoami', 'execute'].map((name, i) => ({
+      ...rows[0],
+      id: name,
+      name,
+      upstream_name: name,
+      read_only_hint: [false, false, true, null][i],
+      destructive_hint: i === 3,
+      inspection_profile: i === 3 ? 'fetch' : null,
+      access_rules:
+        i === 3 ? [{ ...existing, action: 'require_approval' }] : [],
+    }));
+    server.tools = 4;
+    server.no_rule = 3;
+    confirmSave = true;
+    await detail();
+    const split = root.querySelector('.read-preset')!;
+    expect(split.textContent).to.include('Records marks this as not read-only');
+    expect(split.textContent).to.include('Records provides no read-only hint');
+    expect(split.textContent).to.include('Every script needs approval');
+    for (const name of ['docs', 'search']) {
+      split
+        .querySelector<HTMLElement>(
+          '[aria-label="Run ' + name + ' without approval"]'
+        )!
+        .click();
+      await aTimeout(0);
+    }
+    button(split, 'Inspect scripts on this tool')!.click();
+    await waitUntil(() => split.textContent!.includes('Read-only scripts run'));
+    button(split, 'Apply preset')!.click();
+    expect(await answerConfirmDialog(false)).to.include('execute');
+    await waitUntil(
+      () =>
+        !document
+          .querySelector('confirm-dialog')
+          ?.shadowRoot?.querySelector('sl-dialog')
+    );
+    expect(posts).to.be.empty;
+    button(split, 'Apply preset')!.click();
+    await answerConfirmDialog(true);
+    await waitUntil(() => root.textContent!.includes('Preset applied'));
+    expect(posts).to.have.length(1);
+    expect(body.preset_review).to.deep.equal({
+      docs: { hint: false, choice: 'allow' },
+      search: { hint: false, choice: 'allow' },
+      whoami: { hint: true, choice: 'default' },
+      execute: { hint: null, choice: 'inspect' },
+    });
+    expect(body.remove_every_call).to.deep.equal({
+      execute: [{ id: 'existing', action: 'require_approval' }],
+    });
+    expect(
+      tools[3].access_rules.map((r) => r.condition_expression)
+    ).to.deep.equal(['code.writes', 'code.read_only']);
+  });
 
   it('checks the inventory and explains the default after a rejected preset', async () => {
     tools = tools

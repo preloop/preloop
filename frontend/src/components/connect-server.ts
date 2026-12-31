@@ -883,7 +883,7 @@ export class ConnectServer extends MCPServerForm {
         )
           this.reviewPreset?.(target, event.currentTarget as HTMLElement);
       }}
-      >${verified.tools.every((t) => !t.read_hint) && verified.tools.length === verified.count.total ? 'Review Ask for all' : 'Review read-only preset'}</sl-button
+      >Review server preset</sl-button
     >`;
   }
   protected override restSaved(server: Receipt): boolean {

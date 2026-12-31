@@ -1315,7 +1315,7 @@ export class WriteRule extends LitElement {
           !r.caller &&
           r.is_enabled &&
           r.action === rule.action &&
-          r.condition_expression === rule.expression
+          (r.condition_expression || 'true') === rule.expression
       )
     );
     if (

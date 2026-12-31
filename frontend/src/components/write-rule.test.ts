@@ -217,7 +217,8 @@ describe('Write a rule · inspection and account settings', () => {
               ]
             : ordered.map((r) => ({
                 ...r,
-                condition_expression: r.expression,
+                condition_expression:
+                  script && r.expression === 'true' ? null : r.expression,
                 is_enabled: true,
               })),
         });
@@ -429,6 +430,36 @@ describe('Write a rule · inspection and account settings', () => {
     expect(changes()).to.be.empty;
   });
 
+  it('verifies a saved every-script ask with an empty condition', async () => {
+    script = true;
+    const name = 'reports_execute';
+    offered = [
+      {
+        name: 'Every call needs approval',
+        tool: name,
+        checks: [],
+        rules: [
+          {
+            id: 'ask',
+            tool: name,
+            expression: 'true',
+            action: 'require_approval',
+            ticked: true,
+            sentence: '',
+          },
+        ],
+      },
+    ];
+    const node = await mount('?source=reports&tool=reports%2Fexecute');
+    const panel = () =>
+      node.shadowRoot!.querySelector('code-rule-presets')?.shadowRoot;
+    await waitUntil(() => !!panel()?.querySelector('summary'));
+    panel()!.querySelector('summary')!.click();
+    panel()!.querySelector('sl-button')!.click();
+    await waitUntil(() => !!panel()?.querySelector('[role=status]'));
+    expect(ordered).to.deep.equal(offered[0].rules);
+  });
+
   it('uses the original executor for previews and confirms all saved decisions in order', async () => {
     script = true;
     session.permissions = [...(session.permissions ?? []), 'manage_account'];
@@ -462,7 +493,7 @@ describe('Write a rule · inspection and account settings', () => {
     expect(preview.toolId).to.equal('reports/execute');
     expect(preview.profile).to.equal('cloudflare');
     expect(panel()!.querySelector('summary')!.textContent).to.contain(
-      'Code inspection'
+      'Script inspection'
     );
     expect(changes()).to.be.empty;
     panel()!.querySelector('summary')!.click();

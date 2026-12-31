@@ -720,7 +720,7 @@ export class ToolSetsPanel extends LitElement {
                   : []),
                 ...(row.tool?.free_form_code || row.tool?.code_inspection
                   ? [
-                      ['code_writes', 'Reads run, writes need approval'],
+                      ['code_writes', 'Inspect scripts on this tool'],
                       ['code_no_delete', 'Deny deletes, approve other writes'],
                     ]
                   : []),

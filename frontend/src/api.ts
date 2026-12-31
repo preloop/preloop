@@ -13233,13 +13233,25 @@ export interface SavedSuggestedRule {
   summary: string;
 }
 
+export type PresetChoice = 'default' | 'allow' | 'inspect';
+export type BlanketRemovals = Record<string, { id: string; action: string }[]>;
+
+export class ShadowedPresetError extends Error {
+  constructor(readonly blockers: BlanketRemovals) {
+    super('Earlier rules match every call. Review the preset again.');
+  }
+}
+
 /** Save the suggested rules the user kept ticked. */
 export async function saveSuggestedRules(
   serverId: string,
   rules: DraftRule[],
   expectedRules?: Record<string, { id: string; action: string } | null>,
   readOnlyPreset?: boolean,
-  options?: Pick<AuthFetchOptions, 'retryAuth'>
+  options?: Pick<AuthFetchOptions, 'retryAuth'> & {
+    review?: Record<string, { hint: boolean | null; choice: PresetChoice }>;
+    removals?: BlanketRemovals;
+  }
 ): Promise<SavedSuggestedRule[]> {
   const response = await fetchWithAuth(
     `${REST_API_PREFIX}/mcp-servers/${encodeURIComponent(serverId)}/rule-suggestions/save`,
@@ -13251,11 +13263,15 @@ export async function saveSuggestedRules(
         rules,
         expected_rules: expectedRules,
         read_only_preset: readOnlyPreset,
+        preset_review: options?.review,
+        remove_every_call: options?.removals,
       }),
     }
   );
   if (!response.ok) {
     const errorData = await response.json().catch(() => ({}));
+    if (response.status === 409 && errorData.detail?.remove_every_call)
+      throw new ShadowedPresetError(errorData.detail.remove_every_call);
     throw new Error(
       extractErrorMessage(errorData, 'The rules could not be saved.')
     );

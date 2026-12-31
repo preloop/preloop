@@ -2739,7 +2739,6 @@ ${visibleText(typeof value === 'string' ? value : JSON.stringify(value, null, 2)
                             ></code-protection-preview>`
                           : nothing
                       }
-                      <h3>Inspection presets</h3>
                       <code-rule-presets
                         .serverId=${code.source_id}
                         .toolName=${code.name}
