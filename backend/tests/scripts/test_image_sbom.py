@@ -248,6 +248,30 @@ class ImageSBOMTests(unittest.TestCase):
         )
         self.assertEqual(sleep.call_args_list, [call(1)] * 3)
 
+    def test_tag_read_retries_missing_manifest_url(self) -> None:
+        """Buildx may report a missing manifest URL while resolving the tag."""
+        miss = subprocess.CalledProcessError(
+            1,
+            "docker",
+            stderr=(
+                b"ERROR: failed to copy: httpReadSeeker: failed open: content at "
+                b"https://ghcr.io/v2/preloop/preloop/manifests/sha256:"
+                b"c8c6de15ab0d67596e1bcfc274b66259a52679474f1a66ff0f187536347c67c9"
+                b" not found: not found\n"
+            ),
+        )
+        with (
+            patch("time.sleep") as sleep,
+            patch.object(
+                image_sbom.subprocess,
+                "check_output",
+                side_effect=[miss, json.dumps(self.image.split("@")[1]).encode()],
+            ) as run,
+        ):
+            image_sbom.verify_tag(self.image, TAG[1:])
+        sleep.assert_called_once_with(1)
+        self.assertEqual(run.call_args_list[0], run.call_args_list[1])
+
     def test_registry_retry_limit_and_permanent_errors(self) -> None:
         """Only registry misses receive backoff, and exhaustion fails closed."""
         for message, delays in [

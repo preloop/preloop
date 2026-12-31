@@ -148,7 +148,8 @@ def _inspect(reference: str, *options: str) -> bytes:
             message = (error.stderr or b"").decode(errors="replace")
             # SBOM resolution may fail on an attestation below the pinned index.
             missing = re.search(
-                rf"(?:{re.escape(reference)}|sha256:[0-9a-f]{{64}}): not found\s*$",
+                rf"(?:{re.escape(reference)}|sha256:[0-9a-f]{{64}}"
+                r"(?: not found)?): not found\s*$",
                 message,
             )
             delay = next(delays, None)
