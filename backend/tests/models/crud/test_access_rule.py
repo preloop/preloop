@@ -185,6 +185,8 @@ def _agent_with_session_keys(
             )
             for name, context in contexts.items()
         }
+        keys["own_session"].is_active = False
+        keys["own_session"].expires_at = now
         db.add_all(keys.values())
         db.flush()
         db.add(
@@ -207,12 +209,14 @@ def _agent_with_session_keys(
 @contextmanager
 def _counted_reads(engine: Any) -> Iterator[dict[str, int]]:
     """Count the session rows and whole key contexts that statements return."""
-    reads = {"session_rows": 0, "whole_contexts": 0}
+    reads = {"session_rows": 0, "whole_contexts": 0, "bindings": 0}
 
     def count(
         conn: Any, cursor: Any, statement: str, params: Any, ctx: Any, many: bool
     ) -> None:
         columns = statement.split("FROM", 1)[0]
+        if "AS shared_id" in columns:
+            reads["bindings"] += cursor.rowcount
         if "FROM runtime_session" in statement:
             reads["session_rows"] += cursor.rowcount
         if "api_key.context_data" in columns.replace("api_key.context_data ->>", ""):
@@ -253,7 +257,7 @@ def test_bundle_does_not_read_every_session_or_whole_key_contexts(
         crud.bundle(account_id=account)
     # Only the agent's own session, not the forty others, and only the three
     # fields a key's context is asked for.
-    assert reads == {"session_rows": 1, "whole_contexts": 0}
+    assert reads == {"session_rows": 1, "whole_contexts": 0, "bindings": 1}
 
 
 def test_bundle_binds_a_shared_agent_key_without_reading_its_whole_context(
