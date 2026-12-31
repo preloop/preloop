@@ -1,5 +1,7 @@
 # ADR 0002 — Release realtime delivery with the API
 
+Editions: Preloop (open source). Contributor documentation for this repository.
+
 | | |
 |---|---|
 | Status | Proposed |
@@ -51,8 +53,9 @@ change would also require reimplementing these behaviors.
 A slow consumer alert identifies a subscription under pressure. It cannot
 distinguish a blocked event loop from slow visibility checks or an arrival
 burst. A smaller test selection says little about production contention.
-The pilot has yet to demonstrate that independent releases would prevent a
-failure or shorten recovery.
+The [component boundary pilot](https://github.com/preloop/preloop/issues/3659)
+has yet to demonstrate that independent releases would prevent a failure
+or shorten recovery.
 
 ## When to reconsider
 
