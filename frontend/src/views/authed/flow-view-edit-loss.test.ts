@@ -410,8 +410,14 @@ describe('Flow edit access changes', () => {
   it('rejects a Classic regrant for an unverified account', async () => {
     await mount(503);
     await renew([]);
-    definition = () => Response.json({ ...flow, account_id: undefined });
+    const finish = holdDefinition();
     await renew(editor);
+    expect(form()).null;
+    expect(link()).null;
+    finish(Response.json({ ...flow, account_id: undefined }));
+    await waitUntil(() =>
+      view.shadowRoot!.textContent?.includes('outside your access')
+    );
     expect(reads).length(2);
     expect(view.shadowRoot!.textContent).to.contain('outside your access');
     expect(form()).null;
