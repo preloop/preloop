@@ -1091,6 +1091,7 @@ export class ApprovalView extends AuthedElement {
   disconnectedCallback() {
     ++this.requestGeneration;
     this.caseAbort?.abort();
+    this.receiptDelays = [];
     this.caseKey = '';
     this.heldContent = null;
     super.disconnectedCallback();
@@ -1281,6 +1282,7 @@ export class ApprovalView extends AuthedElement {
     this.nowMs = Date.now();
     this.caseAbort?.abort();
     this.caseData = null;
+    this.receiptDelays = [];
     this.caseKey = '';
     this.caseError = false;
     this.caseLoading = false;
@@ -3053,6 +3055,33 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
   /** Counts live changes that leave the status as it was. */
   private caseVersion = 0;
 
+  private receiptDelays: number[] = [];
+
+  /** A synchronous caller can finish after the decision read, without a live event. */
+  private watchReceipt(data: ApprovalCase, signal: AbortSignal): void {
+    if (
+      !this.receiptDelays.length ||
+      (data.receipt.state !== 'missing' && data.receipt.state !== 'running')
+    ) {
+      this.receiptDelays = [];
+      return;
+    }
+    const timer = window.setTimeout(async () => {
+      this.receiptDelays.shift();
+      try {
+        const { refresh } = readApprovalCase(data.id, signal);
+        const next = await refresh;
+        if (signal.aborted || next.id !== data.id) return;
+        this.caseData = next;
+        this.watchReceipt(next, signal);
+      } catch {
+        // Keep the last known outcome if a background read fails.
+        if (!signal.aborted) this.watchReceipt(data, signal);
+      }
+    }, this.receiptDelays[0]);
+    signal.addEventListener('abort', () => clearTimeout(timer), { once: true });
+  }
+
   /** New console: read the case beside the request; reuse a cached answer. */
   private loadCase(force = false): void {
     const request = this.approvalRequest;
@@ -3085,6 +3114,7 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
           return;
         }
         this.caseData = value;
+        this.watchReceipt(value, controller.signal);
         this.caseError = false;
       },
       () => {
@@ -3099,6 +3129,12 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
     super.updated?.(changed);
     if (this.missed && !this.submitting && !this.loading) void this.catchUp();
     if (changed.has('approvalRequest')) {
+      const previous = changed.get('approvalRequest') as ApprovalRequest | null;
+      const current = this.approvalRequest;
+      if (current?.status !== 'approved' || this.isQuestion)
+        this.receiptDelays = [];
+      else if (previous?.id === current.id && previous.status === 'pending')
+        this.receiptDelays = [1000, 2000, 4000, 8000, 16000];
       if (!this.approvalRequest) this.caseData = null;
       else this.loadCase();
     }

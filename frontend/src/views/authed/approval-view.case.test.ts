@@ -264,6 +264,106 @@ describe('ApprovalView in the new console', () => {
     localStorage.clear();
   });
 
+  describe('receipts after approval', () => {
+    let clock: sinon.SinonFakeTimers;
+
+    afterEach(() => clock?.restore());
+
+    async function approve() {
+      const data = caseOf();
+      stubFetch(request(), data);
+      const { view, frame } = await mount();
+      clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      data.status = 'approved';
+      data.can_decide = false;
+      data.receipt.state = 'missing';
+      const update = () =>
+        view['handleWebSocketMessage']({
+          type: 'approval_updated',
+          approval_request_id: 'req-1',
+          status: 'approved',
+        });
+      update();
+      await clock.tickAsync(0);
+      expect(text(frame.shadowRoot)).to.include('No result was recorded');
+      const reads = () =>
+        fetchStub
+          .getCalls()
+          .filter((call) =>
+            String(call.args[0]).endsWith('/cases/approval/req-1')
+          ).length;
+      return { data, view, frame, reads, update };
+    }
+
+    for (const [status, message] of [
+      ['executed', 'The call ran.'],
+      ['failed', 'The call was let through and failed.'],
+    ]) {
+      it('shows a late ' + status + ' receipt and stops reading', async () => {
+        const { data, frame, reads } = await approve();
+        data.receipt.state = 'running';
+        await clock.tickAsync(1000);
+        expect(text(frame.shadowRoot)).to.include('The call is running.');
+        data.receipt = { state: 'received', status, summary: null };
+        await clock.tickAsync(2000);
+        expect(text(frame.shadowRoot)).to.include(message);
+        const count = reads();
+        await clock.tickAsync(60000);
+        expect(reads()).to.equal(count);
+        expect(decisions).to.be.empty;
+      });
+    }
+
+    it('keeps an unknown outcome after a bounded wait', async () => {
+      const { frame, reads } = await approve();
+      const initial = reads();
+      await clock.tickAsync(60000);
+      expect(reads() - initial).to.equal(5);
+      expect(text(frame.shadowRoot)).to.include('No result was recorded');
+    });
+
+    it('leaves execution to the caller when a poll is required', async () => {
+      const { data, frame, reads } = await approve();
+      const initial = reads();
+      data.receipt.state = 'awaiting_poll';
+      await clock.tickAsync(60000);
+      expect(reads()).to.equal(initial + 1);
+      expect(text(frame.shadowRoot)).to.include('Not run yet.');
+    });
+
+    it('stops checking when disconnected', async () => {
+      const { view, reads } = await approve();
+      const initial = reads();
+      view.remove();
+      await clock.tickAsync(60000);
+      expect(reads()).to.equal(initial);
+    });
+
+    it('ignores a slow check superseded by a live receipt', async () => {
+      const { data, frame, update } = await approve();
+      let release!: () => void;
+      const stale = json(data);
+      const pending = fetchStub.withArgs(
+        sinon.match(/cases\/approval\/req-1$/)
+      );
+      pending.onCall(pending.callCount).returns(
+        new Promise<Response>((resolve) => {
+          release = () => resolve(stale);
+        })
+      );
+      await clock.tickAsync(1000);
+      expect(pending.callCount).to.equal(3);
+      data.receipt = { state: 'received', status: 'failed', summary: null };
+      update();
+      await clock.tickAsync(0);
+      release();
+      await clock.tickAsync(60000);
+      expect(text(frame.shadowRoot)).to.include(
+        'The call was let through and failed.'
+      );
+    });
+  });
+
   describe('correcting a call', () => {
     const editable = {
       tool_args: { amount: 24000, currency: 'gbp' },
