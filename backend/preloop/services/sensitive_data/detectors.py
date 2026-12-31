@@ -459,6 +459,20 @@ _PHONE_EU_RE = re.compile(r"(?<![\w+])0\d(?:[\s.\-/]?\d){7,12}(?!\w)")
 
 _CARD_RE = re.compile(r"(?<!\d)\d(?:[ \-]?\d){12,18}(?!\d)")
 
+#: UUIDs, and hashes of 32 or more hex digits. Their digit runs look like phone,
+#: card and national numbers, and replacing part of an id makes a tool act on
+#: something else. A run of decimal digits alone is not treated as an id. Only
+#: another hex digit continues an id, so ``0x`` and other prefixes may touch it,
+#: and so may an escape such as ``%3D``.
+_IDENTIFIER_RE = re.compile(
+    r"(?:(?<![0-9A-Fa-f])|(?<=%[0-9A-Fa-f]{2}))(?:"
+    r"[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}"
+    r"|(?=[0-9]*[A-Fa-f])[0-9A-Fa-f]{32,}"
+    r")(?![0-9A-Fa-f])"
+)
+#: Types found by the shape of their digits alone.
+_DIGIT_TYPES = frozenset({"phone", "credit_card", "national_id"})
+
 _IBAN_RE = re.compile(r"(?<![A-Z0-9])[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]){11,30}(?![A-Z0-9])")
 
 _IPV4_RE = re.compile(r"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w.])")
@@ -627,8 +641,19 @@ def _detect_email(text: str, _config: DetectorConfig) -> Iterable[Match]:
         yield Match("email", local.start(), domain.end(), 0.95)
 
 
+def _is_timestamp(number: str) -> bool:
+    """A bare Unix time in seconds, milliseconds or microseconds.
+
+    US area codes and bank card numbers never start with 1, and a bare number
+    with country code 1 has 11 digits, so none of them has this shape.
+    """
+    return number.isdigit() and number[0] == "1" and len(number) in {10, 13, 16}
+
+
 def _detect_phone(text: str, _config: DetectorConfig) -> Iterable[Match]:
     for found in _PHONE_US_RE.finditer(text):
+        if _is_timestamp(found.group(0)):
+            continue
         yield Match("phone", found.start(), found.end(), 0.7)
     for found in _PHONE_E164_RE.finditer(text):
         if 8 <= len(_digits(found.group(0))) <= 15:
@@ -641,7 +666,7 @@ def _detect_phone(text: str, _config: DetectorConfig) -> Iterable[Match]:
 def _detect_credit_card(text: str, _config: DetectorConfig) -> Iterable[Match]:
     for found in _CARD_RE.finditer(text):
         digits = _digits(found.group(0))
-        if not _luhn_ok(digits):
+        if not _luhn_ok(digits) or _is_timestamp(found.group(0)):
             continue
         # A 15-digit run starting with 1 or 2 is the French NIR shape, not an
         # issuer range (Amex is 34/37). Lower confidence so a checksum-valid
@@ -989,6 +1014,20 @@ class _PatternBudget:
         return min(CUSTOM_PATTERN_TIMEOUT_SECONDS, remaining)
 
 
+def _outside_identifiers(text: str, matches: List[Match]) -> List[Match]:
+    """Drop digit matches that take in part of an identifier."""
+    if not any(match.type in _DIGIT_TYPES for match in matches):
+        return matches
+    spans = [found.span() for found in _IDENTIFIER_RE.finditer(text)]
+    ends = [end for _, end in spans]
+
+    def touches(match: Match) -> bool:
+        index = bisect_right(ends, match.start)
+        return index < len(spans) and spans[index][0] < match.end
+
+    return [m for m in matches if m.type not in _DIGIT_TYPES or not touches(m)]
+
+
 def _scan(text: str, config: DetectorConfig, budget: _PatternBudget) -> List[Match]:
     """Run every selected detector once over ``text``; matches may overlap."""
     custom_by_name = {item.name: item for item in config.custom_patterns}
@@ -997,7 +1036,7 @@ def _scan(text: str, config: DetectorConfig, budget: _PatternBudget) -> List[Mat
     for type_id in _selected_types(config):
         detector = _BUILTIN_DETECTORS.get(type_id)
         if detector is not None:
-            found.extend(detector(text, config))
+            found.extend(_outside_identifiers(text, list(detector(text, config))))
             continue
         registered = _REGISTERED.get(type_id)
         if registered is not None:
