@@ -422,6 +422,7 @@ nav:
       - Technical decisions and ADRs:
           - Technical decisions: architecture/decisions.md
           - 'ADR 0001: API versioning': architecture/decisions/0001-api-versioning.md
+          - 'ADR 0002: Realtime delivery': architecture/decisions/0002-realtime-release.md
       - Agent Control: architecture/agent-control.md
       - Managed bundles: architecture/managed-bundles.md
       - Tool configuration and approvals: architecture/approvals.md
