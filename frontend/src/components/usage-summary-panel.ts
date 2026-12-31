@@ -120,9 +120,11 @@ export class UsageSummaryPanel extends LitElement {
   private toggle(name: string, variable: string, on: boolean) {
     return html`<dt>${name}<small>${variable}</small></dt>
       <dd>
-        <sl-badge pill variant=${on ? 'success' : 'neutral'}
-          >${on ? 'On' : 'Off'}</sl-badge
-        >
+        ${
+          on
+            ? html`<sl-badge pill variant="success">On</sl-badge>`
+            : html`<sl-badge pill variant="neutral">Off</sl-badge>`
+        }
       </dd>`;
   }
 
