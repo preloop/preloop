@@ -270,6 +270,16 @@ async def _can_poll_approval(
     return True
 
 
+def _is_builtin_question(request: models.ApprovalRequest) -> bool:
+    """Distinguish a question with a continuation from a same-named proxy."""
+    from preloop.utils.approval_origin import ASKING_TOOLS
+
+    return (
+        request.tool_name in ASKING_TOOLS
+        and (request.rule_context or {}).get("tool_source") != "mcp"
+    )
+
+
 async def _wait_for_replay(
     db: AsyncSession, request: models.ApprovalRequest, ctx: Optional[Context]
 ) -> bool:
@@ -282,7 +292,6 @@ async def _wait_for_replay(
         wait_tick,
     )
     from preloop.services.approval_window import agent_wait
-    from preloop.utils.approval_origin import ASKING_TOOLS
 
     context = request.rule_context or {}
     if (
@@ -290,7 +299,7 @@ async def _wait_for_replay(
         or context.get("original_call_only")
         or context.get("poll_resource")
         or request.execution_id
-        or (request.tool_name in ASKING_TOOLS and context.get("tool_source") != "mcp")
+        or _is_builtin_question(request)
         or not request.approval_workflow
         or not request.approval_workflow.async_approval_enabled
     ):
@@ -2751,11 +2760,11 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
         Other clients can also receive the event log, votes and comments.
 
         Call this after a tool returns a response with status 'pending_approval'
-        to follow the request through its approval route. Call again now while
-        pending. Nothing will wake you up. Do not finish your turn or ask the
-        person to report back. For long waits or execution, use the returned
-        poll_interval_seconds between checks. Stop on a
-        terminal decision or error.
+        to follow the request through its approval route. For replayable calls,
+        check again now while pending and keep your turn open. Questions can
+        deliver an answer on a later turn. Follow the returned instructions
+        and poll_interval_seconds for longer waits. Stop on a terminal decision
+        or error.
         """
         import json
         from preloop.services.dynamic_fastmcp_http import get_current_user_context
@@ -2955,6 +2964,7 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                         request_id,
                         requested_at=getattr(approval_request, "requested_at", None),
                         expires_at=approval_request.expires_at,
+                        open_question=_is_builtin_question(approval_request),
                     )
                     if "timeout_seconds" in poll:
                         response["remaining_seconds"] = poll["timeout_seconds"]

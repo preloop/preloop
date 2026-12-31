@@ -277,6 +277,11 @@ async def test_polling_distinguishes_the_wait_from_expiry(world: World) -> None:
     early = await world.status()
     assert early["status"] == "pending" and early["remaining_seconds"] > 180
     assert "eu-west-1" in early["message"]
+    for response in (pending, early):
+        assert "get_approval_status" in response["message"]
+        assert "Do not finish your turn" not in response["message"]
+        assert "Nothing will wake" not in response["message"]
+        assert response["poll_interval_seconds"] == 15
 
     world.pass_time(604801)
     late = await world.status()

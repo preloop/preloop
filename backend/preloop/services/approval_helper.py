@@ -462,7 +462,9 @@ def _still_open(
     from preloop.services.ask_user_inband import approval_console_url
 
     until = utc_isoformat(open_until) if open_until else None
-    poll = polling_fields(request_id, requested_at=requested_at, expires_at=open_until)
+    poll = polling_fields(
+        request_id, requested_at=requested_at, expires_at=open_until, open_question=True
+    )
     return json.dumps(
         {
             **poll,
@@ -1593,6 +1595,7 @@ async def require_approval(
                         requested_at=requested_at,
                         expires_at=approval_request_expires_at,
                         fallback_seconds=workflow_timeout_seconds,
+                        open_question=question_outlives,
                     )
 
                     from preloop.services.ask_user_inband import (

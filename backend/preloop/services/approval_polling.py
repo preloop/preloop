@@ -54,6 +54,7 @@ def polling_fields(
     requested_at: datetime | None = None,
     expires_at: datetime | None = None,
     fallback_seconds: int | None = None,
+    open_question: bool = False,
 ) -> dict[str, Any]:
     """Describe the next check and the remaining time to collect a decision.
 
@@ -62,6 +63,7 @@ def polling_fields(
         requested_at: Original creation time, including on repeated checks.
         expires_at: Persisted answer deadline.
         fallback_seconds: Resolved window if no timestamp is available.
+        open_question: An answer can arrive on a later turn via a continuation.
 
     Returns:
         Agent instructions and the same polling limits for programmatic clients.
@@ -73,17 +75,25 @@ def polling_fields(
         if isinstance(expires_at, datetime)
         else fallback_seconds
     )
-    fields: dict[str, Any] = {
-        "message": (
-            "Nothing will wake you up. Call "
-            f"get_approval_status(request_id='{request_id}') again now. "
+    check = f"get_approval_status(request_id='{request_id}')"
+    if open_question:
+        instruction = (
+            f"Still waiting for a person. Keep checking {check} while the request is open. "
+            "Poll every 15 seconds for the first 5 minutes after the request, "
+            "every minute until 1 hour, then every 5 minutes. "
+            "Continue with other work between checks if there is any. "
+        )
+    else:
+        instruction = (
+            f"Nothing will wake you up. Call {check} again now. "
             "Do not finish your turn or ask the person to report back "
             "while the request is open. "
             "Continue with other work between checks if available. "
             "For longer waits, check every 15 seconds for the first 5 minutes, "
             "every minute until 1 hour, then every 5 minutes. "
-            "Check once at the deadline if still pending."
-        ),
+        )
+    fields: dict[str, Any] = {
+        "message": instruction + "Check once at the deadline if still pending.",
         "poll_interval_seconds": interval,
     }
     if remaining is not None:
