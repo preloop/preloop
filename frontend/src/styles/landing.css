@@ -1671,3 +1671,64 @@ summary.faq-question:hover sl-icon {
     max-width: 100%;
   }
 }
+
+.use-cases {
+  padding-block: 3rem 4rem;
+}
+.case-heading,
+.case-grid a > span {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+.case-heading {
+  flex-wrap: wrap;
+  margin-bottom: 1.5rem;
+}
+.case-heading h2 {
+  margin: 0;
+  font-size: clamp(1.6rem, 3vw, 2.25rem);
+  letter-spacing: -0.035em;
+}
+.case-heading a,
+.case-grid a > span {
+  color: #80dfd1;
+  font-size: 0.95rem;
+  font-weight: 600;
+}
+.case-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 1rem;
+}
+.case-grid a {
+  padding: 1.25rem;
+  border: 1px solid #394652;
+  border-radius: 12px;
+  background: linear-gradient(140deg, #21333b, #1d2330);
+  font-size: 1.25rem;
+  font-weight: 500;
+  line-height: 1.4;
+  color: #e6edf3;
+  text-decoration: none;
+}
+.case-grid a > span {
+  margin-bottom: 1.5rem;
+}
+.case-grid a:is(:hover, :focus-visible) {
+  border-color: #80dfd1;
+}
+@media (max-width: 1080px) {
+  .case-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 600px) {
+  .case-grid {
+    grid-template-columns: 1fr;
+  }
+  .case-grid a > span {
+    margin-bottom: 0.5rem;
+  }
+}

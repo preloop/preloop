@@ -121,17 +121,19 @@ export function discover_static_markdown_pages(
   }
 
   if (isSaas) {
-    const resourcesDir = path.join(brandDir, 'resources');
-    if (fs.existsSync(resourcesDir)) {
-      for (const filename of fs.readdirSync(resourcesDir)) {
-        if (!filename.endsWith('.md')) {
-          continue;
+    for (const prefix of ['resources', 'use-cases']) {
+      const resourcesDir = path.join(brandDir, prefix);
+      if (fs.existsSync(resourcesDir)) {
+        for (const filename of fs.readdirSync(resourcesDir)) {
+          if (!filename.endsWith('.md')) {
+            continue;
+          }
+          const slug = filename.replace(/\.md$/, '');
+          if (!isStaticMarkdownSlug(slug)) {
+            continue;
+          }
+          pages.push(staticMarkdownPageForSlug(slug, prefix));
         }
-        const slug = filename.replace(/\.md$/, '');
-        if (!isStaticMarkdownSlug(slug)) {
-          continue;
-        }
-        pages.push(staticMarkdownPageForSlug(slug, 'resources'));
       }
     }
   }
@@ -446,6 +448,15 @@ export function brandPlugin(
         throw new Error(
           `Brand "${brandKey}" not found in brands.yaml. Available brands: ${Object.keys(brands.brands).join(', ')}`
         );
+      }
+
+      if (brandConfig.use_cases) {
+        const paths = new Set(
+          loadStaticMarkdownPages().map(({ path }) => path)
+        );
+        brandConfig.use_cases = paths.has('/use-cases')
+          ? brandConfig.use_cases.filter(({ href }) => paths.has(href))
+          : [];
       }
 
       const pricing = brandConfig.landing?.pricing;
@@ -1039,6 +1050,7 @@ export function brandPlugin(
           !(brandConfig as any).edition
             ? get_vs_nav_links(discover_vs_slugs(contentBasePath, brandKey))
             : [],
+        use_cases: brandConfig.use_cases,
         static_markdown_pages: loadStaticMarkdownPages(),
         legal_disclaimer:
           (brandConfig.landing as { legal_disclaimer?: string })
@@ -1106,7 +1118,10 @@ export async function generateSlottedContentForRoute(
   blogPosts: BlogPost[] = []
 ): Promise<string> {
   // Login-first editions must not flash prerendered marketing before routing.
-  if (config.edition === 'selfhosted' && (route === '/' || route === '/pricing')) {
+  if (
+    config.edition === 'selfhosted' &&
+    (route === '/' || route === '/pricing')
+  ) {
     return '';
   }
 
@@ -1183,6 +1198,13 @@ export async function generateSlottedContentForRoute(
           )}</p>`
         : ''
     }
+
+    ${(config.use_cases ?? [])
+      .map(
+        ({ href, label, title }) =>
+          `<a slot="use-cases" href="${escapeAttr(href)}">${escapeHtml(label)} — ${escapeHtml(title)}</a>`
+      )
+      .join('\n')}
 
     <!-- Get Started section slots -->
     <span slot="get-started-title">${getStarted.title || ''}</span>

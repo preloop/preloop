@@ -1629,6 +1629,31 @@ export class LandingView extends LitElement {
         </a>`;
   }
 
+  private _renderUseCases() {
+    const cases = getBrandConfig().use_cases?.filter(
+      ({ href }) => href !== '/use-cases'
+    );
+    if (!cases?.length) return '';
+    return html`
+      <section class="use-cases section-container" aria-label="Use cases">
+        <div class="case-heading">
+          <h2>What would you let an agent do?</h2>
+          <a href="/use-cases">All use cases →</a>
+        </div>
+        <div class="case-grid">
+          ${cases.map(
+            ({ label, title, href }) => html`
+              <a href=${href}>
+                <span>${label} <span aria-hidden="true">↗</span></span>
+                ${title}
+              </a>
+            `
+          )}
+        </div>
+      </section>
+    `;
+  }
+
   private _renderHeroDemo() {
     if (!this._heroInstall || !this._ctaSecondary) return '';
     return html`<div class="section-container hero-secondary-cta">
@@ -2030,6 +2055,7 @@ export class LandingView extends LitElement {
             </div>
           </div>
         </section>
+        ${this._renderUseCases()}
         ${
           this._featuredVideo?.enabled
             ? html`

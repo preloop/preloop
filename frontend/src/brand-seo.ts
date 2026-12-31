@@ -295,6 +295,9 @@ export function get_route_from_filename(filename: string): string {
     return `/vs/${vsMatch[1]}`;
   }
 
+  const useCase = filename.match(/use-cases[\\/]([a-z0-9-]+)\.html$/);
+  if (useCase) return `/use-cases/${useCase[1]}`;
+
   const resourcesMatch = filename.match(
     /resources[\\/]([A-Za-z0-9_-]+)\.html$/
   );
@@ -351,6 +354,19 @@ function get_route_meta(
   const default_og_image = meta.og_image || '';
   const default_og_title = meta.og_title || default_title;
   const default_og_description = meta.og_description || default_description;
+
+  const useCase = config.use_cases?.find(({ href }) => href === route);
+  if (useCase) {
+    const title = `${useCase.title} | ${config.name}`;
+    return {
+      title,
+      description: useCase.description,
+      keywords: default_keywords,
+      og_title: title,
+      og_description: useCase.description,
+      og_image: default_og_image,
+    };
+  }
 
   switch (route) {
     case '/':

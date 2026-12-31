@@ -1029,6 +1029,13 @@ describe('router', () => {
       );
     });
 
+    it('lets the browser load prerendered use cases', async () => {
+      await router.setRoutes([{ path: '(.*)', component: 'div' }], true);
+      for (const href of ['/use-cases', '/use-cases/fintech']) {
+        expect(await clickThroughShadowRoot(href), href).to.equal(false);
+      }
+    });
+
     it('leaves links to static files to the browser', async () => {
       await router.setRoutes([{ path: '(.*)', component: 'div' }], true);
       for (const href of [

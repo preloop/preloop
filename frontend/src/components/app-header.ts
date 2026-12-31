@@ -78,7 +78,7 @@ export class AppHeader extends LitElement {
       color: var(--sl-color-primary-500);
     }
 
-    @media (max-width: 768px) {
+    @media (max-width: 900px) {
       nav {
         display: none;
         position: absolute;
@@ -220,6 +220,13 @@ export class AppHeader extends LitElement {
                       )
                         ? html`<sl-button href="/about" variant="text"
                             >About</sl-button
+                          >`
+                        : ''
+                    }
+                    ${
+                      getBrandConfig().use_cases?.length
+                        ? html`<sl-button href="/use-cases" variant="text"
+                            >Use cases</sl-button
                           >`
                         : ''
                     }

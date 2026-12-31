@@ -311,6 +311,9 @@ function routableAnchor(event: MouseEvent): HTMLAnchorElement | undefined {
   const url = new URL(anchor.href, document.baseURI);
   if (url.origin !== window.location.origin) return undefined;
   if (url.pathname === window.location.pathname && url.hash) return undefined;
+  // Load the prerendered use case document with its own title, canonical
+  // URL and scroll position, even from a link deep in the landing page.
+  if (/^\/use-cases(?:\/|$)/.test(url.pathname)) return undefined;
   if (STATIC_FILE_PATH.test(url.pathname)) return undefined;
   return anchor;
 }
