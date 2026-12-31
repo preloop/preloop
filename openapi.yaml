@@ -67376,6 +67376,10 @@ components:
           - type: 'null'
           title: Approval route ID
           deprecated: true
+        require_reason:
+          type: boolean
+          title: Require Reason
+          default: false
         execution_notice:
           anyOf:
           - type: string

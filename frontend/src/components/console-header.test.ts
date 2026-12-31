@@ -1366,6 +1366,39 @@ describe('console-header bell approvals', () => {
     expect(unreadCount(el), 'stored notifications').to.equal(0);
   });
 
+  it('asks for a denial reason and submits it as comment on Enter', async () => {
+    const el = await header();
+    const sent: { comment?: string }[] = [];
+    const original = window.fetch;
+    window.fetch = async (input, init) => {
+      if (!String(input).endsWith('/decline')) return original(input, init);
+      sent.push(JSON.parse(String(init?.body)));
+      return Response.json({ status: 'declined' });
+    };
+    try {
+      el.shadowRoot!.querySelector<HTMLElement>(
+        '.approval-actions sl-button[variant=danger]'
+      )!.click();
+      const root = document.querySelector('confirm-dialog')!.shadowRoot!;
+      await waitUntil(() => root.activeElement?.localName === 'textarea');
+      expect(sent).to.have.length(0);
+      const field = root.querySelector('textarea')!;
+      field.value = 'Check the date first';
+      field.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Enter',
+          bubbles: true,
+          composed: true,
+        })
+      );
+      await waitUntil(() => sent.length === 1);
+      expect(sent[0].comment).to.equal('Check the date first');
+    } finally {
+      window.fetch = original;
+      document.querySelector('confirm-dialog')?.remove();
+    }
+  });
+
   it('answers a question with the exact option from the pending list', async () => {
     approvals = [
       {

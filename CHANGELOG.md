@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Classic and the new console show Markdown and multi-line prose in approval
+  arguments. **Source** shows the original text. When the preview omits
+  content, the source opens first with a warning. Links show their targets.
+- Classic asks for a reason before denying. Enter sends it, and an optional
+  reason can be empty. Inbox and Home keep one-click Deny beside **Reason…**.
+- In the Inbox, Classic approvals list and request pages, use J, K, an arrow
+  or a click to focus a request. A approves with Undo or opens Review. D opens
+  the reason field. Automatic focus changes leave both letters inactive.
+
 ### Fixed
 
 - The classic Agents canvas now offers **Load more agents** beside the count.
@@ -650,8 +661,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   then the main arguments, the rule and the deadline, each once. Approve and
   Deny are on the row. Calls that look destructive open first, and Deny always
   asks.
-- New console, **Inbox**: `J`, `K`, `A`, `D` and `X` work as soon as the list is
-  open, and the selection moves on after a decision. They stay quiet while you
+- New console, **Inbox**: `J`, `K` and `X` work as soon as the list is
+  open. Decision keys require a deliberate move. They stay quiet while you
   type or while a dialog or menu is open. **Letter keys** next to the list turns
   them off in this browser.
 - New console, approval page: an approved call says that it ran, and when, as
@@ -1095,10 +1106,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Home: a request or notice that is decided or dismissed no longer leaves an
   empty box of its height behind. The space closes as soon as nobody is using
   the page, and at once when you put the item away on Home.
-- Inbox: typing no longer decides requests. The single-letter keys for approve,
-  deny and dismiss are gone; press Tab to a button and Enter to use it. J, K,
-  the arrow keys and X still work. The approvals list of the classic console
-  lost its A and D keys too.
+- Inbox and Classic approvals ignore decision shortcuts while typing and
+  after a field disappears mid-word. Tab to a button and press Enter to use it.
 - Inbox: a held Enter key or a double click no longer decides the next request.
   Review next moves to its title.
 - Inbox: a request that somebody else decides stays on screen with the outcome

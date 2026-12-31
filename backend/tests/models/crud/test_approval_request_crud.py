@@ -224,6 +224,7 @@ def test_get_multi_by_account_pending_does_not_expire_stale_rows(
     mock_query = MagicMock()
     mock_db_session.query.return_value = mock_query
     mock_query.filter.return_value = mock_query
+    mock_query.options.return_value = mock_query
     mock_query.order_by.return_value = mock_query
     mock_query.offset.return_value = mock_query
     mock_query.limit.return_value = mock_query
@@ -253,6 +254,7 @@ def test_get_multi_by_account_approved_does_not_expire_stale_rows(
     mock_query = MagicMock()
     mock_db_session.query.return_value = mock_query
     mock_query.filter.return_value = mock_query
+    mock_query.options.return_value = mock_query
     mock_query.order_by.return_value = mock_query
     mock_query.offset.return_value = mock_query
     mock_query.limit.return_value = mock_query

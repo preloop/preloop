@@ -99,6 +99,7 @@ class ApprovalRequestPublic(BaseModel):
     # Keep the response shape for older clients. Only the authenticated read
     # supplies the call arguments.
     tool_args: dict
+    require_reason: bool = False
     managed_agent_name: Optional[str] = None
     rule_draft_eligible: bool = False
     agent_reasoning: Optional[str]
@@ -298,6 +299,12 @@ def _to_public_request(
             approval_request.tool_name, args, approval_request.rule_context
         ),
         tool_args={},
+        require_reason=getattr(
+            getattr(approval_request, "approval_workflow", None),
+            "require_reason",
+            False,
+        )
+        is True,
         arguments_version=len(edits_of(approval_request)),
         changed_arguments=changed_names(approval_request),
         managed_agent_name=agent_name or None,

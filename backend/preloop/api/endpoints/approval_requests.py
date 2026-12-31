@@ -781,6 +781,16 @@ async def _with_receipt(
     return item
 
 
+def _requires_reason(row: ApprovalRequest) -> bool:
+    """Read the flag only from the request's own account on console reads."""
+    workflow = getattr(row, "approval_workflow", None)
+    return (
+        workflow is not None
+        and workflow.account_id == row.account_id
+        and workflow.require_reason is True
+    )
+
+
 def _for_caller(
     row: Any,
     current_user: User,
@@ -905,6 +915,7 @@ def get_approval_request(
         has_vote_event=approval_request.id in voted_ids,
         own_only=own_work_user_id(db, current_user) is not None,
     )
+    item.require_reason = _requires_reason(approval_request)
     item.tool_source = recorded_tool_source(approval_request.rule_context) or (
         crud_approval_request.tool_sources(
             db, current_user.account_id, [approval_request]
@@ -1369,6 +1380,7 @@ def list_approval_requests(
         item = _for_caller(
             row, current_user, has_vote_event=row.id in voted_ids, own_only=own_only
         )
+        item.require_reason = _requires_reason(row)
         item.tool_source = recorded_tool_source(row.rule_context) or (
             sources.get(row.tool_configuration_id)
             if row.tool_configuration_id

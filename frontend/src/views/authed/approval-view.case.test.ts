@@ -1202,6 +1202,26 @@ describe('ApprovalView in the new console', () => {
       .shadowRoot!.querySelector<HTMLElement>('work-case > sl-button.deny')!
       .click();
 
+  it('requires deliberate page focus and holds A for Undo', async () => {
+    setUndoWindowForTest(5000);
+    stubFetch(request(), caseOf());
+    const { view } = await mount();
+    const press = (key: string) =>
+      view.dispatchEvent(
+        new KeyboardEvent('keydown', { key, bubbles: true, composed: true })
+      );
+    view.focus();
+    press('a');
+    await view.updateComplete;
+    expect(view.shadowRoot!.querySelector('[data-undo]')).to.equal(null);
+    press('j');
+    press('a');
+    await waitUntil(() => view.shadowRoot!.querySelector('[data-undo]'));
+    view.shadowRoot!.querySelector<HTMLElement>('[data-undo]')!.click();
+    await waitUntil(() => !view.shadowRoot!.querySelector('[data-undo]'));
+    expect(decisions).to.deep.equal([]);
+  });
+
   it('asks before denying', async () => {
     stubFetch(request(), caseOf());
     const { view } = await mount();

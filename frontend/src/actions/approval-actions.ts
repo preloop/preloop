@@ -140,7 +140,10 @@ export function approvalActions(
         available: (item) =>
           isDecidableRequest(item, now) &&
           !requestNeedsForm(item) &&
-          !(ctx.includeDetails && hasChangedArguments(item)),
+          !(
+            ctx.includeDetails &&
+            (hasChangedArguments(item) || item.require_reason)
+          ),
         onClick: ctx.onApprove ? () => ctx.onApprove!(request) : undefined,
       },
       // Denying stops the agent, so it confirms first (DESIGN.md).
@@ -172,7 +175,9 @@ export function approvalActions(
                 ? 'Open to answer'
                 : hasChangedArguments(request)
                   ? 'Review changes'
-                  : 'Details',
+                  : request.require_reason
+                    ? 'Review'
+                    : 'Details',
             href: approvalDetailUrl(request),
           }
         : null,

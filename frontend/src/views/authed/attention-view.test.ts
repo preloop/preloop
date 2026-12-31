@@ -1093,14 +1093,22 @@ describe('AttentionView', () => {
         .some((call) => String(call.args[0]).includes('/decline'));
     expect(declined(), 'denied without confirming').to.be.false;
 
-    (
-      document
-        .querySelector('confirm-dialog')!
-        .shadowRoot!.querySelector(
-          '[data-testid="confirm-dialog-confirm"]'
-        ) as HTMLElement
-    ).click();
+    const root = document.querySelector('confirm-dialog')!.shadowRoot!;
+    await waitUntil(() => root.activeElement?.localName === 'textarea');
+    const field = root.querySelector('textarea')!;
+    field.value = 'Review the delivery date';
+    field.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Enter',
+        bubbles: true,
+        composed: true,
+      })
+    );
     await waitUntil(declined, 'no decline call');
+    const call = fetchStub
+      .getCalls()
+      .find((call) => String(call.args[0]).includes('/decline'))!;
+    expect(JSON.parse(String(call.args[1].body)).comment).to.equal(field.value);
     resetConfirmDialogForTests();
   });
 

@@ -158,6 +158,42 @@ class TestInitializeMcpWithTools:
 
 @pytest.mark.asyncio
 class TestRegisteredToolBehaviour:
+    async def test_decline_comment_reaches_the_waiting_agent(
+        self, mcp_server: DynamicFastMCP
+    ) -> None:
+        """A terminal denial reports the approver's reason in the tool result."""
+        tool = await mcp_server.get_tool("get_approval_status")
+        row = models.ApprovalRequest(
+            id=uuid4(),
+            account_id=uuid4(),
+            status="declined",
+            tool_name="send_reply",
+            tool_args={},
+            approver_comment="Check the delivery date first.",
+            responses=[],
+        )
+        result = MagicMock()
+        result.scalar_one_or_none.return_value = row
+        events = MagicMock()
+        events.scalars.return_value = []
+        db = AsyncMock()
+        db.execute.side_effect = [result, events]
+
+        @asynccontextmanager
+        async def session() -> AsyncIterator[AsyncMock]:
+            yield db
+
+        with (
+            patch(
+                "preloop.services.dynamic_fastmcp_http.get_current_user_context",
+                return_value=SimpleNamespace(account_id=str(row.account_id)),
+            ),
+            patch("preloop.models.db.session.get_async_db_session", new=session),
+        ):
+            payload = json.loads(await tool.fn(request_id=str(row.id)))
+        assert payload["status"] == "declined"
+        assert payload["reason"] == row.approver_comment
+
     @pytest.mark.parametrize("source", ["builtin", "mcp"])
     async def test_approval_replay_uses_the_owning_live_server(
         self, mcp_server: DynamicFastMCP, source: str

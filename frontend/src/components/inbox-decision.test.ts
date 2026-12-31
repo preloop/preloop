@@ -857,9 +857,7 @@ describe('inbox-decision', () => {
       });
       const why =
         el.shadowRoot!.querySelector<HTMLElement>('[data-deny-reason]')!;
-      expect(why.querySelector('sl-icon')!.getAttribute('label')).to.equal(
-        'Deny with a reason'
-      );
+      expect(why.getAttribute('aria-label')).to.equal('Deny with a reason');
       why.click();
       expect(asked).to.deep.equal([{ reason: true }]);
       expect(posts).to.have.length(0);
@@ -879,7 +877,7 @@ describe('inbox-decision', () => {
       await waitUntil(() => el.shadowRoot!.activeElement === field);
       const label = el.shadowRoot!.querySelector('label[for=reason]')!;
       expect(label.textContent).to.contain('optional');
-      expect(label.textContent).to.contain('agent reads it');
+      expect(label.textContent).to.contain('Enter to deny');
       expect(el.shadowRoot!.querySelector('[data-deny-reason]')).to.equal(null);
       field.value = 'Use the test account';
       field.dispatchEvent(new Event('input'));
@@ -888,6 +886,42 @@ describe('inbox-decision', () => {
       button(el, 'Deny').click();
       await waitUntil(() => posts.length === 1);
       expect(posts[0].body.comment).to.equal('Use the test account');
+    });
+
+    it('reviews short Markdown on Home and in the Inbox and sends the reason on Enter', async () => {
+      for (const compact of [false, true]) {
+        const value = row({ arguments: { body: '**Ready**' } });
+        const el = await fixture<InboxDecision>(
+          html`<inbox-decision
+            .compact=${compact}
+            .row=${value}
+          ></inbox-decision>`
+        );
+        if (compact) {
+          expect(button(el, 'Approve')).to.equal(undefined);
+          button(el, 'Review').click();
+          await el.updateComplete;
+        }
+        await waitUntil(() =>
+          el
+            .shadowRoot!.querySelector('approval-request-content')
+            ?.shadowRoot?.querySelector('approval-prose')
+            ?.shadowRoot?.querySelector('strong')
+        );
+        await el.askReason();
+        const field = el.shadowRoot!.querySelector('textarea')!;
+        field.value = 'Confirm delivery';
+        field.dispatchEvent(new Event('input'));
+        const count = posts.length;
+        field.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Enter', repeat: true })
+        );
+        expect(posts.length).to.equal(count);
+        field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+        await waitUntil(() => posts.length === count + 1);
+        expect(posts[count].body.comment).to.equal('Confirm delivery');
+        expect(posts[count].url).to.contain('/decline');
+      }
     });
 
     it('offers no second way where a reason is required anyway', async () => {
@@ -911,7 +945,7 @@ describe('inbox-decision', () => {
 
     it('offers the decision and nothing else', async () => {
       const el = await bar(row());
-      expect(labels(el)).to.deep.equal(['', 'Deny', 'Approve']);
+      expect(labels(el)).to.deep.equal(['Reason…', 'Deny', 'Approve']);
       expect(el.shadowRoot!.querySelector('a, dl, .consequence')).to.equal(
         null
       );
@@ -922,16 +956,22 @@ describe('inbox-decision', () => {
 
     it('asks to open whatever cannot be approved from one line', async () => {
       const cases: Array<[Record<string, unknown>, string[]]> = [
-        [{ high_risk: true }, ['', 'Deny', 'Review']],
+        [{ high_risk: true }, ['Reason…', 'Deny', 'Review']],
         // An older server does not say: treat it as marked.
-        [{ high_risk: undefined }, ['', 'Deny', 'Review']],
+        [{ high_risk: undefined }, ['Reason…', 'Deny', 'Review']],
         [{ require_reason: true }, ['Review']],
-        [{ can_approve: false }, ['', 'Deny', 'Review']],
-        [{ inspection: { statements: [] } }, ['', 'Deny', 'Review']],
-        [{ arguments: { note: 'n'.repeat(61) } }, ['', 'Deny', 'Review']],
-        [{ arguments: { note: 'one\ntwo' } }, ['', 'Deny', 'Review']],
-        [{ arguments: { note: 'a\u202eb' } }, ['', 'Deny', 'Review']],
-        [{ arguments: { a: 1, b: 2, c: 3, d: 4 } }, ['', 'Deny', 'Review']],
+        [{ can_approve: false }, ['Reason…', 'Deny', 'Review']],
+        [{ inspection: { statements: [] } }, ['Reason…', 'Deny', 'Review']],
+        [
+          { arguments: { note: 'n'.repeat(61) } },
+          ['Reason…', 'Deny', 'Review'],
+        ],
+        [{ arguments: { note: 'one\ntwo' } }, ['Reason…', 'Deny', 'Review']],
+        [{ arguments: { note: 'a\u202eb' } }, ['Reason…', 'Deny', 'Review']],
+        [
+          { arguments: { a: 1, b: 2, c: 3, d: 4 } },
+          ['Reason…', 'Deny', 'Review'],
+        ],
       ];
       for (const [evidence, expected] of cases) {
         const el = await bar(row(evidence));
@@ -2036,6 +2076,7 @@ describe('inbox-decision', () => {
       );
       // The closed row names the effect, and keeps the menu for the open one.
       expect(labels(el)).to.deep.equal([
+        'Reason…',
         'Deny and resume',
         'Approve and resume',
       ]);

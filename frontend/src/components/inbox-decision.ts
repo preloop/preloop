@@ -73,7 +73,10 @@ import {
   parseUtc,
 } from '../utils/date';
 import { shortValue } from '../utils/rule-page-draft';
-import type { Inspection } from '../utils/argument-language';
+import {
+  needsArgumentReader,
+  type Inspection,
+} from '../utils/argument-language';
 import {
   continueWith,
   effectLabel,
@@ -520,7 +523,8 @@ function inWords(deadline: string | null): string {
 /** Short scalar arguments read best on one line, as `key: value`. */
 export function inlineArguments(args: Record<string, unknown>): string | null {
   const entries = Object.entries(args ?? {});
-  if (!entries.length || entries.length > 8) return null;
+  if (needsArgumentReader(args) || !entries.length || entries.length > 8)
+    return null;
   if (entries.some(([, v]) => v !== null && typeof v === 'object')) return null;
   const line = visibleText(
     entries.map(([k, v]) => `${k}: ${String(v)}`).join(' · ')
@@ -730,6 +734,7 @@ export function mustReview(evidence: ApprovalEvidence): boolean {
   const args = argumentSummary(visibleApprovalArguments(evidence.arguments));
   return (
     evidence.high_risk !== false ||
+    needsArgumentReader(evidence.arguments) ||
     !!evidence.inspection ||
     !!evidence.require_reason ||
     evidence.can_approve === false ||
@@ -948,6 +953,7 @@ export class InboxDecision extends LitElement {
   /** When rows last moved, so a press aimed at another row is not a vote. */
   @property({ attribute: false }) movedAt = -Infinity;
 
+  @state() private denyOnEnter = false;
   @state() private reason = '';
   @state() private reasonOpen = false;
   @state() private busy: 'approve' | 'deny' | null = null;
@@ -1001,6 +1007,7 @@ export class InboxDecision extends LitElement {
       this.way = null;
       this.reason = typedReasons().get(this.row?.id ?? '') ?? '';
       this.reasonOpen = !!this.reason;
+      this.denyOnEnter = false;
       // A correction that was typed and not sent is still there.
       this.editing = hasDraft(this.evidence?.request_id);
       this.changed = 0;
@@ -1323,6 +1330,13 @@ export class InboxDecision extends LitElement {
     return Boolean(target);
   }
 
+  private reviewFirst(evidence: ApprovalEvidence): boolean {
+    return (
+      this.closed &&
+      (mustReview(evidence) || !!this.reason.trim() || this.hasDraft)
+    );
+  }
+
   /** Record a vote from a button here, or from a key on the row around it. */
   async decide(
     approved: boolean,
@@ -1339,29 +1353,25 @@ export class InboxDecision extends LitElement {
       this.reviewOnly ||
       this.row.state !== 'waiting' ||
       evidence.own ||
+      evidence.for_others ||
       this.done !== null ||
       !hasDecisionFacts(this.row)
     )
       return;
     const { row } = this;
     const id = row.id;
-    if (approved && evidence.can_approve === false) return;
     const question = this.row.kind === 'questions';
     // Never approve from a summary: the first press shows what it leaves out.
     // A question shows its text and options in full, and pressing one of
     // them is the answer.
-    if (approved && !question && this.closed && mustReview(evidence)) {
+    if (approved && !question && this.reviewFirst(evidence)) {
       this.review();
       return;
     }
+    if (approved && evidence.can_approve === false) return;
     // A typed reason is read again before it goes out with a decision.
     if (!question && this.closed && this.reason.trim()) {
       await this.askReason();
-      return;
-    }
-    // Neither is a correction: the closed row would approve the original.
-    if (approved && !question && this.closed && this.hasDraft) {
-      this.review();
       return;
     }
     if (
@@ -1379,7 +1389,7 @@ export class InboxDecision extends LitElement {
       this.reasonOpen = true;
       this.message = 'Add a reason before deciding.';
       await this.updateComplete;
-      this.renderRoot.querySelector('textarea')?.focus();
+      this.renderRoot.querySelector<HTMLElement>('#reason')?.focus();
       return;
     }
     let correction: ArgumentCorrection | null = null;
@@ -1816,7 +1826,11 @@ export class InboxDecision extends LitElement {
             <dd>${visibleText(evidence.reasoning)}</dd>
           </div>`
         : nothing,
-      all || evidence.inspection || summary.hidden || summary.shortened
+      all ||
+      evidence.inspection ||
+      needsArgumentReader(args) ||
+      summary.hidden ||
+      summary.shortened
         ? html`<div
             class=${inline && inline.length <= 60 ? 'fact' : 'fact wide'}
           >
@@ -1930,11 +1944,28 @@ export class InboxDecision extends LitElement {
         >${
           late
             ? 'Your reason. It was not sent.'
-            : `Reason ${evidence.require_reason ? '(required)' : '(optional). The agent reads it if you deny.'}`
+            : this.denyOnEnter
+              ? `Reason (${evidence.require_reason ? 'required' : 'optional'}) · Enter to deny, Shift+Enter for a new line`
+              : `Reason ${evidence.require_reason ? '(required)' : '(optional). The agent reads it if you deny.'}`
         }</label
       >
       <textarea
         id="reason"
+        @keydown=${(event: KeyboardEvent) => {
+          if (
+            !this.denyOnEnter ||
+            late ||
+            event.key !== 'Enter' ||
+            event.shiftKey ||
+            event.ctrlKey ||
+            event.metaKey ||
+            event.altKey ||
+            event.isComposing
+          )
+            return;
+          event.preventDefault();
+          if (!event.repeat) void this.decide(false);
+        }}
         .value=${this.reason}
         maxlength="2000"
         @input=${(event: Event) => {
@@ -2129,6 +2160,7 @@ export class InboxDecision extends LitElement {
       );
       return;
     }
+    this.denyOnEnter = true;
     this.movedAt = performance.now();
     await this.openReason();
   }
@@ -2140,7 +2172,7 @@ export class InboxDecision extends LitElement {
     await this.updateComplete;
     // The browser counts a field under the sticky decision row as visible,
     // so focus alone would leave it there on a phone.
-    const field = this.renderRoot.querySelector('textarea');
+    const field = this.renderRoot.querySelector<HTMLTextAreaElement>('#reason');
     field?.focus({ preventScroll: true });
     field?.scrollIntoView({ block: 'center' });
   }
@@ -2197,9 +2229,7 @@ export class InboxDecision extends LitElement {
     if (this.undoable) return this.renderUndo();
     // The closed row names the step it takes: a call that must be read
     // first offers Review here and Approve only once it is open.
-    const review =
-      this.closed &&
-      (mustReview(evidence) || !!this.reason.trim() || this.hasDraft);
+    const review = this.reviewFirst(evidence);
     const chosen = this.chosen;
     const approve = review
       ? html`<sl-button data-decide size="small" @click=${() => this.review()}
@@ -2235,8 +2265,9 @@ export class InboxDecision extends LitElement {
             size="small"
             ?disabled=${this.held}
             @click=${() => void this.askReason()}
-            ><sl-icon name="chat-left-text" label="Deny with a reason"></sl-icon
-          ></sl-button>`
+            aria-label="Deny with a reason"
+            >Reason…</sl-button
+          >`
         : nothing;
     if (this.bar) return html`${why}${deny}${approve}`;
     const edit =

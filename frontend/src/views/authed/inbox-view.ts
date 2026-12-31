@@ -60,6 +60,7 @@ import {
   undoHeld,
 } from '../../approval-hold';
 import '../../components/hold-countdown';
+import { DecisionKeys } from '../../utils/decision-keys';
 import { ignoreHeldKeys, typingRun } from '../../utils/deliberate-press';
 import '../../components/inbox-earlier';
 import {
@@ -2960,10 +2961,11 @@ export class InboxView extends LitElement {
 
   /** Whether a key press is part of a text, also after its field went away. */
   private inText = typingRun(isTypingTarget);
+  private decisionKeys = new DecisionKeys(this);
 
   /**
-   * J and K move and X selects as soon as the list is open. No key decides or
-   * dismisses: that takes Tab to the button and Enter. Nothing here acts while
+   * J and K move and X selects. Only a deliberate move or click enables
+   * A and D for the focused request. Nothing here acts while
    * typing, in a menu or with a dialog open. The arrow keys move only from a
    * row, because elsewhere they scroll the page.
    */
@@ -2983,7 +2985,11 @@ export class InboxView extends LitElement {
       return;
     const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
     const arrow = key === 'ArrowDown' || key === 'ArrowUp';
-    if (!arrow && (!this.letterKeys || !['j', 'k', 'x'].includes(key))) return;
+    if (
+      !arrow &&
+      (!this.letterKeys || !['j', 'k', 'x', 'a', 'd'].includes(key))
+    )
+      return;
     const path = event
       .composedPath()
       .filter((node): node is HTMLElement => node instanceof HTMLElement);
@@ -3005,12 +3011,34 @@ export class InboxView extends LitElement {
       mine.find((node) => node.localName === 'article')?.dataset.id ??
       this.keyRow;
     const index = rows.findIndex((row) => row.id === id);
+    if (key === 'a' || key === 'd') {
+      const row = rows[index];
+      if (
+        !focused ||
+        !row ||
+        this.sending.has(row.id) ||
+        this.bulkBusy ||
+        !this.decisionKeys.take(event, row.id)
+      )
+        return;
+      if (!canDecideByKey(row)) {
+        if (key === 'a' && row.state === 'waiting') void this.openRow(row);
+        return;
+      }
+      const article = mine.find((node) => node.localName === 'article');
+      const decision = article?.querySelector<InboxDecision>('inbox-decision');
+      if (!decision || decision.row?.id !== row.id) return;
+      if (key === 'd') void decision.askReason();
+      else void decision.decide(true);
+      return;
+    }
     if (arrow || key === 'j' || key === 'k') {
+      if (this.decisionKeys.blocked(event)) return;
       const step = key === 'j' || key === 'ArrowDown' ? 1 : -1;
       const next = rows[index < 0 ? 0 : index + step];
       if (!next) return;
       event.preventDefault();
-      void this.focusRow(next.id);
+      void this.focusRow(next.id, true);
       return;
     }
     if (event.repeat) return;
@@ -3022,7 +3050,8 @@ export class InboxView extends LitElement {
   };
 
   /** Focus a row, and mount it first when it is outside the drawn window. */
-  private async focusRow(id: string): Promise<boolean> {
+  private async focusRow(id: string, deliberate = false): Promise<boolean> {
+    this.decisionKeys.clear();
     const find = (): HTMLElement | null =>
       this.renderRoot.querySelector<HTMLElement>(
         `article[data-id="${CSS.escape(id)}"] .row`
@@ -3041,6 +3070,7 @@ export class InboxView extends LitElement {
       row = find();
     }
     row?.focus();
+    if (row && deliberate) this.decisionKeys.choose(row, id);
     this.keyRow = id;
     return !!row;
   }
@@ -3939,7 +3969,7 @@ export class InboxView extends LitElement {
     const first = start + index === 0;
     const letters =
       title === DECISION_GROUP
-        ? 'J and K move · X select · Tab to a button, Enter to press it'
+        ? 'J and K move · X select · A approve or review · D deny with a reason · Tab to a button, Enter to press it'
         : this.filters.others
           ? 'J and K move'
           : 'J and K move · X select';
@@ -4249,7 +4279,14 @@ export class InboxView extends LitElement {
           aria-expanded=${open ? 'true' : 'false'}
           aria-controls=${bodyId}
           aria-keyshortcuts=${pick ? 'X' : nothing}
-          @click=${() => this.toggle(row)}
+          @click=${(event: MouseEvent) => {
+            this.toggle(row);
+            if (event.detail === 1)
+              this.decisionKeys.choose(
+                event.currentTarget as HTMLElement,
+                row.id
+              );
+          }}
         >
           <sl-icon
             name=${KIND_ICON[row.kind] ?? 'circle'}

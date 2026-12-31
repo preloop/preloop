@@ -1,7 +1,12 @@
 import { visibleLine, visibleText } from '../utils/visible-text';
 import './approval-code';
+import './approval-prose';
 import { sqlStatements } from '../utils/sql-inspection';
-import { argumentLanguage, type Inspection } from '../utils/argument-language';
+import {
+  argumentLanguage,
+  proseArgument,
+  type Inspection,
+} from '../utils/argument-language';
 import { LitElement, css, html, nothing } from 'lit';
 import { customElement, property } from 'lit/decorators.js';
 
@@ -120,11 +125,11 @@ export class ApprovalRequestContent extends LitElement {
       <p class="preview">${this.highlight(preview, spans)}…</p>`;
   }
 
-  private value(value: unknown, path: string): unknown {
+  private value(value: unknown, path: string, field: string): unknown {
     if (Array.isArray(value)) {
       return value.length
         ? html`<ol>
-            ${value.map((item, index) => html`<li>${this.value(item, `${path}[${index}]`)}</li>`)}
+            ${value.map((item, index) => html`<li>${this.value(item, `${path}[${index}]`, field)}</li>`)}
           </ol>`
         : 'Empty list';
     }
@@ -137,6 +142,12 @@ export class ApprovalRequestContent extends LitElement {
       : this.argumentSpans?.[path];
     if (typeof value === 'string' && !spans?.length) {
       const language = argumentLanguage(text, path, this.inspection);
+      if (
+        language === 'text' &&
+        this.inspection?.argument !== path &&
+        proseArgument(field, text)
+      )
+        return html`<approval-prose .source=${text}></approval-prose>`;
       if (language !== 'text' || text.length > PREVIEW_LENGTH)
         return html`<approval-code
           ?full=${this.full}
@@ -151,11 +162,19 @@ export class ApprovalRequestContent extends LitElement {
     const entries = Object.entries(args);
     return entries.length
       ? html`<dl>
-          ${entries.map(
-            ([key, value]) =>
-              html`<dt>${visibleLine(key)}</dt>
-                <dd>${this.value(value, path ? `${path}.${key}` : key)}</dd>`
-          )}
+          ${entries.map(([key, value]) => {
+            const label =
+              !path && key === 'intent' && typeof value === 'string'
+                ? 'Agent’s reason (intent)'
+                : visibleLine(key);
+            const content = this.value(
+              value,
+              path ? `${path}.${key}` : key,
+              key
+            );
+            return html`<dt>${label}</dt>
+              <dd>${content}</dd>`;
+          })}
         </dl>`
       : 'No arguments';
   }

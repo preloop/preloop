@@ -70,6 +70,28 @@ describe('inline session decisions', () => {
     }
   });
 
+  it('renders prose from permitted arguments and never renders a withheld copy', async () => {
+    const tool_args = { message_markdown: '**Ready**' };
+    const card = await mount(request({ tool_args }));
+    const reader = card.shadowRoot!.querySelector('approval-request-content')!;
+    expect(
+      reader
+        .shadowRoot!.querySelector('approval-prose')!
+        .shadowRoot!.querySelector('strong')?.textContent
+    ).to.equal('Ready');
+    const hidden = await mount(
+      request({
+        tool_args,
+        rule_context: {
+          reference_only: true,
+        } as ApprovalRequest['rule_context'],
+      })
+    );
+    expect(
+      hidden.shadowRoot!.querySelector('approval-request-content')
+    ).to.equal(null);
+  });
+
   it('bounds long batches above the phone decision controls', async () => {
     await loadShoelaceTokens();
     await setViewport({ width: 390, height: 844 });
