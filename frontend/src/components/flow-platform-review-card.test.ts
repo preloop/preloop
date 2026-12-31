@@ -412,8 +412,15 @@ describe('flow-platform-review-card', () => {
   it('distinguishes an enabled trigger from saved posting', async () => {
     const element = await mount(eventFlow);
     const note = q(element, '[data-event-review]').textContent;
-    expect(note).to.contain('Matching pull request events can start a review');
-    expect(note).to.contain('No CI identity is required');
+    expect(note).to.contain(
+      'Matching pull request events can trigger this flow'
+    );
+    expect(note).to.contain(
+      'Event-triggered reviews require posting to be enabled'
+    );
+    expect(note).not.to.contain('can start a review');
+    await chooseMode(element, 'manual');
+    expect(q(element, '[data-event-review]').textContent).to.equal(note);
     expect(note).to.contain('Posting is off');
     const plain = await mount(FLOW);
     expect(q(plain, '[data-event-review]')).to.equal(null);
@@ -466,7 +473,7 @@ describe('flow-platform-review-card', () => {
     });
     const note = q(element, '[data-event-review]').textContent;
     expect(note.trim()).to.match(/^This flow is retired/);
-    expect(note).not.to.contain('can start a review');
+    expect(note).not.to.contain('can trigger this flow');
   });
 
   it('states how each declared finding field is shown and warns when none is text', async () => {
@@ -797,7 +804,7 @@ describe('flow-platform-review-card', () => {
         })
       );
       expect(q(events, '[data-posting-projects-help]').textContent).to.contain(
-        'When the flow is enabled, pull request events can start reviews only for the selected repositories'
+        'With the flow and posting enabled, only selected repositories are eligible for event-triggered reviews'
       );
     });
 

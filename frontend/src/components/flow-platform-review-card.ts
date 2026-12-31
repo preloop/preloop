@@ -646,7 +646,7 @@ export class FlowPlatformReviewCard extends LitElement {
     const help = [
       'Preloop posts only for the selected repositories.',
       this.eventReviewTrigger
-        ? 'When the flow is enabled, pull request events can start reviews only for the selected repositories.'
+        ? 'With the flow and posting enabled, only selected repositories are eligible for event-triggered reviews.'
         : '',
       'A repository added to the flow later is not selected.',
     ]
@@ -883,9 +883,9 @@ export class FlowPlatformReviewCard extends LitElement {
       ? 'This flow is retired. Pull request events cannot start reviews.'
       : !this.flow.is_enabled
         ? 'This flow is paused. Pull request events cannot start reviews until it resumes.'
-        : 'Matching pull request events can start a review. No CI identity is required.';
+        : 'Matching pull request events can trigger this flow.';
     const posting = {
-      off: 'Posting is off. Review results stay in Preloop.',
+      off: 'Posting is off. Event-triggered reviews require posting to be enabled.',
       automatic: 'Automatic posting is enabled for eligible results.',
       manual: 'Posting requires a separate request after the run finishes.',
     };
