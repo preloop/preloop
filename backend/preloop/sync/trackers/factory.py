@@ -16,6 +16,7 @@ from .bitbucket_dc import BitbucketDCTracker
 from .github import GitHubTracker
 from .gitlab import GitLabTracker
 from .jira import JiraTracker
+from .linear import LinearTracker
 
 logger = logging.getLogger(__name__)
 
@@ -29,6 +30,7 @@ TRACKER_CLASSES: Dict[str, Type[BaseTracker]] = {
     "github": GitHubTracker,
     "gitlab": GitLabTracker,
     "jira": JiraTracker,
+    "linear": LinearTracker,
     "bitbucket": BitbucketTracker,
     "bitbucket_dc": BitbucketDCTracker,
     "azure_devops": AzureDevOpsTracker,
@@ -123,6 +125,8 @@ async def create_tracker_client(
             raise ValueError(
                 f"Managed grants are not supported for tracker type {tracker_type}"
             )
+        if tracker_type == "linear":
+            return LinearTracker(tracker_id, api_key, connection_details)
         if tracker_type == "github":
             # Check if this is a GitHub App OAuth tracker
             auth_type = connection_details.get("auth_type", "api_token")

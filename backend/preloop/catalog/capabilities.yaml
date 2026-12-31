@@ -23,9 +23,9 @@ capabilities:
 - id: trackers
   title: Connect issue trackers and repositories
   summary: Read issues, pull requests and repositories from GitHub, GitLab, Jira,
-    Bitbucket and Azure DevOps, and keep them in sync.
+    Linear, Bitbucket and Azure DevOps, and keep them in sync.
   since: 0.8.0
-  words: [issues, tickets, repository, repositories, github, gitlab, jira, bitbucket,
+  words: [issues, tickets, repository, repositories, github, gitlab, jira, linear, bitbucket,
     azure devops, sync, import, tracker]
   setup: trackers
   start: draft.tracker.connect
@@ -34,7 +34,8 @@ capabilities:
   destinations: [page.trackers, draft.tracker.connect, draft.github.connect]
   docs: [guide/integrations, guide/gitlab-self-hosted, guide/bitbucket-tracker,
     guide/bitbucket-data-center, guide/azure-devops-tracker, guide/azure-devops-application-identity,
-    guide/jira-tracker, guide/github-repository-transfer, guide/forge-reconciliation,
+    guide/jira-tracker, guide/linear-tracker, guide/github-repository-transfer,
+    guide/forge-reconciliation,
     guide/bitbucket-jira-quickstart, guide/flows/jira-repository-binding]
   areas: [trackers, issues, issues-count, comments, organizations, projects, upstream-connections]
   parts:

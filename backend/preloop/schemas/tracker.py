@@ -160,6 +160,9 @@ class TrackerUpdate(BaseModel):
         description="Updated list of specific webhook event names to subscribe to.",
     )
     jira_webhook_id: Optional[str] = Field(None, description="Updated Jira Webhook ID")
+    linear_webhook_secret: str | None = Field(
+        None, min_length=16, max_length=512, repr=False
+    )
     jira_webhook_secret: Optional[str] = Field(
         None,
         description="Updated Secret for Jira webhook validation (handle with care)",

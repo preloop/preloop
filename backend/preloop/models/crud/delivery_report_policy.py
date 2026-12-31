@@ -804,7 +804,7 @@ def issue_facts(
         closed_query = closed_query.where(touched >= _naive(start))
     closed = db.execute(closed_query.limit(MAX_FACT_ROWS)).all()
     still_open = db.execute(
-        base.where(func.lower(issue.status).notin_(_CLOSED_STATES))
+        base.where(func.lower(issue.status).notin_((*_CLOSED_STATES, "removed")))
         .order_by(touched)
         .limit(MAX_FACT_ROWS)
     ).all()

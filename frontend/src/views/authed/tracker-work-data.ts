@@ -13,6 +13,7 @@ export const providers: Record<string, string> = {
   bitbucket: 'Bitbucket Cloud',
   bitbucket_dc: 'Bitbucket Data Center',
   jira: 'Jira',
+  linear: 'Linear',
 };
 export type WorkPage =
   'trackers' | 'tracker' | 'issue' | 'similar' | 'compliance' | 'dependencies';

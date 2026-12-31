@@ -859,6 +859,7 @@ def work_issues(db: Session, account_id: Any) -> Query:
         .join(
             Issue, and_(Issue.project_id == Project.id, Issue.tracker_id == Tracker.id)
         )
+        .filter(Issue.status != "removed")
     )
 
 

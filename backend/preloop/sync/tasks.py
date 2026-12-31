@@ -16,6 +16,7 @@ from preloop.api.loop_safety import run_db_off_loop
 from preloop.sync.scanner.core import scan_tracker
 from datetime import datetime
 from typing import Any, Optional, Union
+from uuid import UUID
 
 # Every task name a worker may be dispatched (one NATS subject each:
 # ``preloop.sync.tasks.<name>``).
@@ -92,10 +93,13 @@ async def poll_tracker_on_demand(
     *,
     task_id: Optional[str] = None,
 ) -> Optional[dict[str, Any]]:
-    """Run explicit initial/manual discovery without the scheduled cooldown."""
+    """Run manual or incremental webhook discovery without the polling cooldown."""
     logger.info("Starting tracker sync: task_id=%s tracker_id=%s", task_id, tracker_id)
     try:
-        result = await poll_tracker(tracker_id, since, force_update)
+        if force_update:
+            result = await poll_tracker(tracker_id, since, force_update)
+        else:
+            result = await _poll_linear_refresh(UUID(str(tracker_id)))
     except Exception:
         logger.error(
             "Tracker sync failed: task_id=%s tracker_id=%s", task_id, tracker_id
@@ -110,10 +114,34 @@ async def poll_tracker_on_demand(
     return result
 
 
+async def _poll_linear_refresh(tracker_id: UUID) -> Optional[dict[str, Any]]:
+    """Consume one pending generation, ignoring stale or concurrent deliveries."""
+    from preloop.models.crud import linear_refresh
+
+    db = next(get_db_session())
+    try:
+        with linear_refresh.scan_lock(db, tracker_id) as acquired:
+            request = linear_refresh.begin(db, tracker_id) if acquired else None
+            if request is None:
+                return {}
+            generation, team = request
+            result = await poll_tracker(
+                str(tracker_id), bypass_cooldown=True, linear_team_id=team
+            )
+            if result is not None and not result.get("errors"):
+                linear_refresh.finish(db, tracker_id, generation)
+            return result
+    finally:
+        db.close()
+
+
 async def poll_tracker(
     tracker_id: Union[int, str],
     since: Optional[datetime] = None,
     force_update: bool = False,
+    *,
+    bypass_cooldown: bool = False,
+    linear_team_id: str | None = None,
 ) -> Optional[dict[str, Any]]:
     logger.info("Starting scan for tracker %s", tracker_id)
     db = next(get_db_session())
@@ -124,7 +152,14 @@ async def poll_tracker(
             return None
 
         # Await the async scan_tracker directly
-        stats = await scan_tracker(db, tracker, since=since, force_update=force_update)
+        stats = await scan_tracker(
+            db,
+            tracker,
+            since=since,
+            force_update=force_update,
+            bypass_cooldown=bypass_cooldown,
+            linear_team_id=linear_team_id,
+        )
         crud_tracker.validate(db, id=tracker_id, is_valid=True)
         logger.info("Scan for tracker %s completed. Stats: %s", tracker_id, stats)
         return stats

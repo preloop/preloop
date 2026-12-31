@@ -33,6 +33,7 @@ class TrackerType(enum.Enum):
 
     GITHUB = "github"
     GITLAB = "gitlab"
+    LINEAR = "linear"
     JIRA = "jira"
     BITBUCKET = "bitbucket"
     BITBUCKET_DC = "bitbucket_dc"

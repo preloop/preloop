@@ -26,6 +26,7 @@ from preloop.models.crud import (
     crud_comment,
     crud_tracker,
     crud_tracker_scope_rule,
+    linear_issue,
 )
 from preloop.models.crud.project import (
     REPOSITORY_ID_TRACKER_TYPES,
@@ -139,6 +140,15 @@ class TrackerClient:
         if hasattr(tracker, "url") and tracker.url:
             connection_details["url"] = tracker.url
 
+        if self.tracker_type == "linear":
+            from ..trackers.linear import LinearTracker
+
+            self.client = LinearTracker(
+                tracker.id,
+                tracker.resolved_api_key if initialize_client else "",
+                connection_details,
+            )
+            return
         if not initialize_client:
             # Webhook payload transforms need identity and URL configuration,
             # never API credentials, OAuth installation lookup or network auth.
@@ -350,6 +360,8 @@ class TrackerClient:
         try:
             proj_data_list = await self.client.get_projects(organization_identifier)
         except Exception as e:
+            if self.tracker_type == "linear":
+                raise
             logger.error(
                 f"Failed to get projects from tracker for org {organization.name}: {type(e).__name__}"
             )
@@ -512,6 +524,13 @@ class TrackerClient:
         # in transaction for minutes while the tracker answered. Read what the
         # call needs, then let go of the locks before making it.
         release_transaction(db)
+        started = datetime.datetime.now(datetime.timezone.utc)
+        linear = self.tracker_type == "linear"
+        if linear and not since and not force_update:
+            checkpoint = (project.meta_data or {}).get("linear_since")
+            if checkpoint:
+                since = datetime.datetime.fromisoformat(checkpoint)
+            release_transaction(db)
         issue_data_list = await self.client.get_issues(
             organization_id=organization_identifier,
             project_id=project_identifier,
@@ -521,7 +540,9 @@ class TrackerClient:
         issues_processed = []
         embedding_updates = 0
         for issue_data in issue_data_list:
-            issue, updates = self.ingest_issue(db, project, issue_data, force_update)
+            issue, updates = self.ingest_issue(
+                db, project, issue_data, force_update, observed=started
+            )
             issues_processed.append(issue)
             embedding_updates += updates
 
@@ -531,6 +552,23 @@ class TrackerClient:
             crud_issue.record_key_prefixes(db, project=project)
             db.commit()
 
+        if linear:
+            if force_update and since is None:
+                linear_issue.mark_missing(
+                    db, self.tracker.id, project.id, started.replace(tzinfo=None)
+                )
+            # Overlap the last minute for clock skew. Failed pages never advance it.
+            watermark = started - datetime.timedelta(minutes=1)
+            crud_project.update(
+                db,
+                db_obj=project,
+                obj_in={
+                    "meta_data": {
+                        **(project.meta_data or {}),
+                        "linear_since": watermark.isoformat(),
+                    }
+                },
+            )
         return issues_processed, embedding_updates
 
     def ingest_issue(
@@ -539,6 +577,8 @@ class TrackerClient:
         project: Project,
         issue_data: Dict[str, Any],
         force_update: bool = False,
+        *,
+        observed: datetime.datetime | None = None,
     ) -> Tuple[Issue, int]:
         """Store one provider payload using the scanner's transforms and embeddings.
 
@@ -547,6 +587,7 @@ class TrackerClient:
             project: Already synced project that owns the issue.
             issue_data: Source payload in the same format as ``get_issues``.
             force_update: Rebuild embeddings even when content is unchanged.
+            observed: Start of the provider read for Linear reconciliation.
 
         Returns:
             Stored issue and number of issue embeddings refreshed.
@@ -558,11 +599,16 @@ class TrackerClient:
         comment_data = xformed_issue_data.pop("comments", [])
         dependencies = xformed_issue_data.pop("dependencies", [])
 
-        current_issue_model = crud_issue.get_by_external_id(
-            db,
-            external_id=xformed_issue_data["external_id"],
-            project_id=project.id,
-            account_id=self.tracker.account_id,
+        linear = getattr(self, "tracker_type", None) == "linear"
+        current_issue_model = (
+            None
+            if linear
+            else crud_issue.get_by_external_id(
+                db,
+                external_id=xformed_issue_data["external_id"],
+                project_id=project.id,
+                account_id=self.tracker.account_id,
+            )
         )
 
         issue_changed = False
@@ -578,7 +624,16 @@ class TrackerClient:
                 tzinfo=datetime.timezone.utc
             )
 
-        if current_issue_model:
+        if linear:
+            for field in ("updated_at", "last_updated_external", "closed_at"):
+                xformed_issue_data[field] = _naive_utc(xformed_issue_data[field])
+            current_issue_model, issue_changed = linear_issue.store(
+                db,
+                xformed_issue_data,
+                _naive_utc(observed)
+                or datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None),
+            )
+        elif current_issue_model:
             # Ensure database datetime is timezone-aware for comparison
             current_updated_at = current_issue_model.updated_at
             if not current_updated_at.tzinfo:
@@ -737,7 +792,7 @@ async def _process_organization(
         logger.warning(
             "PRELOOP_URL environment variable not set. Skipping webhook registration."
         )
-    elif client.tracker_type not in ("bitbucket_dc", "azure_devops"):
+    elif client.tracker_type not in ("bitbucket_dc", "azure_devops", "linear"):
         # Data Center hooks and Azure DevOps service hooks are registered
         # from the tracker page, with a per-tracker secret.
         try:
@@ -983,6 +1038,9 @@ async def scan_tracker(
     force_update: bool = False,
     since: Optional[datetime.datetime] = None,
     verbose: bool = False,
+    *,
+    bypass_cooldown: bool = False,
+    linear_team_id: str | None = None,
 ) -> Dict[str, Any]:
     """Scan a single tracker."""
     # Store tracker info before any operations that might fail
@@ -1008,7 +1066,17 @@ async def scan_tracker(
         return stats
     try:
         client = TrackerClient(tracker)
+        if tracker_type == "linear" and bypass_cooldown:
+            # The scheduler will retry. Never park a webhook worker for quota.
+            client.client.defer_retries = True
         organizations = await client.scan_organizations(db)
+        if tracker_type == "linear" and linear_team_id:
+            # Only narrow the already selected scope. Unknown teams fall back
+            # to normal discovery, including when a team left the workspace.
+            selected = [
+                org for org in organizations if org.identifier == linear_team_id
+            ]
+            organizations = selected or organizations
         stats["organizations"]["total"] = len(organizations)
 
         for org in organizations:
@@ -1019,6 +1087,7 @@ async def scan_tracker(
                 and org.last_polling_update
                 and (now - org.last_polling_update) < RECHECK_PROJECT_WEBHOOK_INTERVAL
                 and not force_update
+                and not bypass_cooldown
             ):
                 stats["organizations"]["skipped_webhook"] += 1
                 continue
@@ -1026,6 +1095,7 @@ async def scan_tracker(
                 org.last_polling_update
                 and (now - org.last_polling_update) < POLLING_THRESHOLD
                 and not force_update
+                and not bypass_cooldown
             ):
                 stats["organizations"]["skipped_polling"] += 1
                 continue

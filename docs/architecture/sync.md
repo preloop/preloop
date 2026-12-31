@@ -77,7 +77,15 @@ A worker using the unfiltered `preloop.sync.tasks.*` wildcard still consumes one
 FIFO lane and does not gain this backlog bypass; use a filtered polling pool for
 that behavior.
 
-Delivery remains at least once. Repeated requests and redeliveries are serialized
+Signed Linear webhooks share one pending request in the tracker's metadata.
+Every 15 seconds the scheduler reserves due requests for two minutes and
+publishes incremental on-demand polls. A worker takes a per-tracker PostgreSQL
+advisory lock across scan commits and checks the minimum gap and quota reset
+again. Success clears only the generation the worker started with. Later
+deliveries, failed scans and lost publications remain eligible for another
+tick. Manual sync and initial import bypass this coordination.
+
+Delivery remains at least once. Repeated manual requests and redeliveries are serialized
 within a serial polling worker, but are not coalesced or globally locked across
 replicas. Fleet concurrency remains controlled by polling replicas and worker
 concurrency configuration. A prefetched message renews its lease while waiting

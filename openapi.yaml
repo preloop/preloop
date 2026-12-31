@@ -125412,6 +125412,7 @@ components:
       enum:
       - github
       - gitlab
+      - linear
       - jira
       - bitbucket
       - bitbucket_dc
@@ -125482,6 +125483,13 @@ components:
           - type: 'null'
           title: Jira Webhook Id
           description: Updated Jira Webhook ID
+        linear_webhook_secret:
+          anyOf:
+          - type: string
+            maxLength: 512
+            minLength: 16
+          - type: 'null'
+          title: Linear Webhook Secret
         jira_webhook_secret:
           anyOf:
           - type: string

@@ -307,6 +307,7 @@ nav:
           - Azure DevOps: guide/azure-devops-tracker.md
           - Azure DevOps application identities (proposed): guide/azure-devops-application-identity.md
           - Jira Cloud: guide/jira-tracker.md
+          - Linear: guide/linear-tracker.md
           - Moving a GitHub repository: guide/github-repository-transfer.md
           - Forge reconciliation: guide/forge-reconciliation.md
           - Bitbucket and Jira quickstart: guide/bitbucket-jira-quickstart.md
