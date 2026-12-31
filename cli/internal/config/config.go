@@ -57,6 +57,10 @@ type Config struct {
 	APIURL       string          `mapstructure:"api_url"`
 	Runner       RunnerConfig    `mapstructure:"runner"`
 
+	// ConfiguredAPIURL is the selected profile's saved URL before defaults
+	// and connection overrides are applied.
+	ConfiguredAPIURL string `mapstructure:"-"`
+
 	// Profile is the selected profile name; empty means DefaultProfile.
 	Profile string `mapstructure:"-"`
 	// Account is the selected account slug; empty means the profile's own

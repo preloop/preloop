@@ -3,14 +3,18 @@ package version
 import (
 	"encoding/json"
 	"fmt"
+	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
+	"github.com/preloop/preloop/cli/internal/config"
 	"github.com/preloop/preloop/cli/internal/telemetry"
-
 	"github.com/preloop/preloop/cli/internal/testenv"
 )
 
@@ -104,6 +108,89 @@ func TestFetchVersionInfoPostsRichPayload(t *testing.T) {
 	raw, _ := json.Marshal(gotBody)
 	if strings.Contains(string(raw), "access_token") {
 		t.Error("payload must not contain access_token")
+	}
+}
+
+func TestFetchVersionInfoServerPrivacy(t *testing.T) {
+	const token = "synthetic-token"
+	for _, tc := range []struct {
+		name       string
+		apiURL     string
+		cloud      bool
+		selfHosted bool
+	}{
+		{name: "cloud", apiURL: "https://preloop.ai", cloud: true},
+		{name: "cloud subdomain with port", apiURL: "https://API.PRELOOP.AI.:8443", cloud: true},
+		{name: "self-hosted", apiURL: "https://server.example.com", selfHosted: true},
+		{name: "lookalike", apiURL: "https://preloop.ai.example.com", selfHosted: true},
+		{name: "suffix without label boundary", apiURL: "https://notpreloop.ai", selfHosted: true},
+		{name: "cloud name in path", apiURL: "https://example.com/preloop.ai", selfHosted: true},
+		{name: "missing URL"},
+		{name: "hostless URL", apiURL: "preloop.ai"},
+		{name: "unparseable URL", apiURL: "https://preloop.ai:%"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			testenv.SetHome(t, home)
+			t.Setenv(config.EnvProfile, "")
+			t.Setenv(config.EnvAccount, "")
+			dir := filepath.Join(home, config.ConfigDir)
+			if err := os.MkdirAll(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			yaml := fmt.Sprintf("access_token: %q\n", token)
+			if tc.apiURL != "" {
+				yaml += fmt.Sprintf("api_url: %q\n", tc.apiURL)
+			}
+			if err := os.WriteFile(filepath.Join(dir, config.ConfigFile), []byte(yaml), 0600); err != nil {
+				t.Fatal(err)
+			}
+
+			var body []byte
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var err error
+				body, err = io.ReadAll(r.Body)
+				if err != nil {
+					t.Error(err)
+				}
+				if r.Header.Get("Authorization") != "" {
+					t.Error("check-in sent credentials to a different origin")
+				}
+				_, _ = w.Write([]byte(`{"latest_version":"9.9.9"}`))
+			}))
+			defer server.Close()
+			oldOrigin := VersionCheckOrigin
+			VersionCheckOrigin = server.URL
+			t.Cleanup(func() { VersionCheckOrigin = oldOrigin })
+
+			const clientID = "11111111-2222-4333-8444-555555555555"
+			if _, err := fetchVersionInfo(clientID, true); err != nil {
+				t.Fatal(err)
+			}
+			var got map[string]json.RawMessage
+			if err := json.Unmarshal(body, &got); err != nil {
+				t.Fatal(err)
+			}
+			want := map[string]string{
+				"client_id": fmt.Sprintf("%q", clientID),
+				"version":   fmt.Sprintf("%q", Version),
+				"os":        fmt.Sprintf("%q", runtime.GOOS),
+				"arch":      fmt.Sprintf("%q", runtime.GOARCH),
+				"metadata":  `{"first_run":true}`,
+			}
+			if tc.cloud {
+				want["preloop_url"] = fmt.Sprintf("%q", tc.apiURL)
+				want["token_fingerprint"] = fmt.Sprintf("%q", tokenFingerprint(token))
+			}
+			if tc.selfHosted {
+				want["self_hosted"] = "true"
+			}
+			if !maps.EqualFunc(got, want, func(raw json.RawMessage, expected string) bool {
+				return string(raw) == expected
+			}) {
+				t.Errorf("check-in body = %s, want fields %v", body, want)
+			}
+		})
 	}
 }
 
