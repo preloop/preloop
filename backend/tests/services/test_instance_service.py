@@ -27,6 +27,9 @@ def _reset_module_state(monkeypatch):
     # These tests run in CI; the ci marker is covered explicitly below.
     for name in (instance_service.CI_ENV_FLAG, *instance_service.CI_VENDOR_ENV_VARS):
         monkeypatch.delenv(name, raising=False)
+    # Also runs where the Enterprise plugins are installed; tests of that
+    # edition ask for it.
+    monkeypatch.setattr(instance_service, "_is_enterprise", lambda: False)
     instance_service._current_instance = None
     instance_service._version_check_task = None
     yield
