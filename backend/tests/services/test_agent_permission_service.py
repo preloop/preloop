@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import uuid
 from contextlib import nullcontext
+from datetime import UTC, datetime, timedelta, tzinfo
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Self
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -2321,15 +2322,29 @@ async def test_pending_native_approval_waits_for_console_decision(
     budget: int | None,
 ) -> None:
     """An inherited Enforce policy waits with and without a notification channel."""
+    # Setup time counts against the hook budget. Advance both the hook clock
+    # and the persisted deadline clock only when the simulated caller sleeps.
+    elapsed = 0.0
+    start = datetime.now(UTC).timestamp()
+
+    class PollClock(datetime):
+        @classmethod
+        def now(cls, tz: tzinfo | None = None) -> Self:
+            """Read the simulated wall clock for the approval deadline."""
+            return cls.fromtimestamp(start + elapsed, tz)
+
+    def advance(delay: float) -> None:
+        """Charge the requested sleep to both clocks."""
+        nonlocal elapsed
+        elapsed += delay
+
     workflow = models.ApprovalWorkflow(
         id=uuid.uuid4(), timeout_seconds=None, blocking_wait_seconds=100
     )
     config = MagicMock(id=uuid.uuid4(), is_enabled=True)
     approval = models.ApprovalRequest(id=uuid.uuid4(), status="pending")
     if status == "deadline":
-        from datetime import UTC, datetime, timedelta
-
-        approval.expires_at = datetime.now(UTC) + timedelta(seconds=after)
+        approval.expires_at = PollClock.now(UTC) + timedelta(seconds=after)
         status = "pending"
     decided = models.ApprovalRequest(id=approval.id, status=status)
 
@@ -2376,7 +2391,12 @@ async def test_pending_native_approval_waits_for_console_decision(
         ) as poll,
         patch("preloop.services.approval_service.ApprovalService") as service,
         patch(
-            "preloop.services.agent_permission_service.asyncio.sleep", new=AsyncMock()
+            "preloop.services.agent_permission_service.monotonic", new=lambda: elapsed
+        ),
+        patch("preloop.services.approval_polling.datetime", PollClock),
+        patch(
+            "preloop.services.agent_permission_service.asyncio.sleep",
+            new=AsyncMock(side_effect=advance),
         ) as sleep,
     ):
         session.return_value.__aenter__.return_value = AsyncMock()
@@ -2395,6 +2415,7 @@ async def test_pending_native_approval_waits_for_console_decision(
     service.return_value.create_and_notify.assert_awaited_once()
     service.return_value.send_notifications.assert_not_called()
     assert sleep.await_count == after // 2
+    assert elapsed == after
     assert poll.await_count == sleep.await_count - int(status == "disconnected")
     if decision == "pending":
         service.return_value.expire_request.assert_awaited_once()

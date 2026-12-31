@@ -840,3 +840,124 @@ def test_only_linked_receipts(
         assert record["id"] == str(receipt.id)
         assert "ciphertext" not in record
         assert "holds.jsonl" not in packed.getnames()
+
+
+@pytest.fixture
+def oauth_request(
+    db_session: Session, test_user: models.User
+) -> models.ApprovalRequest:
+    """A signed-in member whose display name has changed."""
+    test_user.full_name = "Jane Doe"
+    recorded = "Notebook, signed in as old-handle"
+    workflow = models.ApprovalWorkflow(
+        account_id=test_user.account_id,
+        name="Review",
+        approval_type="manual",
+        channel="email",
+    )
+    db_session.add(workflow)
+    db_session.flush()
+    request = models.ApprovalRequest(
+        account_id=test_user.account_id,
+        approval_workflow_id=workflow.id,
+        tool_name="lookup",
+        tool_args={},
+        status="pending",
+        correlation_id="lookup",
+        managed_agent_name=recorded,
+        rule_context={"requester_user_id": str(test_user.id)},
+        requested_at=START.replace(tzinfo=None),
+    )
+    db_session.add(request)
+    db_session.flush()
+    return request
+
+
+def test_oauth_actor_across_audit_and_evidence(
+    console: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    oauth_request: models.ApprovalRequest,
+) -> None:
+    """A client's recorded identity follows the person through a request."""
+    request = oauth_request
+    caller = {
+        "runtime_principal_type": "mcp_oauth",
+        "runtime_principal_name": request.managed_agent_name,
+    }
+    standalone = event(db_session, test_user, START, **caller)
+    old = event(db_session, test_user, START, runtime_principal_type="mcp_oauth")
+    for action in (
+        "tool_call",
+        "permission_check",
+        "policy_require_approval",
+        "approval_created",
+    ):
+        created = action == "approval_created"
+        log = crud_audit_log.log_action(
+            db_session,
+            account_id=test_user.account_id,
+            user_id=None if created else test_user.id,
+            action=action,
+            resource_type="tool",
+            resource_id="lookup",
+            status="success",
+            details={"approval_id": str(request.id)}
+            if created
+            else {**caller, "correlation_id": "lookup"},
+            commit=False,
+        )
+        log.timestamp = START.replace(tzinfo=None)
+    db_session.flush()
+    original_hash = standalone.row_hash
+    for field in ("actor", "agent", "q"):
+        for term in ("notebook", "Jane Doe"):
+            args = {**WINDOW, field: term}
+            items = console.post(EVENTS + "/page", json=args).json()["items"]
+            expected = 3 if field != "agent" and term == "Jane Doe" else 2
+            assert len(items) == expected
+            assert (
+                console.post(EVENTS + "/count", json=args).json()["matched"] == expected
+            )
+            for item in items:
+                if item["id"] == str(old.id):
+                    assert item["actor"] == "Jane Doe"
+                else:
+                    assert item["actor"] == "Notebook, signed in as Jane Doe"
+                    assert item["agent"] is None
+    group = console.get(EVENTS + "/group", params={"reference": str(log.id)})
+    rows = group.json()["items"]
+    assert len(rows) == 4
+    for row in rows:
+        assert row["actor"] == "Notebook, signed in as Jane Doe"
+        assert row["actor_kind"] == "person"
+        assert row["agent"] is None and row["agent_owner"] is None
+    exported = snapshot(
+        db_session,
+        test_user.account,
+        test_user,
+        EvidenceSelection.model_validate({"events": {**WINDOW, "agent": "Notebook"}}),
+    )
+    lines = exported.bodies["events.jsonl"].decode().splitlines()
+    assert len(lines) == 5
+    assert {json.loads(line)["actor"] for line in lines} == {
+        "Notebook, signed in as Jane Doe"
+    }
+    assert standalone.details == caller
+    assert standalone.row_hash == original_hash
+
+
+def test_oauth_approval_without_a_call(
+    console: TestClient, db_session: Session, oauth_request: models.ApprovalRequest
+) -> None:
+    """An approval can outlive its log entries and still name its requester."""
+    oauth_request.status = "approved"
+    oauth_request.resolved_at = START.replace(tzinfo=None)
+    db_session.flush()
+    for field in ("actor", "agent", "q"):
+        for term in ("Notebook", "Jane Doe"):
+            args = {**WINDOW, field: term}
+            items = console.post(EVENTS + "/page", json=args).json()["items"]
+            assert len(items) == 1
+            assert items[0]["actor"] == "Notebook, signed in as Jane Doe"
+            assert items[0]["agent"] is None

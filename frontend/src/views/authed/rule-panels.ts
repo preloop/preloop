@@ -217,6 +217,12 @@ export class RulePanels extends LitElement {
   private lifetime = new AbortController();
   files = new PolicyFiles(this);
 
+  get fullFile(): boolean {
+    return (
+      this.panel === 'files' &&
+      new URL(this.address).searchParams.get('view') === 'full'
+    );
+  }
   get manage(): boolean {
     return this.can('manage_policies');
   }
@@ -269,7 +275,9 @@ export class RulePanels extends LitElement {
       this.requestUpdate();
     });
     const p = new URL(this.address).searchParams;
-    document.title = pageTitle(panels[this.panel][0]);
+    document.title = pageTitle(
+      this.fullFile ? 'Current policy file' : panels[this.panel][0]
+    );
     const seen = this.panel === 'tools-seen';
     const focus = p.get('item') || '';
     const state = p.get('state') || p.get('decision') || '';
@@ -737,6 +745,8 @@ export class RulePanels extends LitElement {
           .address=${location.origin + '/console/rules'}
         ></rule-directory>`;
     }
+    if (this.fullFile)
+      return html`<main class="page">${this.files.render()}</main>`;
     const active = p === 'files' || p === 'sensitive-data' ? title : 'Rules';
     const waiting = plugin && !this.capabilities;
     return html`<main class="page">

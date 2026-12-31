@@ -67,6 +67,13 @@ import {
   type ConsoleSnapshotScope,
 } from '../../utils/console-snapshot';
 import { ConsoleStatus } from '../../controllers/console-status';
+import { NearEnd } from '../../controllers/near-end';
+import { WindowedRows } from '../../controllers/windowed-rows';
+import {
+  flowGroups,
+  type CursorList,
+  type FlowGroup,
+} from '../../run-groups-api';
 import { tableScrollStyles } from '../../styles/table-scroll';
 import { flowAmount, flowPrice } from './flow-price';
 import {
@@ -110,8 +117,12 @@ import {
   hasConsoleIdentity,
   onUserProfileRead,
   type UserProfile,
-  getFlowSummaries,
+  FLOW_COST_REFUSED,
+  FLOW_SUMMARY_PAGE_SIZE,
+  getFlowChoices,
+  getFlowSummaryPage,
   onApiCachesInvalidated,
+  type FlowListFilters,
   type FlowSummary,
   getFlowPresetSummaries,
   getFlowExecutions,
@@ -223,6 +234,27 @@ const FLOW_SNAPSHOT_LIMIT = 30;
 interface FlowSnapshot {
   rows: FlowListItem[];
   total: number;
+}
+
+function countFlows(count: number): string {
+  return `${count} ${count === 1 ? 'flow' : 'flows'}`;
+}
+
+/** How many flows the classic list reads at a time as its reader scrolls. */
+const FLOW_PAGE_SIZE = 50;
+
+/** The server's answer to one list query, as far as it was read. */
+interface FlowRows {
+  flows: FlowSummary[];
+  /** Flows that match the filters, loaded or not. */
+  matched: number;
+  /** Flows in the account, if a filtered read could tell. */
+  account: number | null;
+  /** The query these rows answer. */
+  query: string;
+  filters: string;
+  /** Start of the window their statistics cover, the same on every page. */
+  since: string;
 }
 
 function savedFlowList(snapshot: FlowSnapshot): FlowSnapshot | null {
@@ -360,18 +392,6 @@ export type FlowStatus = 'enabled' | 'paused' | 'draft' | 'retired';
 
 export type FlowStatusFilter = FlowStatus | 'failing' | 'scheduled';
 
-export type FlowListSortKey =
-  | 'flow'
-  | 'trigger'
-  | 'status'
-  | 'last_run'
-  | 'runs'
-  | 'failed'
-  | 'tokens'
-  | 'cost';
-
-export type SortDirection = 'asc' | 'desc';
-
 /** One normalised table (and card) row. */
 export interface FlowListRow {
   id: string;
@@ -468,60 +488,6 @@ function timeValue(value: string | null | undefined): number {
   return Number.isNaN(parsed) ? Number.NEGATIVE_INFINITY : parsed;
 }
 
-function compareFlowRowsByKey(
-  a: FlowListRow,
-  b: FlowListRow,
-  key: FlowListSortKey
-): number {
-  switch (key) {
-    case 'flow':
-      return a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
-    case 'trigger':
-      return a.triggerLabel.localeCompare(b.triggerLabel, undefined, {
-        sensitivity: 'base',
-      });
-    case 'status':
-      return a.statusLabel.localeCompare(b.statusLabel, undefined, {
-        sensitivity: 'base',
-      });
-    case 'runs':
-      return (a.runs ?? -1) - (b.runs ?? -1);
-    case 'failed':
-      return (a.failed ?? -1) - (b.failed ?? -1);
-    case 'tokens':
-      return totalTokensOf(a.tokenUsage) - totalTokensOf(b.tokenUsage);
-    case 'cost':
-      return (a.cost ?? -1) - (b.cost ?? -1);
-    case 'last_run':
-    default:
-      return (
-        timeValue(a.lastRun?.start_time || a.lastRunAt) -
-        timeValue(b.lastRun?.start_time || b.lastRunAt)
-      );
-  }
-}
-
-export function sortFlowListRows(
-  rows: FlowListRow[],
-  key: FlowListSortKey,
-  direction: SortDirection
-): FlowListRow[] {
-  const sign = direction === 'asc' ? 1 : -1;
-  return [...rows].sort((a, b) => {
-    if (key !== 'flow' && key !== 'trigger' && key !== 'status') {
-      const unavailable = Number(a.runs === null) - Number(b.runs === null);
-      if (unavailable) return unavailable;
-    }
-    if (key === 'cost' && (a.cost === null) !== (b.cost === null))
-      return a.cost === null ? 1 : -1;
-    const result = compareFlowRowsByKey(a, b, key);
-    // Same value: fall back to the name so the order never shuffles between
-    // renders of the same data.
-    if (result === 0) return a.name.localeCompare(b.name);
-    return result * sign;
-  });
-}
-
 export interface FlowFilterState {
   query: string;
   /** Source preset ids and/or 'custom'. Empty means every kind. */
@@ -535,39 +501,6 @@ export const EMPTY_FLOW_FILTERS: FlowFilterState = {
   presets: [],
   statuses: [],
 };
-
-function matchesQuery(row: FlowListRow, query: string): boolean {
-  const needle = query.trim().toLowerCase();
-  if (!needle) return true;
-  return [
-    row.name,
-    row.presetLabel,
-    row.description,
-    row.triggerLabel,
-    row.statusLabel,
-  ]
-    .filter(Boolean)
-    .some((field) => field.toLowerCase().includes(needle));
-}
-
-export function filterFlowRows(
-  rows: FlowListRow[],
-  filters: FlowFilterState
-): FlowListRow[] {
-  return rows.filter((row) => {
-    if (!matchesQuery(row, filters.query)) return false;
-    if (filters.presets.length && !filters.presets.includes(row.presetValue)) {
-      return false;
-    }
-    if (filters.statuses.length) {
-      const matched = filters.statuses.some((status) =>
-        status === 'failing' ? (row.failed ?? 0) > 0 : row.status === status
-      );
-      if (!matched) return false;
-    }
-    return true;
-  });
-}
 
 /** Page tools that live in the More menu rather than in the header row. */
 const PAGE_MORE: readonly string[] = ['Runs', 'Flow settings'];
@@ -585,6 +518,8 @@ export class FlowsView extends LitElement {
   /** Multi-select for the flow table and the card grid. */
   readonly selection = new ListSelectionController<FlowListRow>(this, {
     idOf: (row) => row.id,
+    total: () => (this.paged || this.showingFlowSnapshot ? 0 : this.matched),
+    loadAll: () => this.readSelection(),
   });
 
   static styles = [
@@ -989,6 +924,17 @@ export class FlowsView extends LitElement {
           min-width: 0;
           box-sizing: border-box;
         }
+        .load-more {
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          gap: var(--sl-spacing-x-small);
+          box-sizing: content-box;
+          min-height: var(--sl-input-height-small);
+          padding: var(--sl-spacing-medium) 0;
+          color: var(--sl-color-neutral-600);
+          font-size: var(--sl-font-size-small);
+        }
         .flow-card {
           cursor: pointer;
           height: 100%;
@@ -1242,6 +1188,77 @@ export class FlowsView extends LitElement {
   @state() private trackerNames: Record<string, string> = {};
   @state() private isLoading = true;
   @state() private flowSnapshotTotal: number | null = null;
+  /** Classic: flows that match the filters, and flows in the account. */
+  @state() private matched = 0;
+  @state() private accountFlows = 0;
+  @state() private loadingMoreFlows = false;
+  @state() private moreFlowsFailed = false;
+  /** Classic: what the loaded rows answer, and what was last asked for. */
+  private loadedQuery = '';
+  private loadedFilters = '';
+  private loadedSince = '';
+  private askedQuery = '';
+  private selectionFilters = '';
+  /** A page that brought nothing new would only come again. */
+  private moreFlowsEnded = false;
+  private moreFlowsRead = 0;
+  /** Types of the account's flows, also of those a filter leaves out. */
+  @state() private flowTypes: ReadonlyMap<string, string> = new Map();
+
+  /** An account with flows, whether or not the filters match any. */
+  private get hasFlows(): boolean {
+    return (
+      this.flows.length > 0 || this.accountFlows > 0 || this.hasActiveFilters
+    );
+  }
+
+  /** What decides which flows are listed; the range only counts failures. */
+  private get filterKey(): string {
+    const { filters, range } = this;
+    const window = filters.statuses.includes('failing') ? range : null;
+    return JSON.stringify([filters, window]);
+  }
+
+  /** Names break ties, so equal rows keep one order on every page. */
+  private get serverSort(): string[] {
+    const { sort } = this.query;
+    return sort.some((key) => key.replace('-', '') === 'flow')
+      ? sort
+      : [...sort, 'flow'];
+  }
+
+  private get queryKey(): string {
+    return JSON.stringify([this.filterKey, this.serverSort]);
+  }
+
+  /** The loaded rows are the ones the page now asks for. */
+  private get rowsCurrent(): boolean {
+    return (
+      this.loadedQuery === this.queryKey && this.flowRowsRange === this.range
+    );
+  }
+
+  /** Only the plain list is saved, and only it may stand in for a read. */
+  private get plainQuery(): boolean {
+    return !this.hasActiveFilters && this.query.sort.join() === '-last_run';
+  }
+
+  private get hasMoreFlows(): boolean {
+    return (
+      !this.paged &&
+      !this.showingFlowSnapshot &&
+      !this.moreFlowsEnded &&
+      this.matched > this.flows.length
+    );
+  }
+
+  /** Loads the next flows as the reader nears the last one. */
+  protected readonly nearEnd = new NearEnd(this, {
+    marker: () => this.renderRoot.querySelector('.load-more'),
+    ready: () =>
+      !this.loadingMoreFlows && !this.moreFlowsFailed && this.rowsCurrent,
+    load: () => void this.loadMoreFlows(),
+  });
 
   private get showingFlowSnapshot(): boolean {
     return this.flowSnapshotTotal !== null;
@@ -1560,7 +1577,9 @@ export class FlowsView extends LitElement {
   }
 
   private resetList(): void {
-    this.flows = [];
+    this.forgetRows();
+    this.askedQuery = this.selectionFilters = '';
+    this.flowTypes = new Map();
     this.pageRows = [];
     this.selectionQuery = undefined;
     this.groupCount = undefined;
@@ -1647,7 +1666,30 @@ export class FlowsView extends LitElement {
       );
       return;
     }
+    this.searchTyped = true;
     this.filters = { ...this.filters, query: event.detail.value };
+  }
+
+  /** The change of query on its way is typing, which is still going on. */
+  private searchTyped = false;
+
+  /** Classic: the server searches, filters and sorts, so a change asks it. */
+  private followQuery(): void {
+    const query = this.queryKey;
+    if (!this.askedQuery || query === this.askedQuery) return;
+    this.askedQuery = query;
+    const wait = this.searchTyped && this.filters.query ? 180 : 0;
+    this.searchTyped = false;
+    clearTimeout(this.searchTimer);
+    this.searchTimer = window.setTimeout(() => this.reloadRows(), wait);
+  }
+
+  /** Reads the rows again after a write, or for another query. */
+  private reloadRows(): void {
+    if (!this.isConnected || this.paged || this.renewing || this.classicDenied)
+      return;
+    if (this.isLoading) void this.loadData();
+    else void this.loadRangeStats();
   }
 
   private handleViewChange(event: CustomEvent<{ value: ListViewMode }>) {
@@ -1693,7 +1735,8 @@ export class FlowsView extends LitElement {
     isCurrent: () => boolean
   ): void {
     void scope.then((identity) => {
-      if (!isCurrent() || this.flowRowsRange === range) return;
+      if (!isCurrent() || this.flowRowsRange === range || !this.plainQuery)
+        return;
       const snapshot = readMigratedSnapshot(
         identity,
         FLOW_SNAPSHOT_PREFIX + range,
@@ -1708,18 +1751,228 @@ export class FlowsView extends LitElement {
     });
   }
 
+  /**
+   * Reads the flows the list shows: its first page, or as many again as are
+   * loaded when the query is the same.
+   */
+  private async readFlows(): Promise<FlowRows> {
+    const same = this.rowsCurrent;
+    // A page on its way was asked for the rows that this read replaces, so
+    // this read brings it instead. Until then no other read may ask for it.
+    const more = same && this.loadingMoreFlows;
+    this.dropMoreRead();
+    const read = this.moreFlowsRead;
+    this.loadingMoreFlows = more;
+    try {
+      return await this.readRows(
+        same
+          ? Math.max(
+              FLOW_PAGE_SIZE,
+              this.flows.length + (more ? FLOW_PAGE_SIZE : 0)
+            )
+          : FLOW_PAGE_SIZE
+      );
+    } finally {
+      if (read === this.moreFlowsRead) this.loadingMoreFlows = false;
+    }
+  }
+
+  private async readRows(wanted: number): Promise<FlowRows> {
+    const { signal } = this.summaryReads;
+    const query = (this.askedQuery = this.queryKey);
+    const filters = this.filterKey;
+    const since = this.rangeStartDate();
+    const list = { ...this.listFilters(since), sort: this.serverSort, signal };
+    const account = this.hasActiveFilters
+      ? getFlowSummaryPage({ skip: 0, limit: 0, signal }).then(
+          ({ total }) => total,
+          () => null
+        )
+      : undefined;
+    const rows = new Map<string, FlowSummary>();
+    let skip = 0;
+    let matched = 0;
+    do {
+      const limit = Math.min(FLOW_SUMMARY_PAGE_SIZE, wanted - skip);
+      const page = await getFlowSummaryPage({ ...list, skip, limit });
+      for (const flow of page.flows)
+        if (!rows.has(flow.id)) rows.set(flow.id, flow);
+      matched = page.total;
+      skip += limit;
+    } while (skip < Math.min(wanted, matched));
+    return {
+      flows: [...rows.values()],
+      matched,
+      account: account ? await account : matched,
+      query,
+      filters,
+      since,
+    };
+  }
+
+  private listFilters(statsSince: string): FlowListFilters {
+    const { query, presets, statuses } = this.filters;
+    return { search: query, types: presets, statuses, statsSince };
+  }
+
+  private dropMoreRead(): void {
+    ++this.moreFlowsRead;
+    this.loadingMoreFlows = this.moreFlowsFailed = this.moreFlowsEnded = false;
+  }
+
+  private loadMoreFlows = async (): Promise<void> => {
+    if (this.loadingMoreFlows || !this.hasMoreFlows) return;
+    const read = ++this.moreFlowsRead;
+    const { flows } = this;
+    this.loadingMoreFlows = true;
+    this.moreFlowsFailed = false;
+    const scope = getConsoleSnapshotScope(['view_flows']);
+    try {
+      const page = await getFlowSummaryPage({
+        ...this.listFilters(this.loadedSince),
+        sort: this.serverSort,
+        skip: flows.length,
+        limit: FLOW_PAGE_SIZE,
+        signal: this.summaryReads.signal,
+      });
+      if (read !== this.moreFlowsRead) return;
+      const known = new Set(this.flows.map((flow) => flow.id));
+      const added = page.flows
+        .filter((flow) => !known.has(flow.id))
+        .map(flowSummaryRow);
+      if (!this.canViewCost) withholdFlowUsage(added);
+      // Rows that changed meanwhile can hold this page; the next one may not.
+      this.moreFlowsEnded = !added.length && flows === this.flows;
+      this.matched = page.total;
+      this.flows = [...this.flows, ...added];
+      this.noteTypes();
+    } catch (error) {
+      if (read !== this.moreFlowsRead) return;
+      if (this.withdrawCostSort(error)) return;
+      if (this.clearRefusedFlowSnapshot(error, scope))
+        this.loadError = 'Access to flows is unavailable.';
+      else {
+        console.error('Failed to load more flows:', error);
+        this.moreFlowsFailed = true;
+      }
+    } finally {
+      if (read === this.moreFlowsRead) this.loadingMoreFlows = false;
+    }
+  };
+
+  /** The reader may see the flows but no longer their order by spend. */
+  private withdrawCostSort(error: unknown): boolean {
+    if (!(error instanceof ApiError) || error.message !== FLOW_COST_REFUSED)
+      return false;
+    this.table.setSorting(
+      this.table.sorting.filter(({ id }) => id !== 'cost' && id !== 'tokens')
+    );
+    return true;
+  }
+
+  /**
+   * Select all: the rows on the page and, for the others, only what a bulk
+   * action has to know. They count as selected before they are loaded.
+   */
+  private async readSelection(): Promise<FlowListRow[] | null> {
+    const { filterKey, connection } = this;
+    if (this.loadedFilters !== filterKey) return null;
+    const { signal } = this.summaryReads;
+    try {
+      const choices = await getFlowChoices('select', {
+        ...this.listFilters(this.loadedSince),
+        signal,
+      });
+      if (
+        signal.aborted ||
+        connection !== this.connection ||
+        filterKey !== this.filterKey
+      )
+        return null;
+      const loaded = new Set(this.pageRows.map((row) => row.id));
+      const others = choices.filter(({ id }) => !loaded.has(id));
+      return [
+        ...this.pageRows,
+        ...this.rowsOf(others.map((flow) => ({ ...flow }))),
+      ];
+    } catch (error) {
+      if (!signal.aborted) {
+        console.error('Failed to select all flows:', error);
+        showToast('Could not select all flows. Try again.', 'danger');
+      }
+      return null;
+    }
+  }
+
+  /** Remember the types on the page: a filter narrows the rows, not these. */
+  private noteTypes(types: Iterable<readonly [string, string]> = []): void {
+    const known = new Map(this.flowTypes);
+    for (const [id, label] of types) known.set(id, label);
+    for (const { source_preset_id: id } of this.flows)
+      if (!known.has(id || 'custom'))
+        known.set(id || 'custom', id ? 'From a preset' : 'Custom flow');
+    this.flowTypes = known;
+  }
+
+  /** The Type filter offers every type, also of flows not loaded yet. */
+  private async loadFlowTypes(): Promise<void> {
+    if (this.paged || this.accountFlows <= this.flows.length) return;
+    const { connection } = this;
+    try {
+      let cursor: string | null = null;
+      do {
+        const page: CursorList<FlowGroup> = await flowGroups(
+          'preset',
+          {},
+          cursor,
+          100
+        );
+        if (connection !== this.connection) return;
+        this.noteTypes(
+          page.items.map(({ key, label }) =>
+            key === 'none' ? ['custom', 'Custom flow'] : [key, label]
+          )
+        );
+        // An empty page or a cursor that does not move ends the walk.
+        const next: string | null = page.next_cursor;
+        cursor = page.items.length && next !== cursor ? next : null;
+      } while (cursor);
+    } catch (error) {
+      console.error('Failed to load flow types:', error);
+    }
+  }
+
   private acceptFlowRows(
-    summaries: FlowSummary[],
+    read: FlowRows,
     scope: Promise<ConsoleSnapshotScope | null>,
     range: FlowRange,
     isCurrent: () => boolean
   ): void {
-    this.flows = summaries.map(flowSummaryRow);
+    const ids = new Set(read.flows.map((flow) => flow.id));
+    // Flows that were loaded while this read was under way follow the others.
+    const later =
+      this.loadedQuery === read.query &&
+      this.flowRowsRange === range &&
+      !this.showingFlowSnapshot
+        ? this.flows
+            .slice(Math.max(FLOW_PAGE_SIZE, read.flows.length))
+            .filter((flow) => !ids.has(flow.id))
+            .slice(0, Math.max(0, read.matched - read.flows.length))
+        : [];
+    this.flows = [...read.flows.map(flowSummaryRow), ...later];
+    this.matched = read.matched;
+    if (read.account !== null) this.accountFlows = read.account;
+    this.loadedQuery = read.query;
+    this.loadedFilters = read.filters;
+    this.loadedSince = read.since;
+    this.noteTypes();
     if (!this.canViewCost) withholdFlowUsage(this.flows);
     this.flowRowsRange = range;
     this.flowSnapshotTotal = null;
     this.loadError = null;
     const rows = this.flows;
+    // The saved list opens the page on its next visit, which has no filters.
+    if (!this.plainQuery) return;
     void scope.then((identity) => {
       if (!isCurrent()) return;
       // A sibling can write again while this read is in flight.
@@ -1727,7 +1980,7 @@ export class FlowsView extends LitElement {
       if (rows.length)
         writeConsoleSnapshot(identity, FLOW_SNAPSHOT_PREFIX + range, {
           rows: flowSnapshot(rows),
-          total: rows.length,
+          total: read.matched,
         });
       else removeConsoleSnapshot(identity, FLOW_SNAPSHOT_PREFIX + range);
     });
@@ -1747,11 +2000,18 @@ export class FlowsView extends LitElement {
   ): boolean {
     if (!(error instanceof ApiError) || ![401, 403].includes(error.status))
       return false;
-    this.flows = [];
+    this.forgetRows();
     this.flowRowsRange = null;
     this.flowSnapshotTotal = null;
     void scope.then(removeFlowSnapshots);
     return true;
+  }
+
+  private forgetRows(): void {
+    this.dropMoreRead();
+    this.flows = [];
+    this.matched = this.accountFlows = 0;
+    this.loadedQuery = this.loadedFilters = '';
   }
 
   loadData(): Promise<void> {
@@ -1771,6 +2031,7 @@ export class FlowsView extends LitElement {
     let refused = false;
     this.isLoading = this.flows.length === 0;
     this.loadError = null;
+    let resorted = false;
     this.restoreFlowSnapshot(scope, range, () => !refused && isCurrent());
     try {
       // Defer /flows/presets (~38KB) until the presets UI is shown or a flow
@@ -1798,12 +2059,11 @@ export class FlowsView extends LitElement {
       // trip behind the slowest read on the page.
       void this.loadTrackerNames();
       let failure = '';
-      const flows = await getFlowSummaries({
-        includeStats: true,
-        statsSince: this.rangeStartDate(),
-        signal: this.summaryReads.signal,
-      }).catch((error) => {
-        if (isCurrent()) refused = this.clearRefusedFlowSnapshot(error, scope);
+      const flows = await this.readFlows().catch((error) => {
+        if (isCurrent()) {
+          resorted = this.withdrawCostSort(error);
+          refused = !resorted && this.clearRefusedFlowSnapshot(error, scope);
+        }
         console.error('Failed to load flows:', error);
         const reason =
           error instanceof Error && error.message
@@ -1813,6 +2073,7 @@ export class FlowsView extends LitElement {
         return null;
       });
       if (!isCurrent()) return;
+      if (resorted) return this.readData();
       if (flows === null) {
         // The card's title already says the flows could not be loaded, so
         // this holds the reason, not a second copy of the title.
@@ -1821,7 +2082,7 @@ export class FlowsView extends LitElement {
       }
       this.loadError = null;
       this.acceptFlowRows(flows, scope, range, isCurrent);
-      if (this.flows.length === 0) {
+      if (!this.hasFlows) {
         this.showPresets = true;
       } else if (!this.hasInitializedPresetVisibility) {
         this.showPresets = false;
@@ -1876,23 +2137,21 @@ export class FlowsView extends LitElement {
     let refused = false;
     this.restoreFlowSnapshot(scope, range, () => !refused && isCurrent());
     try {
-      const flows = await getFlowSummaries({
-        includeStats: true,
-        statsSince: this.rangeStartDate(),
-        signal: this.summaryReads.signal,
-      });
+      const flows = await this.readFlows();
       if (
         generation !== this.statsLoadGeneration ||
         lifecycle !== this.flowsLoadGeneration ||
         range !== this.range
       )
         return;
-      if (Array.isArray(flows))
-        this.acceptFlowRows(flows, scope, range, isCurrent);
+      this.acceptFlowRows(flows, scope, range, isCurrent);
     } catch (error) {
       // Keep the numbers already on screen; they name their own window.
       if (isCurrent()) {
+        if (this.withdrawCostSort(error)) return;
         refused = this.clearRefusedFlowSnapshot(error, scope);
+        // Rows of another search, filter or order would pass for its result.
+        if (this.loadedQuery !== this.queryKey) this.flows = [];
         this.loadError = refused
           ? 'Access to flows is unavailable.'
           : 'Could not refresh the flow statistics.';
@@ -1988,15 +2247,10 @@ export class FlowsView extends LitElement {
       lifecycle === this.flowsLoadGeneration &&
       range === this.range;
     try {
-      const flows = await getFlowSummaries({
-        includeStats: true,
-        statsSince: this.rangeStartDate(),
-        signal: this.summaryReads.signal,
-      });
-      if (isCurrent() && Array.isArray(flows))
-        this.acceptFlowRows(flows, scope, range, isCurrent);
+      const flows = await this.readFlows();
+      if (isCurrent()) this.acceptFlowRows(flows, scope, range, isCurrent);
     } catch (error) {
-      if (!isCurrent()) return;
+      if (!isCurrent() || this.withdrawCostSort(error)) return;
       if (this.clearRefusedFlowSnapshot(error, scope)) {
         this.loadError = 'Access to flows is unavailable.';
       } else if (this.showingFlowSnapshot || this.flowRowsRange !== range) {
@@ -2146,6 +2400,8 @@ export class FlowsView extends LitElement {
   private get countsFromServer(): boolean {
     return (
       this.flows.some((flow) => Boolean(flow.execution_stats?.since)) ||
+      // No flow matches the filters, which says nothing about the server.
+      (!this.paged && !this.flows.length && this.accountFlows > 0) ||
       (this.flows.length > 0 &&
         this.flows.every((flow) => flow.execution_stats === null))
     );
@@ -2159,9 +2415,13 @@ export class FlowsView extends LitElement {
   }
 
   get rows(): FlowListRow[] {
+    return this.rowsOf(this.flows);
+  }
+
+  private rowsOf(flows: readonly FlowListItem[]): FlowListRow[] {
     const presetNames = this.presetNames;
     const runs = this.runsInRange;
-    return this.flows.map((item) => {
+    return flows.map((item) => {
       const flow = this.paged?.shared(item)
         ? { ...item, execution_stats: null }
         : item;
@@ -2228,9 +2488,9 @@ export class FlowsView extends LitElement {
     });
   }
 
-  /** The rows the filters matched, in the chosen order. */
+  /** The loaded rows, filtered and in the order the server gave them. */
   get visibleRows(): FlowListRow[] {
-    return this.paged ? this.pageRows : this.table.rows;
+    return this.pageRows;
   }
 
   /**
@@ -2289,17 +2549,24 @@ export class FlowsView extends LitElement {
       this.selection.setItems([...this.pageRows, ...retained]);
       return;
     }
-    // Name order first, so the model's stable sort breaks ties by name and
-    // rows never shuffle between renders of the same data.
-    this.table.data = sortFlowListRows(
-      filterFlowRows(this.rows, this.filters),
-      'flow',
-      'asc'
-    );
+    if (!this.attached || this.classicDenied) return;
+    this.followQuery();
+    this.pageRows = this.rows;
+    // Select all, a live update and another order leave selected flows outside
+    // the loaded part. They stay selected until a filter leaves them out.
+    const filters = this.loadedFilters;
+    const kept =
+      filters === this.filterKey && filters === this.selectionFilters;
+    this.selectionFilters = filters;
+    const loaded = new Set(this.pageRows.map((row) => row.id));
+    const elsewhere =
+      kept && this.matched > this.flows.length
+        ? this.selection.selectedItems.filter((row) => !loaded.has(row.id))
+        : [];
     this.selection.setItems(
       this.showingFlowSnapshot || this.loadError || this.flows.length === 0
         ? []
-        : this.visibleRows
+        : [...this.pageRows, ...elsewhere]
     );
   }
 
@@ -2312,10 +2579,13 @@ export class FlowsView extends LitElement {
       for (const id of this.filters.presets)
         if (!seen.has(id)) seen.set(id, 'From a preset');
     }
-    for (const row of this.paged ? this.pageRows : this.rows) {
+    for (const row of this.pageRows) {
       if (!seen.has(row.presetValue))
         seen.set(row.presetValue, row.presetLabel);
     }
+    const { presetNames } = this;
+    for (const [id, label] of this.flowTypes)
+      if (!seen.has(id)) seen.set(id, presetNames[id] ?? label);
     return [...seen.entries()]
       .map(([value, label]) => ({ value, label }))
       .sort((a, b) => {
@@ -2328,14 +2598,12 @@ export class FlowsView extends LitElement {
 
   private get resultsLabel(): string {
     if (this.isLoading) return '';
-    const shown = this.visibleRows.length;
     if (this.hasPartialFlowSnapshot)
-      return `${shown} shown · ${this.flows.length} saved of ${this.flowSnapshotTotal} flows`;
-    const total = this.rows.length;
-    const noun = shown === 1 ? 'flow' : 'flows';
-    return shown === total
-      ? `${shown} ${noun}`
-      : `${shown} of ${total} ${total === 1 ? 'flow' : 'flows'}`;
+      return `${this.flows.length} shown · ${this.flows.length} saved of ${this.flowSnapshotTotal} flows`;
+    if (this.showingFlowSnapshot) return countFlows(this.flows.length);
+    return this.matched === this.accountFlows
+      ? countFlows(this.matched)
+      : `${this.matched} of ${countFlows(this.accountFlows)}`;
   }
 
   /**
@@ -2480,6 +2748,7 @@ export class FlowsView extends LitElement {
             }
           : flow
       );
+      this.reloadRows();
       showToast(
         next ? `${row.name} resumed` : `${row.name} paused`,
         next ? 'success' : 'neutral'
@@ -2531,6 +2800,8 @@ export class FlowsView extends LitElement {
       const remove = intersectActions(sets).find(({ id }) => id === 'delete');
       if (remove) actions.push(remove);
     } else {
+      // The rows on screen do not answer the filters above them yet.
+      if (this.loadedFilters !== this.filterKey) return [];
       const sets = picked.map((row) =>
         actionsFor('flow', flowActionResource(row), {
           onToggleEnabled: () => {},
@@ -2717,14 +2988,15 @@ export class FlowsView extends LitElement {
       docked
       label="Flow bulk actions"
       .count=${this.selection.count}
-      .total=${this.selection.order.length}
+      .total=${this.selection.total}
+      ?selecting-all=${this.selection.selectingAll}
       .actions=${this.bulkActions}
       .running=${this.selection.running}
       .progressDone=${this.selection.progressDone}
       .progressTotal=${this.selection.progressTotal}
       @bulk-action=${(event: CustomEvent) =>
         void this.handleBulkAction(event.detail.id)}
-      @selection-select-all=${() => this.selection.toggleAll(true)}
+      @selection-select-all=${() => void this.selection.selectAll()}
       @selection-clear=${() => this.selection.clear()}
     ></list-bulk-bar>`;
   }
@@ -2779,7 +3051,7 @@ export class FlowsView extends LitElement {
         this.invalidateFlowSnapshots(scope);
         this.paged?.invalidate();
       }
-      this.flows = this.flows.filter((flow) => !deleted.has(flow.id));
+      this.dropDeleted(deleted);
       return;
     }
 
@@ -2833,7 +3105,19 @@ export class FlowsView extends LitElement {
     if (result.succeeded.length) {
       this.invalidateFlowSnapshots(scope);
       this.paged?.invalidate();
+      this.reloadRows();
     }
+  }
+
+  private dropDeleted(deleted: ReadonlySet<string>): void {
+    if (!deleted.size) return;
+    this.flows = this.flows.filter((flow) => !deleted.has(flow.id));
+    if (this.paged) return;
+    this.matched = Math.max(this.flows.length, this.matched - deleted.size);
+    this.accountFlows = Math.max(0, this.accountFlows - deleted.size);
+    // Everything loaded is gone, but there are more flows to show.
+    if (!this.flows.length && this.matched) this.isLoading = true;
+    this.reloadRows();
   }
 
   async deleteFlowHandler(row: FlowListRow) {
@@ -2859,7 +3143,7 @@ export class FlowsView extends LitElement {
       await deleteFlow(row.id);
       this.paged?.invalidate();
       this.invalidateFlowSnapshots(scope);
-      this.flows = this.flows.filter((flow) => flow.id !== row.id);
+      this.dropDeleted(new Set([row.id]));
       showToast(`${row.name} deleted`, 'success');
     } catch (error) {
       showToast(
@@ -3448,7 +3732,7 @@ export class FlowsView extends LitElement {
                 `
               : nothing
           }
-          ${this.isLoading || this.flows.length ? this.renderToolbar() : nothing}
+          ${this.isLoading || this.hasFlows ? this.renderToolbar() : nothing}
           ${
             this.isLoading
               ? html`<p role="status">
@@ -3456,12 +3740,13 @@ export class FlowsView extends LitElement {
                 </p>`
               : this.loadError && !this.flows.length
                 ? this.renderLoadError()
-                : this.flows.length
+                : this.hasFlows
                   ? this.effectiveView === 'list'
                     ? this.renderListView()
                     : this.renderCardsView()
                   : this.renderEmptyAccount()
           }
+          ${this.isLoading ? nothing : this.renderLoadMore()}
           ${
             this.presetsFailed
               ? html`<sl-alert variant="warning" open>
@@ -3481,7 +3766,7 @@ export class FlowsView extends LitElement {
             <div class="section-header">
               <h2>Presets</h2>
               ${
-                this.flows.length > 0
+                this.hasFlows
                   ? html`
                       <sl-button size="small" @click=${this.togglePresets}>
                         <sl-icon
@@ -3578,7 +3863,7 @@ export class FlowsView extends LitElement {
               : nothing
           }
           ${
-            this.flows.length > 0
+            this.hasFlows
               ? html`
                   <sl-button
                     variant="primary"
@@ -3612,7 +3897,10 @@ export class FlowsView extends LitElement {
         max-options-visible="1"
         placeholder="All types"
         .value=${this.filters.presets}
-        @sl-show=${() => void this.ensurePresetsLoaded()}
+        @sl-show=${() => {
+          void this.ensurePresetsLoaded();
+          void this.loadFlowTypes();
+        }}
         @sl-change=${(event: Event) => {
           const select = event.target as HTMLElement & {
             value: string | string[];
@@ -3762,6 +4050,33 @@ export class FlowsView extends LitElement {
     `;
   }
 
+  /**
+   * What follows the last flow while the server has more. It keeps its
+   * height, so the page does not jump as loading starts and ends.
+   */
+  private renderLoadMore() {
+    if (!this.hasMoreFlows || !this.flows.length) return nothing;
+    return html`<div class="load-more">
+      ${this.loadingMoreFlows ? html`<sl-spinner aria-hidden="true"></sl-spinner>` : nothing}
+      <span role="status"
+        >${
+          this.moreFlowsFailed
+            ? 'Could not load more flows.'
+            : this.loadingMoreFlows
+              ? 'Loading more flows…'
+              : nothing
+        }</span
+      >
+      ${
+        this.moreFlowsFailed
+          ? html`<sl-button size="small" @click=${this.loadMoreFlows}
+              >Try again</sl-button
+            >`
+          : nothing
+      }
+    </div>`;
+  }
+
   private renderListView() {
     if (this.visibleRows.length === 0) {
       return html`<sl-card class="table-card"
@@ -3782,6 +4097,7 @@ export class FlowsView extends LitElement {
           .rowLabel=${(row: FlowListRow) => row.name}
           .rowClass=${() => 'flow-row'}
           .stickyHeader=${false}
+          windowed
           table-class="flows-table"
           label="Flows"
           noun="flows"
@@ -4010,6 +4326,19 @@ export class FlowsView extends LitElement {
       : 'No flows yet.';
   }
 
+  /** Draws only the cards near the screen; the table does its own rows. */
+  private readonly cardWindow = new WindowedRows(this, {
+    container: () => this.renderRoot.querySelector('.flows-grid'),
+    overscan: 3,
+    estimate: 260,
+    grid: true,
+    spacer: (height) =>
+      html`<div
+        aria-hidden="true"
+        style="grid-column: 1 / -1; overflow-anchor: none; height: ${height}px"
+      ></div>`,
+  });
+
   private renderCardsView() {
     const rows = this.visibleRows;
     if (rows.length === 0) {
@@ -4017,16 +4346,23 @@ export class FlowsView extends LitElement {
     }
     return html`
       <div class="flows-grid">
-        ${repeat(
+        ${this.cardWindow.render(
           rows,
           (row) => row.id,
-          (row) => this.renderFlowCard(row)
+          (line, key) =>
+            repeat(
+              line,
+              (row) => row.id,
+              (row) =>
+                this.renderFlowCard(row, row.id === key ? key : undefined)
+            )
         )}
       </div>
     `;
   }
 
-  renderFlowCard(row: FlowListRow) {
+  /** `windowKey` marks the first card of a drawn row of cards. */
+  renderFlowCard(row: FlowListRow, windowKey?: string) {
     const running = Number(row.source.execution_stats?.running_execs || 0);
     // The overflow menu assigns href to window.location. Its items are
     // commands, so route Open and Edit like the paged list's menu.
@@ -4042,6 +4378,7 @@ export class FlowsView extends LitElement {
       <sl-card
         class="flow-card"
         data-selection-id=${row.id}
+        data-window=${windowKey ?? nothing}
         @click=${(event: MouseEvent) => {
           if (event.altKey || window.getSelection()?.toString()) return;
           this.handleRowClick(event, row);

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.0-rc.14] - 2026-12-31
+
 ### Added
 
 - **Hosted flows check out git submodules.** After the clone, every submodule
@@ -434,6 +436,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The daily CLI check-in sends the origin of a configured self-hosted server
+  (scheme, host and optional port) and a self-hosted flag. It excludes the
+  path, query, credentials and token fingerprint for self-hosted servers.
+  Set `PRELOOP_DISABLE_TELEMETRY=true` on the client to turn it off.
+
+- The daily version check sends a fixed list of metadata fields. Other values
+  stored on the instance record stay in the installation.
+- Enterprise installations report their Enterprise release in the version check
+  and compare updates with it, so a new Enterprise release is announced even
+  when the core version did not change. A final release is not offered a release
+  candidate. Nothing changes for open-source installations.
+
 - **An incomplete pull request review is posted, marked as incomplete.** When
   the reviewer finishes but answers verdict `error`, Preloop posts what it
   wrote and found as a plain comment that first says it does not count as a
@@ -847,6 +861,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The classic Flows page lists every flow (#3761).** It stopped at the 100
+  oldest and counted them as all, so newer flows were missing and search,
+  filters and sorting never saw them. It now loads 50 flows at a time as you
+  scroll, while search, filters, sorting and the count cover the whole account.
+  "Select all" selects every matching flow, also those not loaded yet. The
+  browser's own find only sees flows near the screen.
 - Deleting a flow with many runs is much faster. The database removes the runs
   together instead of one at a time, and the server no longer loads them first.
   Usage records and their costs are still kept. A run that starts while its flow

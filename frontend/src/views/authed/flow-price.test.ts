@@ -2,15 +2,12 @@ import { expect } from '@open-wc/testing';
 import { render } from 'lit';
 import sinon from 'sinon';
 import { getUserProfile, invalidateUserProfileCache } from '../../api';
+import './flows-view';
 import type { AgentsView } from './agents-view';
 import './agents-view';
 import type { FlowView } from './flow-view';
 import './flow-view';
-import {
-  sortFlowListRows,
-  type FlowListRow,
-  type FlowsView,
-} from './flows-view';
+import { type FlowListRow, type FlowsView } from './flows-view';
 
 function text(template: unknown): string {
   const host = document.createElement('div');
@@ -60,19 +57,6 @@ describe('Flow price coverage', () => {
       expect(mixed).to.contain('subtotal');
       expect(masked).not.to.match(/\$|Unpriced/);
       expect(omitted).not.to.contain('$');
-    }
-  });
-
-  it('sorts measured window prices ahead of missing prices in both directions', () => {
-    const view = catalogue();
-    const ids = (rows: FlowListRow[]): string[] => rows.map((row) => row.id);
-    for (const desc of [true, false]) {
-      const order = [...(desc ? ['2', '1'] : ['1', '2']), '0', '3', '4'];
-      view.table.setSorting([{ id: 'cost', desc }]);
-      expect(ids(view.visibleRows)).to.deep.equal(order);
-      expect(
-        ids(sortFlowListRows(view.rows, 'cost', desc ? 'desc' : 'asc'))
-      ).to.deep.equal(order);
     }
   });
 

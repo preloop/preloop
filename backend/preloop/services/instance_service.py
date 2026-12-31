@@ -16,7 +16,7 @@ from typing import Literal, Optional
 import httpx
 from packaging.version import InvalidVersion, Version
 
-from preloop.config import SERVER_VERSION
+from preloop.config import PRODUCT_VERSION, SERVER_VERSION
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +42,17 @@ INSTALL_COMPLETED_AT_ENV = "PRELOOP_INSTALL_COMPLETED_AT"
 # marker was delivered. Persisted in the Instance row so the marker is sent
 # exactly once per installation, across restarts.
 INSTALL_COMPLETED_EMITTED_KEY = "install_completed_emitted_at"
+
+# Everything the check-in may copy from the stored instance metadata. The row
+# is a general-purpose JSON column, so a key added there for another reason
+# must never leave the installation by itself.
+_VERSION_CHECK_RESULT_KEYS = (
+    "latest_version",
+    "update_available",
+    "update_url",
+    "changelog_url",
+    "checked_at",
+)
 
 # Truthy values for the opt-out variables: true/1/t/yes, case-insensitive,
 # surrounding whitespace ignored. Must stay aligned with the Go CLI's parsing
@@ -129,6 +140,35 @@ def is_newer_version(candidate: object, current: str) -> bool:
     return parsed_candidate > parsed_current
 
 
+def installed_version() -> str:
+    """The release the operator installed, which updates are compared with.
+
+    An Enterprise build has its own version line, separate from the bundled
+    open-source core. The open-source edition is the core itself.
+    """
+    return PRODUCT_VERSION if _is_enterprise() else SERVER_VERSION
+
+
+def is_offered_update(candidate: object) -> bool:
+    """Whether ``candidate`` is an update to offer this installation.
+
+    Strictly newer than :func:`installed_version`. A final Enterprise release
+    is never offered a prerelease.
+    """
+    current = installed_version()
+    if not is_newer_version(candidate, current):
+        return False
+    if not _is_enterprise():
+        return True
+    latest, running = _parse_semver(candidate), _parse_semver(current)
+    return not (
+        latest is not None
+        and running is not None
+        and latest.is_prerelease
+        and not running.is_prerelease
+    )
+
+
 # Version check interval (default: 24 hours)
 VERSION_CHECK_INTERVAL = int(os.getenv("VERSION_CHECK_INTERVAL", "86400"))
 
@@ -155,8 +195,16 @@ def get_or_create_instance() -> Optional["Instance"]:
         try:
             # Check if we already have a local instance record
             instance = db.query(Instance).first()
+            # Registration retains the tracker's established two-edition contract.
+            # Cloud is a runtime UI edition exposed by /features.
+            edition = "enterprise" if _is_enterprise() else "oss"
 
             if instance:
+                if instance.edition != edition:
+                    # The same database moved between editions.
+                    instance.edition = edition
+                    db.commit()
+                    db.refresh(instance)
                 # Update version if it changed
                 if instance.version != SERVER_VERSION:
                     logger.info(
@@ -170,9 +218,6 @@ def get_or_create_instance() -> Optional["Instance"]:
                 return instance
 
             # Create new instance record
-            # Registration retains the tracker's established two-edition contract.
-            # Cloud is a runtime UI edition exposed by /features.
-            edition = "enterprise" if _is_enterprise() else "oss"
             instance = Instance(
                 instance_uuid=uuid.uuid4(),
                 version=SERVER_VERSION,
@@ -274,6 +319,28 @@ def _mark_install_completed_emitted(instance: "Instance") -> None:
         logger.debug(f"Could not persist install_completed marker: {e}")
 
 
+def _check_in_metadata(instance: "Instance") -> dict:
+    """The stored metadata a check-in may carry: two known keys, nothing else.
+
+    Args:
+        instance: The local instance record.
+
+    Returns:
+        The previous check's result and the install marker's delivery time,
+        each only when stored.
+    """
+    stored = instance.metadata_ or {}
+    metadata: dict = {}
+    check = stored.get("version_check")
+    if isinstance(check, dict):
+        metadata["version_check"] = {
+            key: check[key] for key in _VERSION_CHECK_RESULT_KEYS if key in check
+        }
+    if INSTALL_COMPLETED_EMITTED_KEY in stored:
+        metadata[INSTALL_COMPLETED_EMITTED_KEY] = stored[INSTALL_COMPLETED_EMITTED_KEY]
+    return metadata
+
+
 async def send_version_check(instance: "Instance") -> bool:
     """Send version check POST to preloop.ai.
 
@@ -284,6 +351,9 @@ async def send_version_check(instance: "Instance") -> bool:
     one-time ``install_completed`` marker in the payload metadata (the
     install-funnel signal). It rides this existing channel — no new outbound
     surface — and is marked emitted only after a successful delivery.
+
+    An Enterprise installation also sends ``product_version``, the release it
+    runs; ``version`` stays the core version in every edition.
 
     Args:
         instance: The local instance record.
@@ -296,7 +366,7 @@ async def send_version_check(instance: "Instance") -> bool:
         return False
 
     try:
-        metadata = dict(instance.metadata_ or {})
+        metadata = _check_in_metadata(instance)
         include_install_completed = should_emit_install_completed(instance)
         if include_install_completed:
             metadata["install_completed"] = True
@@ -311,6 +381,8 @@ async def send_version_check(instance: "Instance") -> bool:
             "edition": instance.edition,
             "metadata": metadata,
         }
+        if instance.edition == "enterprise":
+            payload["product_version"] = PRODUCT_VERSION
 
         async with httpx.AsyncClient(timeout=10.0) as client:
             response = await client.post(VERSION_CHECK_URL, json=payload)
@@ -320,7 +392,7 @@ async def send_version_check(instance: "Instance") -> bool:
                 if data.get("update_available"):
                     logger.info(
                         f"Update available: {data.get('current_version')} "
-                        f"(you have {instance.version})"
+                        f"(you have {installed_version()})"
                     )
                 if include_install_completed:
                     # Delivered: never send the marker again.
@@ -352,8 +424,8 @@ def _persist_version_check_result(data: dict) -> None:
 
     The hosted preloop.ai deployment never persists update state (it IS the
     tracker), and the persisted ``update_available`` is recomputed locally:
-    a "latest" version that is not strictly newer than this server's own
-    version must never be stored as an available update.
+    a "latest" version that is not strictly newer than the installed release
+    must never be stored as an available update.
     """
     if is_hosted_instance():
         return
@@ -362,8 +434,8 @@ def _persist_version_check_result(data: dict) -> None:
     from preloop.models.models import Instance
 
     latest_version = data.get("current_version")
-    update_available = bool(data.get("update_available")) and is_newer_version(
-        latest_version, SERVER_VERSION
+    update_available = bool(data.get("update_available")) and is_offered_update(
+        latest_version
     )
 
     try:
@@ -418,12 +490,10 @@ def get_local_update_status() -> dict:
                 return empty
             check = row.metadata_.get("version_check") or {}
             status = {**empty, **check}
-            # Never trust the persisted boolean: recompute against this
-            # server's version so a stale/bogus "latest" (e.g. a hardcoded
+            # Never trust the persisted boolean: recompute against the
+            # installed release so a stale/bogus "latest" (e.g. a hardcoded
             # 1.0.0 from an old tracker deploy) cannot show an update.
-            status["update_available"] = is_newer_version(
-                status.get("latest_version"), SERVER_VERSION
-            )
+            status["update_available"] = is_offered_update(status.get("latest_version"))
             return status
         finally:
             db.close()

@@ -116,7 +116,7 @@ def describe_event(
     ``halt_cutoff`` is ``crud_approval_request.stale_pending_cutoff``, read once
     for the whole page or export.
     """
-    entry, log, actor, approval, decider, consent, undone, agent_owner = item
+    entry, log, actor, approval, decider, consent, undone, agent_owner, requester = item
     details = redact(log.details or {}) if log else {}
     if log and log.details:
         # The display mask can replace a stored redaction marker. Flag the
@@ -135,9 +135,22 @@ def describe_event(
         # So is the label a person gave a key, when the text itself is clean.
         if isinstance(label := log.details.get("api_key_name"), str):
             details["api_key_name"] = redact({"label": label})["label"]
-    agent = audit_events.stored_agent(details) or (
-        approval.managed_agent_name if approval else None
-    )
+    client = details.get("runtime_principal_type") == "mcp_oauth"
+    recorded = details.get("runtime_principal_name") if client else None
+    approved_name = approval.managed_agent_name if approval else None
+    approval_actor = None
+    if (
+        approved_name
+        and not approval.managed_agent_id
+        and audit_events.SIGNED_IN in approved_name
+    ):
+        approval_actor = audit_events.client_actor(approved_name, requester)
+        approved_name = None
+        if not log or log.action == "approval_created":
+            recorded = recorded or approval_actor
+            actor = actor or requester
+    actor = audit_events.client_actor(recorded, actor) or actor
+    agent = None if client else audit_events.stored_agent(details) or approved_name
     # A call made with an agent's own credential has no person behind it. The
     # agent is the actor of its calls and of the request they opened; what the
     # server then did about that request stays the system's own act.
@@ -183,7 +196,8 @@ def describe_event(
             "awaiting_poll": approval.awaiting_poll,
             "tool": approval.tool_name,
             "execution_id": approval.execution_id,
-            "agent": approval.managed_agent_name,
+            "agent": approved_name,
+            **({"actor": approval_actor} if approval_actor else {}),
             "summary": approval.summary if show_payload else None,
             "decided_by_ai": bool(approval.decided_by_ai),
             "auto_approved_reason": approval.auto_approved_reason,

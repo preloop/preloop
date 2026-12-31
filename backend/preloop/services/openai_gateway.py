@@ -10494,6 +10494,23 @@ class OpenAIGatewayService:
         # forwards client flags the provider rejects. Drop those instead of
         # failing the whole request.
         kwargs["drop_params"] = True
+        # LiteLLM 1.113.0 recognizes Amazon but lacks Ergo tool metadata.
+        # Allow only the normalized tools left after gateway filtering.
+        if (
+            supports_ambient
+            and kwargs["model"]
+            in {
+                "bedrock/converse/global.amazon.ergo-1.0",
+                "bedrock/converse/us.amazon.ergo-1.0",
+            }
+            and kwargs.get("tools")
+        ):
+            if kwargs.get("tool_choice") == "none":
+                # Converse cannot express "none" and LiteLLM drops it.
+                kwargs.pop("tools")
+                kwargs.pop("tool_choice")
+            else:
+                kwargs["allowed_openai_params"] = ["tools", "tool_choice"]
         schema_in_instructions = False
         response_format = kwargs.get("response_format")
         if response_format is not None:

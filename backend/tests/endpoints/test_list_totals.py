@@ -117,6 +117,7 @@ def hide_odd_flows() -> Iterator[None]:
         ("/api/v1/flows/summary", {}),
         ("/api/v1/flows/lookup", {"purpose": "ci"}),
         ("/api/v1/flows/lookup", {"purpose": "chat"}),
+        ("/api/v1/flows/lookup", {"purpose": "select"}),
     ],
 )
 def test_flow_lists_filter_visibility_before_paging(
@@ -150,6 +151,7 @@ def test_flow_lists_filter_visibility_before_paging(
         ("/api/v1/flows/summary", {}),
         ("/api/v1/flows/lookup", {"purpose": "ci"}),
         ("/api/v1/flows/lookup", {"purpose": "chat"}),
+        ("/api/v1/flows/lookup", {"purpose": "select"}),
     ],
 )
 def test_flow_lists_without_authorizer_page_in_sql(

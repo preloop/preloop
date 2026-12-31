@@ -1245,7 +1245,7 @@ def _page_viewable_flows(
     limit: int,
     lightweight: bool,
     catalogue: FlowListQuery | None = None,
-    lookup: Literal["ci", "chat"] | None = None,
+    lookup: Literal["ci", "chat", "select"] | None = None,
     include_retired: bool = False,
     name_query: str = "",
 ) -> list[Any]:
@@ -1381,6 +1381,9 @@ class FlowChoice(BaseModel):
     source_preset_id: uuid.UUID | None = None
     ci_project_ids: list[str] | None = None
     shared: bool | None = None
+    #: With ``select``: what a bulk action on a list row depends on.
+    is_enabled: bool | None = None
+    agent_type: str | None = None
 
 
 def _flow_choice(flow: Any, purpose: str, account_id: uuid.UUID) -> FlowChoice:
@@ -1395,6 +1398,10 @@ def _flow_choice(flow: Any, purpose: str, account_id: uuid.UUID) -> FlowChoice:
     )
 
     choice = FlowChoice(id=flow.id, name=flow.name)
+    if purpose == "select":
+        choice.is_enabled = flow.is_enabled
+        choice.agent_type = flow.agent_type
+        return choice
     if not flow.is_enabled or flow.account_id != account_id:
         return choice
     if purpose == "chat":
@@ -1448,13 +1455,27 @@ def _flow_choice(flow: Any, purpose: str, account_id: uuid.UUID) -> FlowChoice:
 @require_permission("view_flows")
 def read_flow_choices(
     response: Response,
-    purpose: Literal["ci", "chat"],
+    purpose: Literal["ci", "chat", "select"],
     db: Session = Depends(get_db),
     skip: int = Query(0, ge=0),
     limit: int = Query(100, ge=1, le=500),
     current_user: User = Depends(get_current_active_user),
+    search: str = "",
+    types: Annotated[
+        list[uuid.UUID | Literal["custom"]] | None, Query(alias="type")
+    ] = None,
+    statuses: Annotated[list[FlowStatus] | None, Query(alias="status")] = None,
+    stats_since: Optional[datetime] = None,
 ) -> list[FlowChoice]:
-    """Page visible flows with only the requested selector's binding metadata."""
+    """Page visible flows with only the requested selector's binding metadata.
+
+    ``select`` names every flow that ``/flows/summary`` lists for the same
+    ``search``, ``type``, ``status`` and ``stats_since``, for a list that
+    selects all of them. The other purposes take no filters.
+    """
+    filtered = bool(search.strip() or types or statuses)
+    if filtered and purpose != "select":
+        raise HTTPException(422, "Only purpose=select takes list filters")
     rows = _page_viewable_flows(
         db,
         current_user,
@@ -1463,6 +1484,10 @@ def read_flow_choices(
         limit=limit,
         lightweight=False,
         lookup=purpose,
+        catalogue=flow_catalogue(
+            db, current_user, search, types or [], statuses or [], stats_since, []
+        ),
+        include_retired="retired" in (statuses or []),
     )
     return [_flow_choice(row, purpose, current_user.account_id) for row in rows]
 

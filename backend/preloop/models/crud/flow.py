@@ -537,7 +537,7 @@ class CRUDFlow(CRUDBase[models.Flow]):
         account_id: Optional[str] = None,
         include_shared: bool = False,
         lightweight: bool = False,
-        lookup: Literal["ci", "chat", "trigger"] | None = None,
+        lookup: Literal["ci", "chat", "select", "trigger"] | None = None,
         catalogue: FlowListQuery | None = None,
         include_retired: bool = True,
         name_query: str = "",
@@ -561,6 +561,8 @@ class CRUDFlow(CRUDBase[models.Flow]):
                     self.model.publication_mode,
                 ]
                 if lookup == "chat"
+                else [self.model.agent_type]
+                if lookup == "select"
                 else [
                     self.model.trigger_event_source,
                     self.model.trigger_event_types,

@@ -31,7 +31,7 @@ import {
   resetConsolePreferencesForTest,
   setConsoleFramesAvailable,
 } from '../../utils/console-preferences';
-import { FlowsView, sortFlowListRows } from './flows-view';
+import { FlowsView } from './flows-view';
 
 type Frame = 'Classic' | 'unset' | 'off' | 'New';
 const granted = ['view_flows', 'view_cost'];
@@ -229,11 +229,6 @@ describe('Flow list usage', () => {
       expect(hidden.lastRun).to.equal(null);
       expect(hidden.runs).to.equal(null);
       expect(hidden.failed).to.equal(null);
-      for (const order of ['asc', 'desc'] as const) {
-        expect(sortFlowListRows(view.rows, 'runs', order)[0].id).to.equal(
-          'flow-2'
-        );
-      }
       expect(hidden.status).to.equal('enabled');
       expect(root.textContent).to.include('Last run unavailable');
       expect(root.querySelector('a[href*="old-run"]')).to.equal(null);

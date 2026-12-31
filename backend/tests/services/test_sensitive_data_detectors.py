@@ -13,6 +13,7 @@ import re
 import statistics
 import sys
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -564,20 +565,26 @@ def test_benchmark_fails_when_detect_is_three_times_slower(
 ) -> None:
     """A ``detect`` that scans three times must fail the benchmark verdict.
 
-    The extra scans slow the detector about threefold without changing the
-    regex baseline, which is the regression the ratio limit exists to catch.
+    Charge each real scan one baseline interval on a local clock. Three scans
+    still fit under 50 ms, so only the ratio check can catch the regression.
     """
+    module = sys.modules[__name__]
     original = detect
-    calls = {"n": 0}
+    baseline = 0.016
+    scans = 0
 
     def slow(text: str, config: DetectorConfig | None = None) -> list[Match]:
-        calls["n"] += 1
-        original(text, config)
-        original(text, config)
-        return original(text, config)
+        nonlocal scans
+        for _ in range(3):
+            matches = original(text, config)
+            scans += 1
+        return matches
 
-    monkeypatch.setattr(sys.modules[__name__], "detect", slow)
+    clock = SimpleNamespace(perf_counter=lambda: scans * baseline)
+    monkeypatch.setattr(module, "time", clock)
+    monkeypatch.setattr(module, "_timed_baseline", lambda text: baseline)
+    monkeypatch.setattr(module, "detect", slow)
     failure = _benchmark_failure(_benchmark_text(), _benchmark_config())
-    assert calls["n"] == 1 + _SAMPLE_COUNT
+    assert scans == 3 * (1 + _SAMPLE_COUNT)
     assert failure is not None, "three-times-slower detect was accepted"
-    assert "baseline" in failure
+    assert "3.00x the interleaved regex baseline" in failure

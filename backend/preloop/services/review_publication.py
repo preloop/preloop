@@ -83,6 +83,8 @@ _STOCK_REACTION_SECTIONS = {
     "ceb58f1d62c8c2f21ecf5b3fb59e5f060a19119bbee047437f82dda4732f9010",  # 8d388be83
     "c53cfd1836e58932e2324a9fa66a3fdfe70da021b0d08eb29929ece5c50d79a8",  # 60107b903
     "bf70933dc7e916f0070f737672149413b6dc9f3ec11cb5cd71e6a5817e8f8223",  # 06eba2d60
+    # Reaction steps refer to the PR URL in the review inputs.
+    "2caf130548ab423cfd06fd5a0749d1cc4333594c1bad93e01534af3f43f93c8d",
     # Names the trackers without reactions.
     "235c4051688b7cf51f75cf23b03196433ce6c7fb3a5efa5e5cf29167a983e011",
 }

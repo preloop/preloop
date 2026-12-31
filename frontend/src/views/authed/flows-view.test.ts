@@ -22,12 +22,10 @@ import '../../components/view-header.ts';
 import './flows-view';
 import type { FlowsView } from './flows-view';
 import {
-  filterFlowRows,
   flowStatusOf,
   flowTriggerSummary,
   loadInitialFlowsViewMode,
   modelHealthMarker,
-  sortFlowListRows,
   type FlowListRow,
 } from './flows-view';
 import {
@@ -42,6 +40,7 @@ import {
 import { loadShoelaceTokens } from '../../utils/test-shoelace-theme';
 import { resetConfirmDialogForTests } from '../../components/confirm-dialog';
 import { bulkActionButton, bulkCountText } from '../../utils/test-bulk-bar';
+import { flowListResponse } from '../../test-helpers/flow-list-server';
 import { reachMenu } from '../../test-helpers/reach-menu';
 
 describe('modelHealthMarker', () => {
@@ -196,7 +195,7 @@ describe('FlowsView', () => {
     let permissions = ['view_flows', 'view_cost'];
     let cost = 12;
     let hold = false;
-    let release!: () => void;
+    const held: Array<() => void> = [];
     fetchStub = sinon.stub(window, 'fetch').callsFake(async (input) => {
       const path = new URL(String(input), location.origin).pathname;
       if (path.endsWith('/auth/users/me'))
@@ -214,7 +213,7 @@ describe('FlowsView', () => {
         window_unpriced_requests: 1,
         token_usage: { total_tokens: cost * 10 },
       };
-      if (hold) await new Promise<void>((resolve) => (release = resolve));
+      if (hold) await new Promise<void>((resolve) => held.push(resolve));
       return Response.json([
         { id: 'flow', name: 'Daily', execution_stats: stats },
       ]);
@@ -237,7 +236,7 @@ describe('FlowsView', () => {
     expect(saved).to.exist;
     hold = true;
     const pending = view['refreshSummaryStats']();
-    await waitUntil(() => !!release);
+    await waitUntil(() => held.length > 0);
     try {
       await read(['view_flows']);
       expect(view.rows[0]).to.include({
@@ -254,7 +253,7 @@ describe('FlowsView', () => {
       await read(['view_flows', 'view_cost']);
     } finally {
       hold = false;
-      release();
+      for (const release of held) release();
       await pending;
     }
     expect(view.rows[0]).to.include({ cost: null, tokenUsage: null });
@@ -847,29 +846,25 @@ describe('FlowsView', () => {
   });
 
   it('keeps the search field and query when summaries arrive', async () => {
-    let finish!: (response: Response) => void;
-    const pending = new Promise<Response>((resolve) => {
-      finish = resolve;
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => (finish = resolve));
+    const flows = [
+      { id: 'a', name: 'Nightly' },
+      { id: 'b', name: 'Daily' },
+    ];
+    fetchStub = sinon.stub(window, 'fetch').callsFake(async (input) => {
+      const url = new URL(String(input), location.origin);
+      if (!url.pathname.endsWith('/flows/summary')) return new Response('[]');
+      await pending;
+      return flowListResponse(flows, url);
     });
-    fetchStub = sinon
-      .stub(window, 'fetch')
-      .callsFake(async (input) =>
-        String(input).includes('/flows/summary') ? pending : new Response('[]')
-      );
     const el = await fixture<any>(html`<flows-view></flows-view>`);
     const toolbar = el.shadowRoot.querySelector('list-toolbar');
     toolbar.dispatchEvent(
       new CustomEvent('search-change', { detail: { value: 'night' } })
     );
-    finish(
-      new Response(
-        JSON.stringify([
-          { id: 'a', name: 'Nightly' },
-          { id: 'b', name: 'Daily' },
-        ])
-      )
-    );
-    await waitUntil(() => !el.isLoading);
+    finish();
+    await waitUntil(() => el.rowsCurrent && !el.isLoading);
     expect(el.shadowRoot.querySelector('list-toolbar')).to.equal(toolbar);
     expect(toolbar.search).to.equal('night');
     expect(el.visibleRows.map((row: any) => row.name)).to.deep.equal([
@@ -1207,7 +1202,7 @@ describe('FlowsView', () => {
             return json(url.includes('status=') ? [] : EXECUTIONS);
           }
           if (url.includes('/api/v1/flows') && method === 'GET') {
-            return json(FLOWS);
+            return flowListResponse(FLOWS, new URL(url, location.origin));
           }
           if (url.includes('/api/v1/trackers')) {
             return json([]);
@@ -1227,6 +1222,13 @@ describe('FlowsView', () => {
       );
       await element.updateComplete;
       return element;
+    }
+
+    /** The server filters and sorts, so the rows follow its answer. */
+    async function answered(element: FlowsView): Promise<void> {
+      await element.updateComplete;
+      await waitUntil(() => element['rowsCurrent']);
+      await element.updateComplete;
     }
 
     const rowNames = (element: FlowsView) =>
@@ -1284,7 +1286,7 @@ describe('FlowsView', () => {
           composed: true,
         })
       );
-      await element.updateComplete;
+      await answered(element);
 
       expect(rowNames(element)).to.deep.equal(['Nightly Report']);
       expect(
@@ -1301,7 +1303,7 @@ describe('FlowsView', () => {
       ) as HTMLElement & { value: string[] };
       status.value = ['paused'];
       status.dispatchEvent(new CustomEvent('sl-change', { bubbles: true }));
-      await element.updateComplete;
+      await answered(element);
 
       expect(rowNames(element)).to.deep.equal(['Nightly Report']);
     });
@@ -1324,7 +1326,7 @@ describe('FlowsView', () => {
       ) as HTMLElement & { value: string[] };
       kind.value = ['preset-review'];
       kind.dispatchEvent(new CustomEvent('sl-change', { bubbles: true }));
-      await element.updateComplete;
+      await answered(element);
 
       expect(rowNames(element)).to.deep.equal(['Pull Request Reviewer']);
     });
@@ -1339,7 +1341,7 @@ describe('FlowsView', () => {
           composed: true,
         })
       );
-      await element.updateComplete;
+      await answered(element);
 
       const state = element.shadowRoot?.querySelector('.empty-state');
       expect(state?.getAttribute('kind')).to.equal('no-results');
@@ -1421,7 +1423,7 @@ describe('FlowsView', () => {
       ) as HTMLElement;
 
       flowSort.click();
-      await element.updateComplete;
+      await answered(element);
       expect(rowNames(element)).to.deep.equal([
         'Issue Triage',
         'Nightly Report',
@@ -1432,7 +1434,7 @@ describe('FlowsView', () => {
       );
 
       flowSort.click();
-      await element.updateComplete;
+      await answered(element);
       expect(rowNames(element)).to.deep.equal([
         'Pull Request Reviewer',
         'Nightly Report',
@@ -1956,83 +1958,6 @@ describe('FlowsView', () => {
           schedule_state: { active: true, description: 'Daily at 09:00' },
         } as any).label
       ).to.equal('Daily at 09:00');
-    });
-
-    it('sorts by a column and falls back to the name so rows never shuffle', () => {
-      const rows = [
-        makeRow({ id: 'b', name: 'Beta', runs: 2 }),
-        makeRow({ id: 'a', name: 'Alpha', runs: 2 }),
-        makeRow({ id: 'c', name: 'Gamma', runs: 9 }),
-      ];
-      expect(
-        sortFlowListRows(rows, 'runs', 'desc').map((row) => row.name)
-      ).to.deep.equal(['Gamma', 'Alpha', 'Beta']);
-      expect(
-        sortFlowListRows(rows, 'flow', 'asc').map((row) => row.name)
-      ).to.deep.equal(['Alpha', 'Beta', 'Gamma']);
-    });
-
-    it('sorts tokens by the total the cell states', () => {
-      // The list cell shows one total, and the column sorts by it, including
-      // the in+out fallback when the payload has directions and no total.
-      const rows = [
-        makeRow({
-          id: 'b',
-          name: 'Beta',
-          tokenUsage: { total_tokens: 15500, input_tokens: 12400 } as any,
-        }),
-        makeRow({
-          id: 'c',
-          name: 'Gamma',
-          tokenUsage: { total_tokens: 900000, input_tokens: 100 } as any,
-        }),
-        makeRow({
-          id: 'd',
-          name: 'Delta',
-          tokenUsage: {
-            input_tokens: 400,
-            output_tokens: 100,
-            total_tokens: 0,
-          } as any,
-        }),
-        makeRow({ id: 'a', name: 'Alpha', tokenUsage: null }),
-      ];
-      expect(
-        sortFlowListRows(rows, 'tokens', 'desc').map((row) => row.name)
-      ).to.deep.equal(['Gamma', 'Beta', 'Delta', 'Alpha']);
-      expect(
-        sortFlowListRows(rows, 'tokens', 'asc').map((row) => row.name)
-      ).to.deep.equal(['Alpha', 'Delta', 'Beta', 'Gamma']);
-    });
-
-    it('matches the search against everything the row shows', () => {
-      const rows = [
-        makeRow({ id: 'a', name: 'Alpha', presetLabel: 'PR Review' }),
-        makeRow({ id: 'b', name: 'Beta', triggerLabel: 'Daily at 09:00' }),
-      ];
-      const names = (query: string) =>
-        filterFlowRows(rows, {
-          query,
-          presets: [],
-          statuses: [],
-        }).map((row) => row.name);
-      expect(names('pr rev')).to.deep.equal(['Alpha']);
-      expect(names('daily')).to.deep.equal(['Beta']);
-      expect(names('')).to.deep.equal(['Alpha', 'Beta']);
-    });
-
-    it('treats "has failures" as its own status filter', () => {
-      const rows = [
-        makeRow({ id: 'a', name: 'Alpha', failed: 2 }),
-        makeRow({ id: 'b', name: 'Beta', status: 'paused' }),
-      ];
-      expect(
-        filterFlowRows(rows, {
-          query: '',
-          presets: [],
-          statuses: ['failing'],
-        }).map((row) => row.name)
-      ).to.deep.equal(['Alpha']);
     });
   });
 
