@@ -1,11 +1,13 @@
 import { expect, fixture, html } from '@open-wc/testing';
-import type { TemplateResult } from 'lit';
+import type { LitElement, TemplateResult } from 'lit';
 import sinon from 'sinon';
 import '../setup-tests';
 import { invalidateApiCaches } from '../api';
 import type { ConsoleReadCache } from '../console-read-cache';
+import type { AIModelGatewayUsageSummaryResponse } from '../types';
 import { unifiedWebSocketManager } from '../services/unified-websocket-manager';
 import { endTestSession, startTestSession } from './console-session';
+import type { ModelCount } from '../views/authed/model-data';
 import '../components/console-header';
 import '../components/preloop-session-observer';
 import '../views/authed/agents-view';
@@ -196,6 +198,21 @@ function answer(url: URL): unknown {
   if (path === '/auth/users/me')
     return { id: 'reader', account_id: 'account', permissions: null };
   if (path === '/features') return { features: {} };
+  if (path === '/trackers') return [];
+  if (
+    path === '/ai-models/directory' &&
+    url.searchParams.get('count_only') === 'true'
+  )
+    return {
+      matched: 0,
+      total: 0,
+      unpriced: 0,
+      health: {},
+      providers: [],
+      requests: 0,
+      cost: null,
+      prior_cost: null,
+    } satisfies ModelCount;
   if (path === '/console/inbox/count')
     return {
       scope: 'account',
@@ -212,6 +229,22 @@ function answer(url: URL): unknown {
     };
   if (path === '/ai-models/model')
     return { id: 'model', name: 'Model', provider_name: 'custom' };
+  if (path === '/ai-models/model/summary')
+    return {
+      ai_model_id: 'model',
+      model_name: 'Model',
+      provider_name: 'custom',
+      model_identifier: 'model',
+      period_start: '2026-01-01T00:00:00Z',
+      period_end: '2026-01-02T00:00:00Z',
+      total_requests: 0,
+      successful_requests: 0,
+      failed_requests: 0,
+      token_usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
+      estimated_cost: 0,
+      requests_by_day: [],
+      usage_by_session: [],
+    } satisfies AIModelGatewayUsageSummaryResponse;
   if (path === '/flows/summary')
     return [
       {
@@ -342,13 +375,15 @@ export function checkLiveReads(modern: boolean): void {
             'Date',
           ],
         });
-        const mounted = fixture(page.view(cache));
+        const mounted = fixture<LitElement>(page.view(cache));
         const from = Date.now();
         while (Date.now() - from < MINUTES * 60_000) {
           send();
           await clock.tickAsync(EVENT_MS);
         }
         const element = await mounted;
+        // A completed read can still leave the page with a rejected render.
+        await element.updateComplete;
         const main = reads.filter((read) => page.main.test(read.path));
         const first = main.find((read) => read.state === 'done');
         expect(first, 'the first read finished').to.exist;
