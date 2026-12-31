@@ -41,7 +41,8 @@ import {
   presetSnapshot,
   presetService,
   presetVerified,
-  renderReadPreset,
+  PresetSelection,
+  type Choices,
   saveReadPreset,
 } from './read-only-preset';
 import type { PlanSuggestionReview } from './server-rule-suggestions';
@@ -158,6 +159,7 @@ function canSaveDraft(
 
 /** A single selection. Closing or changing the control retires its review. */
 export class ServerRuleReview {
+  private readonly selection = new PresetSelection();
   private review?: Review;
   private saved?: {
     before: string;
@@ -296,7 +298,6 @@ export class ServerRuleReview {
       if (!this.current()) return;
       if (this.saved) {
         if (
-          review.tools.length === this.saved.results.length &&
           presetVerified(review.tools, this.saved.results) &&
           (!this.saved.discovery ||
             this.saved.discovery === discoverySnapshot(review))
@@ -338,7 +339,7 @@ export class ServerRuleReview {
     return false;
   }
 
-  private async apply(review: Review): Promise<void> {
+  private async apply(review: Review, choices: Choices): Promise<void> {
     if (
       this.pending ||
       this.authoring ||
@@ -355,7 +356,11 @@ export class ServerRuleReview {
       this.submitting = true;
       this.saving = this.target.source === 'server';
       if (this.saving) this.update();
-      const results = await saveReadPreset(review.server, review.tools);
+      const results = await saveReadPreset(
+        review.server,
+        review.tools,
+        choices
+      );
       if (!(await this.session.verified()) || !this.current()) return;
       this.saved = {
         before: review.snapshot,
@@ -543,16 +548,17 @@ export class ServerRuleReview {
     const preset = tools.length > 0 && tools.length <= 5000;
     const split = (): TemplateResult =>
       preset
-        ? renderReadPreset(tools, {
+        ? this.selection.render(tools, {
+            server: server.name,
+            snapshot: review.snapshot,
+            update: () => this.update(),
             warning,
             cancel,
             busy: this.pending,
-            apply: () => void this.apply(review),
+            apply: (choices) => void this.apply(review, choices),
             keepApprovals: true,
           })
-        : html`<p class="need">
-              The read-only preset is unavailable for this server.
-            </p>
+        : html`<p class="need">The server preset is unavailable.</p>
             ${cancel}`;
     if (standalone)
       return keyed(

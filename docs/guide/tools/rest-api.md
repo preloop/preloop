@@ -24,7 +24,7 @@ A document can describe requests that Preloop does not send, such as file upload
 
 ## Reads, writes and Read-only
 
-GET and HEAD operations are reads. They carry `readOnlyHint: true`, so the preset **Reads run, writes need approval** works for them. Every other method is marked **Can change data** and carries `readOnlyHint: false`.
+GET and HEAD operations are reads. They carry `readOnlyHint: true`, so **Server preset · All enabled tools** lets them run by default. Every other method is marked **Can change data** and carries `readOnlyHint: false`.
 
 **Read-only** is on for a new API. While it is on, Preloop refuses every method except GET and HEAD when the tool is called, even if a rule allows the call. Turn it off to let selected writes run, subject to your rules.
 

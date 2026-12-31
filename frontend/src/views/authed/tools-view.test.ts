@@ -5324,12 +5324,12 @@ describe('ToolsView – suggested rules', () => {
     const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
     await waitUntil(() => accessDialog(el));
     const dialog = accessDialog(el)!;
-    expect(dialog.textContent).to.contain('Reads run, writes need approval');
+    expect(dialog.textContent).to.contain('Server preset · All enabled tools');
     const groups = dialog.querySelectorAll('details');
     expect(groups[0].textContent).to.contain('Run without approval (43)');
     expect(groups[1].textContent).to.contain('Need approval (49)');
     const names = (group: Element): string[] =>
-      Array.from(group.querySelectorAll('li'), (item) =>
+      Array.from(group.querySelectorAll('li strong'), (item) =>
         item.textContent!.trim()
       );
     expect(names(groups[0])).to.have.members(
@@ -5400,7 +5400,7 @@ describe('ToolsView – suggested rules', () => {
     const dialog = el.shadowRoot!.querySelector<HTMLElement>(
       '[data-testid=suggest-rules-dialog]'
     )!;
-    expect(dialog.textContent).to.contain('Reads run, writes need approval');
+    expect(dialog.textContent).to.contain('Server preset · All enabled tools');
     const saveUrl = '/api/v1/mcp-servers/srv-1/rule-suggestions/save';
     const save = fetchStub.withArgs(saveUrl);
     save.onFirstCall().callsFake(async () => {
@@ -5511,13 +5511,13 @@ describe('ToolsView – suggested rules', () => {
     await waitUntil(() => (el as any).codeModeServerId);
     await el.updateComplete;
     expect(suggestionCalls()).to.be.empty;
-    accessButton(accessDialog(el)!, 'Review code inspection').click();
+    accessButton(accessDialog(el)!, 'Review script inspection').click();
     await waitUntil(() => accessDialog(el)?.querySelector('code-rule-presets'));
     const presets = accessDialog(el)!.querySelector('code-rule-presets') as any;
     expect(presets.toolName).to.equal('execute');
     expect(presets.serverId).to.equal('srv-1');
     expect(accessDialog(el)!.textContent).not.to.contain(
-      'Reads run, writes need approval'
+      'Server preset · All enabled tools'
     );
   });
 
@@ -6236,6 +6236,12 @@ describe('ToolsView – suggested rules', () => {
     const [save] = suggestionCalls();
     expect(JSON.parse(save.args[1].body)).to.deep.equal({
       read_only_preset: true,
+      preset_review: Object.fromEntries(
+        tools.map((t) => [
+          t.name,
+          { hint: t.read_only_hint ?? null, choice: 'default' },
+        ])
+      ),
       expected_rules: {
         update_record: { id: 'replacement', action: 'require_approval' },
         list_records: null,
@@ -6327,7 +6333,7 @@ describe('ToolsView – suggested rules', () => {
     const dialog = accessDialog(el)!;
     expect(dialog.querySelector('.read-preset')).to.exist;
     expect(suggestionCalls()).to.be.empty;
-    accessButton(dialog, 'Review code inspection').click();
+    accessButton(dialog, 'Review script inspection').click();
     await waitUntil(() => dialog.querySelector('code-rule-presets'));
     expect(suggestionCalls()).to.have.length(1);
     expect(JSON.parse(suggestionCalls()[0].args[1].body).code_tool).to.equal(

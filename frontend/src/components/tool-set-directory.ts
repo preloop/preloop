@@ -947,7 +947,7 @@ export class ToolSetDirectory extends LitElement {
                 ...(codeExecutor ||
                 (rule?.preset && rule.preset !== 'treat_as_read')
                   ? [
-                      ['code_writes', 'Reads run, writes need approval'],
+                      ['code_writes', 'Inspect scripts on this tool'],
                       ['code_no_delete', 'Deny deletes, approve other writes'],
                     ]
                   : []),
@@ -1087,7 +1087,7 @@ export class ToolSetDirectory extends LitElement {
                         >${rule.tool_name}<small
                           >${rule.mcp_server_id ? this.labels[rule.mcp_server_id] || 'Unavailable server' : 'Built-in'}
                           ·
-                          ${rule.preset === 'treat_as_read' ? 'Treated as a read' : rule.preset === 'code_no_delete' ? 'Deny deletes, approve other writes' : rule.preset === 'code_writes' ? 'Reads run, writes need approval' : rule.decision.replace(/_/g, ' ')}</small
+                          ${rule.preset === 'treat_as_read' ? 'Treated as a read' : rule.preset === 'code_no_delete' ? 'Deny deletes, approve other writes' : rule.preset === 'code_writes' ? 'Inspect scripts on this tool' : rule.decision.replace(/_/g, ' ')}</small
                         ></span
                       ><sl-button
                         size="small"

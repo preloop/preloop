@@ -1519,7 +1519,7 @@ export class ToolsEditorComponent extends LitElement {
                       ? html`<sl-menu-item
                           data-action="read-preset"
                           @click=${() => this.dispatchEvent(new CustomEvent('read-preset', { detail: group.id }))}
-                          >Review read-only preset</sl-menu-item
+                          >Review server preset</sl-menu-item
                         >`
                       : nothing
                   }
