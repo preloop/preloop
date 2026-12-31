@@ -11,6 +11,7 @@ from preloop.models.crud import crud_audit_log, crud_flow, crud_flow_execution
 from preloop.models.schemas.flow import FlowCreate
 from preloop.models.schemas.flow_execution import FlowExecutionCreate
 from preloop.services import delivery_report_maintenance as maintenance
+from preloop.services.flow_deletion import FlowGoneError
 
 
 def _flow(
@@ -122,6 +123,21 @@ def test_apply_uses_the_delete_path_and_its_blockers(
     assert audit.call_args.kwargs["action"] == "deleted"
     assert audit.call_args.kwargs["user"].id is None
     assert str(audit.call_args.kwargs["user"].account_id) == str(account)
+
+
+def test_flow_deleted_meanwhile_is_skipped(db_session: Session, test_user: Any) -> None:
+    """Another request deleting a flow first does not stop the command."""
+    account = test_user.account_id
+    _flow(db_session, account, name="system-failed", runs=("FAILED",))
+
+    with patch(
+        "preloop.services.flow_deletion.delete_flow_checked", side_effect=FlowGoneError
+    ):
+        summary = maintenance.remove_unclaimed_report_flows(
+            db_session, account_id=account, dry_run=False
+        )
+
+    assert _actions(summary) == {"system-failed": ("skipped", "already deleted")}
 
 
 def test_account_filter_leaves_other_accounts_alone(
