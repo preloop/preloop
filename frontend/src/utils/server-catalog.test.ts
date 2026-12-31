@@ -36,9 +36,23 @@ describe('server catalogue words', () => {
       description: 'Questions about repositories',
       publisher: 'Cognition',
       category: 'docs',
+      auth_type: 'none',
+      sample: true,
+      tools_as_of: '2026-12-24',
       tools: [{ name: 'ask_question', access: 'read' }],
     } as CatalogServer;
-    for (const search of ['deep', 'cognition', 'DOCS', 'ask_q', ' '])
+    for (const search of [
+      'deep',
+      'cognition',
+      'DOCS',
+      'ask_q',
+      ' ',
+      'no sign-in',
+      'sample',
+      'reads',
+      '2026',
+      'repositories',
+    ])
       expect(matchesCatalog(entry, search), search).to.equal(true);
     expect(matchesCatalog(entry, 'refund')).to.equal(false);
   });

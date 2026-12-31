@@ -52,10 +52,17 @@ export function signInWords(authType: string): string {
 
 /** What a search matches: name, purpose, who runs it, category and tools. */
 export function matchesCatalog(entry: CatalogServer, search: string): boolean {
+  if (!search.trim()) return true;
   const words = [
     entry.name,
     entry.description,
     entry.publisher,
+    signInWords(entry.auth_type),
+    entry.auth_type,
+    entry.sample ? 'Sample' : '',
+    entry.tools_as_of ? catalogDate(entry.tools_as_of) : '',
+    entry.tools?.some((tool) => tool.access === 'read') ? 'Reads' : '',
+    entry.tools?.some((tool) => tool.access === 'change') ? 'Can change' : '',
     CATALOG_CATEGORIES[entry.category ?? ''],
     ...(entry.tools ?? []).map((tool) => tool.name),
   ];

@@ -43,13 +43,6 @@ export class AskForServer extends MCPServerForm {
       .catalog-card {
         overflow-wrap: anywhere;
       }
-      .facts {
-        display: grid;
-        gap: var(--sl-spacing-2x-small);
-      }
-      .facts small {
-        color: var(--console-meta-color);
-      }
     `,
   ];
 
@@ -87,7 +80,6 @@ export class AskForServer extends MCPServerForm {
     return {
       custom: 'Another server',
       customNote: 'Name it. Add its address if you know it.',
-      missing: 'You can still ask for it below.',
       unavailable: 'The list is unavailable. You can still name a server.',
     };
   }
@@ -143,16 +135,7 @@ export class AskForServer extends MCPServerForm {
     const entry = this._catalogEntry;
     return html`${
         entry
-          ? html`<p>
-                ${entry.description}
-                <a
-                  href=${entry.docs_url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  >About this server</a
-                >
-              </p>
-              <div class="facts">${this._toolFacts(entry)}</div>`
+          ? this._catalogDetails(entry, 'About this server')
           : html`<sl-input
                 name="name"
                 required

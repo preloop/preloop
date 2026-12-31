@@ -299,6 +299,14 @@ describe('MCPServerForm catalog', () => {
     const root = el.shadowRoot!;
     expect(root.querySelector('sl-input[name="url"]')).not.to.exist;
     const search = root.querySelector('sl-input[name="catalog_search"]') as any;
+    const first = root.querySelector('[data-catalog-id]')!;
+    expect(first.getAttribute('data-catalog-id')).to.equal('custom');
+    expect(first.nextElementSibling!.getAttribute('data-catalog-id')).to.equal(
+      'rest-api'
+    );
+    expect(
+      first.compareDocumentPosition(search) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).to.be.ok;
     search.value = 'refunds';
     search.dispatchEvent(new CustomEvent('sl-input'));
     await el.updateComplete;
@@ -307,9 +315,22 @@ describe('MCPServerForm catalog', () => {
     search.dispatchEvent(new CustomEvent('sl-input'));
     await el.updateComplete;
     expect(root.querySelector('[data-catalog-id="stripe"]')).not.to.exist;
-    pick(el, 'custom');
+    const offer = root.querySelector<HTMLButtonElement>(
+      '[role="status"] [data-testid="no-match-custom"]'
+    )!;
+    expect(offer.textContent).to.contain('Custom server');
+    offer.click();
     await el.updateComplete;
     expect(root.querySelector('sl-input[name="url"]')).to.exist;
+  });
+
+  it('retains the selected server description and sign-in in Classic', async () => {
+    const el = await form();
+    pick(el, 'stripe');
+    await el.updateComplete;
+    const details = el.shadowRoot!.querySelector('.catalog-facts')!.textContent;
+    expect(details).to.contain(STRIPE.description);
+    expect(details).to.contain('Provider sign-in');
   });
 
   it('does not offer per-member discovery to a server creator without account management', async () => {

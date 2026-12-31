@@ -1014,9 +1014,8 @@ export class ConnectServer extends MCPServerForm {
   }
   private serverFields(): unknown {
     const entry = this._catalogEntry;
-    return html` ${entry ? html`<p>${entry.description} <a href=${entry.docs_url} target="_blank" rel="noopener noreferrer">Setup guide</a></p>` : nothing}
+    return html` ${entry ? this._catalogDetails(entry) : nothing}
       ${this.asked ? html`<p>Asked for: “${this.asked.reason}”</p>` : nothing}
-      ${entry && !this.server ? html`<div class="facts">${this._toolFacts(entry)}</div>` : nothing}
       ${
         entry && Object.keys(entry.endpoint_options || {}).length
           ? html`<sl-select
@@ -1144,7 +1143,7 @@ export class ConnectServer extends MCPServerForm {
         ${this._prefixPreview()}</small
       >
       ${this.unchecked ? html`<p>This address is on a private network and was not checked.</p>` : nothing}
-      ${this._catalogEntry && !this.server ? html`<div class="facts">${this._toolFacts(this._catalogEntry)}</div>` : nothing}
+      ${this._catalogEntry && !this.server ? this._catalogDetails(this._catalogEntry) : nothing}
       <h2>What this allows</h2>
       ${this.connectionMode === 'per_member' && this.authType === 'oauth' ? (!this.headerSupported ? html`<p>Header unavailable. This change leaves any saved agent key header in place.</p>` : html`<p>All dedicated keys on this server use ${!this.agentKeyHeader.trim() || this.agentKeyHeader.trim().toLowerCase() === 'authorization' ? 'a Bearer token in Authorization' : 'the raw key in ' + this.agentKeyHeader.trim()}. Member and service account sign-ins stay separate.</p>`) : nothing}
       ${this.server && this.server.connection_mode !== this.connectionMode ? html`<p>Changing sign-in may require new consent for ${impact.connections ?? 'existing'} connections.</p>` : nothing}

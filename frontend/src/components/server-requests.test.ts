@@ -137,18 +137,35 @@ describe('Asking for a server', () => {
     expect(find(el, '[data-catalog-id]')).to.equal(null);
   });
 
-  it('shows who runs a server, how to sign in and what its tools do before connecting', async () => {
+  it('shows compact choices and keeps every fact after selection', async () => {
     const el = await open('connect-server');
-    const text = (id: string) =>
-      find(el, `[data-catalog-id="${id}"]`).textContent!.replace(/\s+/g, ' ');
-    expect(text('deepwiki')).to.contain('Sample');
-    expect(text('deepwiki')).to.contain('Cognition runs it, not us.');
-    expect(text('deepwiki')).to.contain('No sign-in');
-    expect(text('code')).to.contain('Run by Example · Provider sign-in');
-    expect(text('code')).to.contain('Reads read_one, read_two, read_three +1');
-    expect(text('code')).to.contain('Can change merge');
-    expect(text('code')).to.match(/Main tools as of .*2026/);
-    expect(text('code')).not.to.contain('Sample');
+    const choices = el.shadowRoot!.querySelectorAll('[data-catalog-id]');
+    expect(
+      Array.from(choices)
+        .slice(0, 2)
+        .map((button) => button.getAttribute('data-catalog-id'))
+    ).to.deep.equal(['custom', 'rest-api']);
+    const sample = find(el, '[data-catalog-id="deepwiki"]');
+    expect(sample.textContent).to.contain('Sample');
+    expect(sample.textContent).not.to.contain('Cognition');
+    const card = find(el, '[data-catalog-id="code"]');
+    expect(card.tagName).to.equal('BUTTON');
+    expect(card.getAttribute('aria-description')).to.equal(CODE.description);
+    expect(card.textContent).not.to.contain('read_one');
+    expect(card.textContent).not.to.contain('Sample');
+    card.click();
+    await el.updateComplete;
+    const details = find(el, '.catalog-facts').textContent!.replace(
+      /\s+/g,
+      ' '
+    );
+    expect(details).to.contain(CODE.description);
+    expect(details).to.contain('Run by Example · Provider sign-in');
+    expect(details).to.contain(
+      'Reads read_one, read_two, read_three, read_four'
+    );
+    expect(details).to.contain('Can change merge');
+    expect(details).to.match(/Main tools as of .*2026/);
   });
 
   it('filters by category and never leaves an empty list without a way on', async () => {
@@ -183,6 +200,11 @@ describe('Asking for a server', () => {
     await waitUntil(() =>
       find(el, 'sl-dialog').textContent!.includes('What this allows')
     );
+    const details = find(el, '.catalog-facts').textContent!;
+    expect(details).to.contain(SAMPLE.description);
+    expect(details).to.contain('Cognition');
+    expect(details).to.contain('No sign-in');
+    expect(details).to.contain('Sample');
     expect(find(el, 'sl-dialog').textContent).to.contain(
       'deepwiki_ask_question'
     );
