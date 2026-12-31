@@ -1,6 +1,7 @@
 """Import-graph backend test selection, shard sizing and main-push diffs."""
 
 import ast
+import functools
 import json
 from pathlib import Path
 import subprocess
@@ -518,3 +519,73 @@ def test_main_rerun_preserves_selective_impact() -> None:
     )
     assert result["backend_tier"] == "main"
     assert result["backend_full"] is False
+
+
+def test_changed_data_reads_each_source_once() -> None:
+    """Match basenames and qualified generic names in a single source pass."""
+    sources = {
+        "backend/preloop/core.py": "Dockerfile",
+        "backend/preloop/service.py": "scanner/Dockerfile",
+        "backend/preloop/api.py": "review_note.md.j2",
+        "backend/preloop/late.py": "docs/guide.txt",
+    }
+    visits: list[str] = []
+
+    def source(path: str) -> str:
+        visits.append(path)
+        return sources.get(path, "")
+
+    changed = ci_select.changed_modules(
+        [
+            "environments/scanner/Dockerfile",
+            "templates/review_note.md.j2",
+            "copies/review_note.md.j2",
+            "docs/guide.txt",
+            "backend/preloop/later.py",
+        ],
+        GRAPH,
+        source,
+    )
+    assert changed == {
+        "preloop.service",
+        "preloop.api",
+        "preloop.late",
+        "preloop.later",
+    }
+    assert sorted(visits) == sorted(GRAPH)
+
+
+def test_checkout_index_reused_but_custom_graph_changes_are_seen(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Repeated PRs share checkout work without retaining caller-owned edges."""
+    calls: list[str] = []
+    reverse = graph_mod._reverse
+
+    def counted(
+        graph: graph_mod.Graph, kind: str, known: set[str]
+    ) -> dict[str, set[str]]:
+        calls.append(kind)
+        return reverse(graph, kind, known)
+
+    monkeypatch.setattr(graph_mod, "_reverse", counted)
+    monkeypatch.setattr(graph_mod, "build", lambda *_: GRAPH)
+    # Isolate the synthetic checkout from the real one used in other tests.
+    monkeypatch.setattr(
+        ci_select,
+        "_checkout",
+        functools.lru_cache(maxsize=1)(ci_select._checkout.__wrapped__),
+    )
+    path = "backend/tests/test_api.py"
+    for target in ("service", "late"):
+        tiers, _ = ci_select.direct_tests(
+            [f"backend/preloop/{target}.py"], INVENTORY, read
+        )
+        assert path in tiers[3]
+    assert sorted(calls) == ["lazy", "top"]
+
+    graph = dict(GRAPH)
+    paths = ["backend/preloop/late.py"]
+    assert path in ci_select.direct_tests(paths, INVENTORY, read, graph)[0][3]
+    graph[path] = {"top": [], "lazy": []}
+    assert path not in ci_select.direct_tests(paths, INVENTORY, read, graph)[0][3]
