@@ -3771,7 +3771,7 @@ func TestDiscoverAgentsFindsInstalledOpenClawWithoutConfig(t *testing.T) {
 }
 
 func TestRestoreAgentFromBackupPrivateConfig(t *testing.T) {
-	for _, name := range []string{"missing", "existing", "symlink"} {
+	for _, name := range []string{"missing", "existing", "symlink", "dangling"} {
 		t.Run(name, func(t *testing.T) {
 			home := testenv.SetHome(t, t.TempDir())
 			agent := AgentConfig{Name: "OpenClaw", ConfigPath: filepath.Join(home, "openclaw.json")}
@@ -3780,7 +3780,7 @@ func TestRestoreAgentFromBackupPrivateConfig(t *testing.T) {
 			if err := os.WriteFile(state.BackupPath, backup, 0600); err != nil {
 				t.Fatal(err)
 			}
-			if name != "missing" {
+			if name == "existing" || name == "symlink" {
 				if err := os.WriteFile(agent.ConfigPath, []byte(`{"managed":"longer than backup"}`), 0644); err != nil {
 					t.Fatal(err)
 				}
@@ -3790,9 +3790,9 @@ func TestRestoreAgentFromBackupPrivateConfig(t *testing.T) {
 			}
 
 			target := agent.ConfigPath
-			if name == "symlink" {
+			if name == "symlink" || name == "dangling" {
 				agent.ConfigPath = filepath.Join(home, "linked.json")
-				if err := os.Symlink(target, agent.ConfigPath); err != nil {
+				if err := os.Symlink(filepath.Base(target), agent.ConfigPath); err != nil {
 					t.Skipf("symlinks unavailable: %v", err)
 				}
 			}

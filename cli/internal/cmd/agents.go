@@ -3223,11 +3223,34 @@ func restoreAgentFromBackupWithRuntimeCleanup(agent AgentConfig, state *localEnr
 // restorePrivateConfig replaces the file with a private copy so even an
 // existing, broadly readable config never exposes the backup bytes.
 func restorePrivateConfig(path string, data []byte) error {
-	if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSymlink != 0 {
-		path, err = filepath.EvalSymlinks(path)
+	// Follow final links ourselves because EvalSymlinks requires the last
+	// target to exist. Limit traversal so a link cycle cannot stall restore.
+	for links := 0; ; links++ {
+		info, err := os.Lstat(path)
+		if os.IsNotExist(err) {
+			break
+		}
 		if err != nil {
 			return err
 		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			break
+		}
+		if links >= 40 {
+			return fmt.Errorf("too many symlinks restoring %q", path)
+		}
+		target, err := os.Readlink(path)
+		if err != nil {
+			return err
+		}
+		if !filepath.IsAbs(target) {
+			dir, err := filepath.EvalSymlinks(filepath.Dir(path))
+			if err != nil {
+				return err
+			}
+			target = filepath.Join(dir, target)
+		}
+		path = target
 	}
 	if runtime.GOOS == "windows" {
 		// Windows needs a private ACL instead of Unix permission bits.
