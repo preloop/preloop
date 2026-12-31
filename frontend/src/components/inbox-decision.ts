@@ -1311,7 +1311,7 @@ export class InboxDecision extends LitElement {
           align-self: center;
           justify-content: flex-end;
           margin-top: 0;
-          max-width: 22rem;
+          max-width: 26rem;
         }
       }
     `,
