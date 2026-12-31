@@ -105,8 +105,6 @@ The step fails when the execution does. The outputs (`execution-id`,
           payload: payload.json
           token: ${{ secrets.PRELOOP_TOKEN }}
           mode: runner
-          # 1.0.0 is the first release with `runner fg --once --ephemeral`.
-          cli-version: '1.0.0'
 ```
 
 In `runner` mode the action:
@@ -134,11 +132,9 @@ console. See
     a fresh VM with a cold Docker cache, so each run pays the pull before
     the agent starts. This is the cost you trade for running on the job's
     own machine.
-*   `cli-version` must be a release that has `runner fg --once
-    --ephemeral`: `1.0.0` or later. The action's default pin (`0.15.0`)
-    is older, so `mode: runner` needs an explicit `cli-version`. The
-    action checks the installed CLI and fails with a clear message rather
-    than dying on an unknown flag.
+*   The default CLI pin (`1.0.2`) supports one-shot ephemeral runners.
+    If you override `cli-version`, use `1.0.0` or later. The action checks
+    the installed CLI for `--ephemeral` before starting the runner.
 *   The default `labels` is unique per run and attempt. Override it only
     when the trigger side already knows a different label, and pass one
     label: the action rejects a comma, because the CLI would register
@@ -190,7 +186,7 @@ cache, image pulled every time.
 | `mode` | `hosted` | `hosted` or `runner` |
 | `timeout` | `40m` | How long to wait for the execution |
 | `labels` | per-run label | One runner label for `mode: runner` (no commas) |
-| `cli-version` | `0.15.0` | CLI release to install (use `1.0.0` or later for `mode: runner`) |
+| `cli-version` | `1.0.2` | CLI release to install (use `1.0.0` or later for `mode: runner`) |
 
 | Output | Meaning |
 | --- | --- |
