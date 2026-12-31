@@ -2345,6 +2345,7 @@ class ReportWeek extends DeliveryPage<Work, Week> {
       content,
       html`<h2>Related</h2>
         <a href="/console/reports/delivery">Delivery</a>
+        ${d?.report.velocity_path?.startsWith('/console/reports/delivery?tab=velocity&') ? html`<a href=${d.report.velocity_path}>Weekly velocity</a>` : nothing}
         ${cost && d?.window.from && d.window.to ? html`<a href=${'/console/spend?' + new URLSearchParams({ start_date: d.window.from, end_date: d.window.to })}>Spend this week</a>` : nothing}
         ${d ? html`<a href=${'/console/flows/' + d.flow_id}>Open flow</a>` : nothing}
         <a href=${'/console/runs/' + this.id}>Report run</a>

@@ -1,3 +1,4 @@
+import './velocity-report';
 import {
   estimated,
   subtotal,
@@ -707,6 +708,7 @@ interface ScheduleStatus {
     next_at: string;
     last_success?: string;
     email: boolean;
+    velocity?: boolean;
   }[];
   receipts: {
     id: string;
@@ -771,6 +773,15 @@ export function weekName(from: string | null, to: string | null): string {
 }
 
 class DeliveryWeeks extends DeliveryPage<DeliveryReportRow, ScheduleStatus> {
+  private tab =
+    new URLSearchParams(location.search).get('tab') === 'velocity'
+      ? 'Velocity'
+      : 'Delivery';
+  private tabs = ['Delivery', 'Velocity'];
+  private switchTab = (name: string) => {
+    this.tab = name;
+    this.changed();
+  };
   private range = 'all';
   private preference?: boolean;
   private undoUntil = 0;
@@ -941,6 +952,7 @@ class DeliveryWeeks extends DeliveryPage<DeliveryReportRow, ScheduleStatus> {
       weekday: existing?.weekday ?? 0,
       recipients: existing?.recipients ?? [data.self],
       email: existing?.email ?? false,
+      velocity: this.tab === 'Velocity' || (existing?.velocity ?? false),
       sample_project: '',
     };
     const people = new Map(data.members.map((p) => [p.id, p.name]));
@@ -966,6 +978,8 @@ class DeliveryWeeks extends DeliveryPage<DeliveryReportRow, ScheduleStatus> {
                     at: target?.at ?? '09:00',
                     zone: target?.zone ?? 'UTC',
                     email: target?.email ?? false,
+                    velocity:
+                      this.tab === 'Velocity' || (target?.velocity ?? false),
                   });
                   this.changed();
                 }
@@ -1062,6 +1076,15 @@ class DeliveryWeeks extends DeliveryPage<DeliveryReportRow, ScheduleStatus> {
                 />
               </label>
               <p>Preview the scope without sending a report.</p>
+              <label
+                ><input
+                  type="checkbox"
+                  .checked=${draft.velocity}
+                  @change=${(e: Event) => (draft.velocity = (e.target as HTMLInputElement).checked)}
+                />
+                Include a link to this repository’s weekly velocity
+                report</label
+              >
               ${data.email ? html`<label><input type="checkbox" .checked=${draft.email} @change=${(e: Event) => (draft.email = (e.target as HTMLInputElement).checked)} />Also email a link to recipients who opted in</label>` : html`<p>Email is unavailable. Inbox stays on.</p>`}
             </details>`,
         submit: async () => {
@@ -1102,7 +1125,7 @@ class DeliveryWeeks extends DeliveryPage<DeliveryReportRow, ScheduleStatus> {
               html` <p>
                   ${preview.replaces ? 'Replace this project’s weekly schedule. ' : ''}Send
                   a weekly report to
-                  Inbox${draft.email ? ' and by email for recipients who opted in' : ''}.
+                  Inbox${draft.velocity ? ' with a velocity link' : ''}${draft.email ? ' and by email for recipients who opted in' : ''}.
                 </p>
                 <p>
                   First delivery · ${deliveryTime(preview.next_at, draft.zone)}
@@ -1213,6 +1236,20 @@ class DeliveryWeeks extends DeliveryPage<DeliveryReportRow, ScheduleStatus> {
               'No weekly report is scheduled now. Weeks from an earlier schedule are listed below.'
             : // The empty table carries the pitch; the header states the fact.
               'No weekly report is scheduled.';
+    if (this.tab === 'Velocity')
+      return this.shell(
+        'Weekly velocity · Two completed weeks of issues, merges and CI.',
+        this.can('edit_flows')
+          ? this.primary('Schedule report', this.schedule, !data)
+          : nothing,
+        nothing,
+        nothing,
+        this.tabs,
+        this.tab,
+        this.switchTab,
+        html`${this.access.notice}<velocity-report></velocity-report
+          ><button @click=${this.changeMail}>Change email delivery</button>`
+      );
     const filters = html`${pinControl('reports', { days: this.range, state: this.filters.state, restricted: !!this.filters.project })}${selectField('Delivery', String(this.filters.state ?? ''), { '': 'Any state', Delivered: 'Delivered', SUCCEEDED: 'Completed', FAILED: 'Failed', TIMEOUT: 'Timeout', TIMED_OUT: 'Timed out' }, (v) => this.filter('state', v))}
       <details class="advanced">
         <summary>Filters</summary>
@@ -1321,7 +1358,10 @@ class DeliveryWeeks extends DeliveryPage<DeliveryReportRow, ScheduleStatus> {
           <summary>More</summary>
           <button @click=${this.changeMail}>Change delivery</button>
           ${this.preference !== undefined && Date.now() < this.undoUntil ? html`<button @click=${this.changeMail}>Undo email change</button>` : nothing}
-        </details>`
+        </details>`,
+      this.tabs,
+      this.tab,
+      this.switchTab
     );
   }
 }

@@ -2265,3 +2265,7 @@
   activate_code_flow_api_v1_mcp_code_flows__flow_id__activate_post
 - H POST /api/v1/mcp/code-flows/{flow_id}/disable
   disable_code_flow_api_v1_mcp_code_flows__flow_id__disable_post
+- H PUT /api/v1/delivery-reports/velocity/people
+  set_person_grouping_api_v1_delivery_reports_velocity_people_put
+- R GET /api/v1/delivery-reports/velocity
+  weekly_velocity_api_v1_delivery_reports_velocity_get closed

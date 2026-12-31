@@ -37560,6 +37560,111 @@ paths:
       security:
       - bearerAuth: []
       x-restricted-ci: deny
+  /api/v1/delivery-reports/velocity/people:
+    put:
+      tags:
+      - Delivery Reports
+      - Delivery Reports
+      summary: Set Person Grouping
+      description: Change this account's opt-in. Core members do not implicitly own
+        it.
+      operationId: set_person_grouping_api_v1_delivery_reports_velocity_people_put
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PersonGrouping'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties:
+                  type: boolean
+                type: object
+                title: Response Set Person Grouping Api V1 Delivery Reports Velocity
+                  People Put
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/delivery-reports/velocity:
+    get:
+      tags:
+      - Delivery Reports
+      - Delivery Reports
+      summary: Weekly Velocity
+      description: Read two completed UTC weeks within the caller's current tracker
+        scope.
+      operationId: weekly_velocity_api_v1_delivery_reports_velocity_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: group
+        in: query
+        required: false
+        schema:
+          enum:
+          - codebase
+          - team
+          - repository
+          - person
+          type: string
+          default: codebase
+          title: Group
+      - name: week_end
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date
+          - type: 'null'
+          title: Week End
+      - name: repository
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            maxLength: 512
+          - type: 'null'
+          title: Repository
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Weekly Velocity Api V1 Delivery Reports Velocity Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/delivery-reports/schedules:
     get:
       tags:
@@ -102403,6 +102508,16 @@ components:
       type: object
       title: PerSubjectBudget
       description: Default budget per gateway subject on a trusted upstream key.
+    PersonGrouping:
+      properties:
+        enabled:
+          type: boolean
+          title: Enabled
+      type: object
+      required:
+      - enabled
+      title: PersonGrouping
+      description: Owner consent to show weekly work grouped by the current assignee.
     PersonRow:
       properties:
         key:
@@ -116159,6 +116274,10 @@ components:
         email:
           type: boolean
           title: Email
+          default: false
+        velocity:
+          type: boolean
+          title: Velocity
           default: false
         review:
           anyOf:

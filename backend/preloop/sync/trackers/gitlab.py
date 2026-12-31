@@ -1946,6 +1946,7 @@ class GitLabTracker(BaseTracker):
                     "draft": getattr(mr, "draft", None),
                     "work_in_progress": getattr(mr, "work_in_progress", None),
                     "created_at": getattr(mr, "created_at", None),
+                    "merged_at": getattr(mr, "merged_at", None),
                     "updated_at": getattr(mr, "updated_at", None),
                 }
         author = data.get("author")
@@ -1969,6 +1970,7 @@ class GitLabTracker(BaseTracker):
             "state": state,
             "draft": draft,
             "created_at": data.get("created_at"),
+            "merged_at": data.get("merged_at"),
             "updated_at": data.get("updated_at"),
         }
 

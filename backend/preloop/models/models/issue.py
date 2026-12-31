@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime
 from typing import Dict, List, Optional
 
-from sqlalchemy import ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import ForeignKey, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.types import JSON, DateTime
@@ -90,6 +90,7 @@ class Issue(Base):
     last_synced: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
 
     __table_args__ = (
+        Index("ix_issue_project_closed", "project_id", "closed_at"),
         # One row per provider issue in a project. Concurrent webhook
         # deliveries upsert against this constraint (#1194).
         UniqueConstraint(

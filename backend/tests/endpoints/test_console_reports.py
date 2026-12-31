@@ -85,7 +85,7 @@ def test_schedule(
     )
     _flow(db_session, reader.account_id, report=True)
     path = BASE + "/schedules"
-    draft = {"project": "example/app", "recipients": [str(reader.id)]}
+    draft = {"project": "example/app", "recipients": [str(reader.id)], "velocity": True}
     assert client.post(path, json={**draft, "zone": "Invalid/Zone"}).status_code == 422
     assert (
         client.post(path, json={**draft, "recipients": [str(uuid4())]}).status_code
@@ -121,6 +121,13 @@ def test_schedule(
     assert len(inbox["items"]) == (0 if lost else 1)
     if not lost:
         assert inbox["items"][0]["evidence"]["report_id"] == receipts[0]["execution_id"]
+        summary = client.get(
+            BASE + "/" + receipts[0]["execution_id"] + "/summary"
+        ).json()
+        assert (
+            "tab=velocity&repository=example%2Fapp"
+            in summary["report"]["velocity_path"]
+        )
         next_tick = delivery_schedule.schedules(db_session, reader.account_id)[
             0
         ].next_at

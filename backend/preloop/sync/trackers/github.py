@@ -2536,6 +2536,7 @@ class GitHubTracker(BaseTracker):
             "state": state,
             "draft": bool(pr_data.get("draft", False)),
             "created_at": pr_data.get("created_at"),
+            "merged_at": pr_data.get("merged_at"),
             "updated_at": pr_data.get("updated_at"),
         }
 
