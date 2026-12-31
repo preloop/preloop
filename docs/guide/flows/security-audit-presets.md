@@ -223,6 +223,36 @@ contradictions); `pass` = clean. Build cross-checks are marked `skipped`
 when no build manifests were delivered. `delta` is **always `null`** in
 this standalone preset; only the Release Security Audit computes drift.
 
+**Optional offline comparison.** To see what changed from firmware 417 to
+418, run this from the repository root with Python 3.11 or later. Both local
+SBOMs are synthetic. The command uses only the standard library.
+
+```sh
+sboms=backend/tests/fixtures/sbom
+PYTHONPATH=backend python -m preloop.cra compare \
+  --baseline "$sboms/firmware-417.cdx.json" \
+  --candidate "$sboms/firmware-418.cdx.json"
+```
+
+The separate JSON output identifies each path and the SHA-256 of its supplied
+SBOM bytes. These digests identify the manifests only. In this example,
+`changed` shows `codec` moving from 1.0 to 1.1, `added` lists `radio` 2,
+`removed` lists `serial` 2 and `ambiguous` is empty.
+
+Use two inventories from the same format family, CycloneDX JSON 1.4–1.6
+or SPDX JSON 2.2–2.3. As in `measure`, nested components count and the
+declared root product is excluded. Matching assumes stable, case-sensitive
+names within one product. Duplicate names, missing versions and conflicting
+groups or package URLs (ignoring the version) go to `ambiguous`. Review
+these manually. Renames appear as removal and addition. Versions are compared
+as strings. The command does no schema validation or external lookups.
+
+Exit 0 means the comparison ran, even with ambiguous entries. A missing
+or incompatible baseline returns `comparison unavailable` and exit 1.
+Keep the single-file audit in either case. Its verdict and `delta` stay
+unchanged. Signature checks, hardware compatibility and fleet selection
+remain with the release service.
+
 **Provenance consistency.** `checks[]` always carries a
 `provenance_consistency` entry, passed or skipped. It compares what the
 caller declared (generator, SBOM sha256, build ref, any "unmodified tool
