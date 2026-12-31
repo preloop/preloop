@@ -14,6 +14,7 @@ import '@shoelace-style/shoelace/dist/components/tab-panel/tab-panel.js';
 import '../../../components/weekly-report-settings';
 import '../../../components/member-visibility-settings';
 import '../../../components/session-summary-settings';
+import '../../../components/usage-summary-panel';
 import '../../../components/delivery-report-policy-settings';
 import '../../../components/outcome-definition-settings';
 import { hasPermission, type UserPermissions } from '../../../permissions';
@@ -991,6 +992,7 @@ export class AccountView extends LitElement {
                   `
                 : ''
             }
+            <usage-summary-panel></usage-summary-panel>
           </div>
           <aside class="side-column">${this.sections.security()}</aside>
         </div>`;
@@ -1131,6 +1133,7 @@ export class AccountView extends LitElement {
               <runner-policy-settings></runner-policy-settings>
               ${this._renderSessionArtifactUsage()}
               ${this._renderBillingSummary()}
+              <usage-summary-panel></usage-summary-panel>
             </div>
           </div>
         </sl-tab-panel>

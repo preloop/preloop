@@ -580,3 +580,90 @@ def test_board_rollups_can_start_account_buckets_before_the_window(
     )
     assert [r.subject_type for r in rows if r.subject_type == "account"] == ["account"]
     assert [r.subject_id for r in rows if r.subject_type == "person"] == ["late"]
+
+
+@pytest.mark.parametrize("stored,expected", [(5, 12), (None, None)])
+def test_cached_tokens_add_up_and_unknown_stays_unknown(
+    db_session: Session,
+    account_id: uuid.UUID,
+    stored: int | None,
+    expected: int | None,
+) -> None:
+    """Requests folded before the column existed never count as zero."""
+    hour = utc_floor(datetime.now(UTC) - timedelta(days=3), 3600)
+
+    def add(minute: int, **counts: int) -> None:
+        delta = RollupDelta(
+            account_id,
+            60,
+            hour + timedelta(minutes=minute),
+            "account",
+            "cached",
+            **counts,
+        )
+        crud_live_activity.upsert_rollups(
+            db_session, deltas=[delta], pass_id=uuid.uuid4()
+        )
+
+    add(1, requests=1, cached_tokens=5)
+    row = _rollup(db_session, account_id, "cached")
+    row.cached_tokens = stored
+    db_session.flush()
+    add(1, tool_calls=1)  # no request: decides nothing
+    add(1, requests=1, cached_tokens=4)
+    add(2, requests=1, cached_tokens=3)
+    crud_live_activity.fold_minutes_into_hours(
+        db_session, older_than=datetime.now(UTC) - timedelta(hours=48)
+    )
+    db_session.expire_all()
+    folded = _rollup(db_session, account_id, "cached")
+    assert (folded.requests, folded.cached_tokens) == (3, expected)
+    # A late minute joins the hour that is already there.
+    add(3, requests=1, cached_tokens=1)
+    crud_live_activity.fold_minutes_into_hours(
+        db_session, older_than=datetime.now(UTC) - timedelta(hours=48)
+    )
+    db_session.expire_all()
+    folded = _rollup(db_session, account_id, "cached")
+    assert folded.cached_tokens == (None if expected is None else expected + 1)
+
+
+def test_an_old_bucket_without_requests_can_start_counting(
+    db_session: Session, account_id: uuid.UUID
+) -> None:
+    bucket = _minute()
+    tool = RollupDelta(account_id, 60, bucket, "account", "tools", tool_calls=1)
+    crud_live_activity.upsert_rollups(db_session, deltas=[tool], pass_id=uuid.uuid4())
+    row = _rollup(db_session, account_id, "tools")
+    row.cached_tokens = None
+    db_session.flush()
+    call = RollupDelta(
+        account_id, 60, bucket, "account", "tools", requests=1, cached_tokens=7
+    )
+    crud_live_activity.upsert_rollups(db_session, deltas=[call], pass_id=uuid.uuid4())
+    db_session.expire_all()
+    assert _rollup(db_session, account_id, "tools").cached_tokens == 7
+
+
+def test_a_worker_unaware_of_cached_tokens_leaves_them_unknown(
+    db_session: Session, account_id: uuid.UUID
+) -> None:
+    """An older plugin builds the delta without the field; that is not zero."""
+    hour = utc_floor(datetime.now(UTC) - timedelta(days=3), 3600)
+    old = RollupDelta(account_id, 60, hour, "account", "older", requests=1)
+    new = RollupDelta(
+        account_id, 60, hour, "account", "older", requests=1, cached_tokens=5
+    )
+    for delta in (old, new):
+        crud_live_activity.upsert_rollups(
+            db_session, deltas=[delta], pass_id=uuid.uuid4()
+        )
+        db_session.expire_all()
+        assert _rollup(db_session, account_id, "older").cached_tokens is None
+    crud_live_activity.fold_minutes_into_hours(
+        db_session, older_than=datetime.now(UTC) - timedelta(hours=48)
+    )
+    db_session.expire_all()
+    folded = _rollup(db_session, account_id, "older")
+    assert (folded.granularity, folded.requests) == (3600, 2)
+    assert folded.cached_tokens is None

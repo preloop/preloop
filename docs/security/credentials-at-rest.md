@@ -140,6 +140,7 @@ tracked as follow-up work.
 | `account_verified_domain.challenge_token` | Not a secret: published in DNS for domain verification | `20261112_enterprise_sso` |
 | `activity_rollup.prompt_tokens` | Not a secret: count, type or timestamp | `20261031_live_activity` |
 | `activity_rollup.completion_tokens` | Not a secret: count, type or timestamp | `20261031_live_activity` |
+| `activity_rollup.cached_tokens` | Not a secret: count, type or timestamp | `20270322_rollup_cached` |
 | `agent_access.credential_id` | UUID identifying the current managed credential for verification and revocation | `agent_access` |
 | `agent_access.previous_credential_id` | UUID identifying the replaced credential for duplicate replacement detection | `agent_access` |
 | `agent_control_command.repo_key` | Not a secret: identifier, dedupe or lookup key | `20270125_human_items` |

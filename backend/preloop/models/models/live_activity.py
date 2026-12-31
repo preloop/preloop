@@ -85,6 +85,9 @@ class ActivityRollup(Base):
     completion_tokens: Mapped[int] = mapped_column(
         BigInteger, nullable=False, default=0
     )
+    # Cache-read input tokens. NULL where the bucket holds requests that were
+    # folded before the column existed: unknown is not zero.
+    cached_tokens: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
     # NULL until a priced request lands: unpriced is not $0.
     spend_usd: Mapped[Optional[Decimal]] = mapped_column(Numeric(14, 6), nullable=True)
     reply_latency_hist: Mapped[list[int]] = mapped_column(
