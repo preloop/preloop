@@ -40,6 +40,7 @@ from preloop.services.read_only_review import (
 )
 from preloop.services.review_integrity import applies, evaluate_execution
 from preloop.services.trusted_publisher import PublicationLease
+from preloop.sync.event_normalizer import normalize_event_type
 from tests.services.test_platform_review import RESULT, SCHEMA, FakeGitHub
 from tests.services.test_platform_review import inspect as record_inspection
 
@@ -1707,8 +1708,24 @@ def label_fork(
         world, world.projects[0], fork=True, labels=["preloop-review"], action="labeled"
     )
     event["payload"]["label"] = {"name": "preloop-review"}
+    event["type"] = normalize_event_type("github", "pull_request", event["payload"])
     event["payload"]["sender"] = {"login": "forged-maintainer"}
     return event
+
+
+@pytest.mark.asyncio
+async def test_fork_review_label_does_not_start_ordinary_open_flow(
+    db_session: Session,
+    test_user: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    quiet_dispatch: None,
+) -> None:
+    """The fork review handoff is limited to posting reviews."""
+    world = world_for(
+        db_session, test_user, posting=False, types=["pull_request_opened"]
+    )
+    broker = arm(monkeypatch, world)
+    assert await deliver(world, label_fork(world, broker)) == []
 
 
 @pytest.mark.asyncio
@@ -1727,6 +1744,7 @@ async def test_fork_pull_request_posts_on_the_base_repository_only(
     rows = await deliver(world, event)
     assert len(rows) == 1
     execution = rows[0]
+    assert execution.trigger_event_details["type"] == "pull_request_labeled"
     assert execution.ci_review_binding["fork_label_event_id"] == "101"
     from preloop.services.event_review import ensure_event_review_admission
 
@@ -1936,7 +1954,7 @@ async def test_same_repository_label_does_not_change_existing_review_actions(
         ("no_actor", "fork_label_actor_not_maintainer"),
         ("permission_403", "provider_denied"),
         ("permission_404", "provider_denied"),
-        ("unrelated_label", "action_not_allowlisted"),
+        ("unrelated_label", None),
     ],
 )
 async def test_fork_label_proof_cannot_use_an_old_or_unrelated_application(
@@ -1945,7 +1963,7 @@ async def test_fork_label_proof_cannot_use_an_old_or_unrelated_application(
     monkeypatch: pytest.MonkeyPatch,
     quiet_dispatch: None,
     case: str,
-    reason: str,
+    reason: str | None,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     world = world_for(db_session, test_user)
@@ -1972,7 +1990,12 @@ async def test_fork_label_proof_cannot_use_an_old_or_unrelated_application(
         event["payload"]["label"] = {"name": "unrelated"}
     with caplog.at_level(logging.WARNING):
         assert await deliver(world, event) == []
-    assert "reason=" + reason in caplog.text
+    if reason is None:
+        # Unrelated labels never select a posting flow or reach provider checks.
+        assert broker.calls == []
+        assert "No flows found matching" in caplog.text
+    else:
+        assert "reason=" + reason in caplog.text
 
 
 @pytest.mark.asyncio

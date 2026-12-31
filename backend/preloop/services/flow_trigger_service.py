@@ -266,9 +266,7 @@ def _object_label_names(payload: Dict[str, Any]) -> List[str]:
 def _is_label_change_event(event_data: Dict[str, Any]) -> bool:
     """True when this delivery is about one label being added or removed.
 
-    Matches the normalized ``issue_labeled`` / ``issue_unlabeled`` names and
-    the raw provider action, so GitHub's ``pull_request.labeled`` (which has
-    no normalized name of its own yet) is treated the same way.
+    Match normalized issue and PR label events as well as raw provider actions.
     """
     if (event_data.get("type") or "") in LABEL_CHANGE_EVENT_TYPES:
         return True
@@ -2612,6 +2610,20 @@ class FlowTriggerService:
             event_data.get("type"),
             event_data.get("payload"),
         )
+        # A maintainer can request a fork review by label. Only posting
+        # reviewers subscribe via PR opened, after the primary bot guard.
+        from preloop.services.event_review import (
+            event_review_posting_configured,
+            is_fork_review_label,
+        )
+
+        fork_review = (
+            event_data.get("source") == "github"
+            and event_data.get("type") == "pull_request_labeled"
+            and is_fork_review_label(event_data.get("payload") or {})
+        )
+        if fork_review:
+            extra_types = ("pull_request_opened",)
         flows = list(matching_flows)
         matched_types: Dict[Any, str] = {}
         if not extra_types:
@@ -2632,6 +2644,8 @@ class FlowTriggerService:
                 project_id=project_id,
                 account_id=account_id,
             ):
+                if fork_review and not event_review_posting_configured(flow):
+                    continue
                 if flow.id not in seen:
                     seen.add(flow.id)
                     flows.append(flow)
@@ -3337,9 +3351,20 @@ class FlowTriggerService:
                         build_event_review_binding,
                     )
 
+                    # The review binding records the subscription it must
+                    # recheck. Keep the actual label event on the execution.
+                    fork_review = (
+                        event_type == "pull_request_labeled"
+                        and secondary_types.get(flow.id) == "pull_request_opened"
+                    )
+                    review_event = (
+                        {**event_copy, "type": secondary_types[flow.id]}
+                        if fork_review
+                        else event_copy
+                    )
                     try:
                         decision = await build_event_review_binding(
-                            self.db, flow, event_copy
+                            self.db, flow, review_event
                         )
                     except EventReviewUnavailableError:
                         raise
@@ -3351,6 +3376,8 @@ class FlowTriggerService:
                             decision.skip_reason,
                             flow.id,
                         )
+                        continue
+                    if fork_review and decision.binding is None:
                         continue
                     if decision.binding is not None:
                         await record_trigger_match(
