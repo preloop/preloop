@@ -715,21 +715,30 @@ printf '%s\n' {shlex.quote("Agent image reference: " + self.image)}
 {session_blocks["decode"]}
 {session_blocks["restore"]}
 
-# Write OpenCode configuration (unquoted heredoc for shell variable expansion).
-# The dollar-sign in schema key is escaped so it stays literal; env vars
-# PRELOOP_MCP_URL and PRELOOP_API_TOKEN are expanded by the shell directly.
-mkdir -p /workspace
-(umask 077
-cat > /workspace/opencode.json << OPENCODE_CONFIG_EOF
+# Write OpenCode configuration outside the workspace after all clones.
+# Ignore TMPDIR and inherited config paths, which can point into a checkout.
+_pl_config_dir=$(mktemp -d /tmp/preloop-opencode.XXXXXXXXXX) || exit 1
+OPENCODE_CONFIG="$_pl_config_dir/opencode.json"
+(
+umask 077
+# Absolute clone paths are allowed. Fail closed even if /tmp itself is
+# inside a worktree (including linked worktrees with a .git file).
+_parent=$(cd -P "$_pl_config_dir" && pwd -P) || exit 1
+while :; do
+    if [ -e "$_parent/.git" ]; then
+        echo "Cannot store OpenCode credentials inside a checkout" >&2
+        exit 1
+    fi
+    [ -n "$_parent" ] || break
+    _parent=${{_parent%/*}}
+done
+cat > "$OPENCODE_CONFIG" << OPENCODE_CONFIG_EOF
 {opencode_config_shell}
 OPENCODE_CONFIG_EOF
-)
-chmod 600 /workspace/opencode.json
+) || exit 1
 {file_auth_unset}
-# Project discovery stops at the Git root. Load the generated runtime config
-# explicitly when the primary checkout is nested beneath /workspace.
-# Export once so normal, resumed and completion-nudge invocations inherit it.
-export OPENCODE_CONFIG=/workspace/opencode.json
+# Normal, resumed, recovery and conversation invocations share this file.
+export OPENCODE_CONFIG
 # On a fresh config directory OpenCode installs its plugin package with npm in
 # the background, and npm then audits it. That package has thousands of
 # versions, so the audit keeps OpenCode's only thread busy for a minute or two

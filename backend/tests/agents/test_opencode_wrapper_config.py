@@ -181,10 +181,13 @@ def test_generated_config_path_is_inherited_by_every_invocation(
         },
     }
     script = OpenCodeAgent({})._build_opencode_script(context)
-    export = "export OPENCODE_CONFIG=/workspace/opencode.json"
+    export = "export OPENCODE_CONFIG"
     assert script.count(export) == 1
     assert script.index("OPENCODE_CONFIG_EOF\n") < script.index(export)
     assert script.index(export) < script.index("opencode run $OPENCODE_RESUME_ARGS")
+    assert script.index(export) < script.index(
+        "$PRELOOP_RECOVERY_TIMEOUT opencode run --session"
+    )
     assert script.index(export) < script.index(
         "$PRELOOP_NUDGE_TIMEOUT opencode run --session"
     )

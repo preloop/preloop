@@ -529,7 +529,9 @@ def test_interactive_launcher_uses_live_driver_and_native_checkpoint() -> None:
     assert (
         "in 1.18.32|1.18.29) ;; *) preloop_retry_npm npm install -g opencode-ai@1.18.32"
     ) in script
-    assert "python3 /tmp/preloop-opencode-conversation.py" in script
+    assert script.index("export OPENCODE_CONFIG") < script.index(
+        "python3 /tmp/preloop-opencode-conversation.py"
+    )
     assert "python3 /tmp/preloop-native-session.py pack" in script
     assert "opencode run $OPENCODE_RESUME_ARGS" not in script
     result = subprocess.run(
