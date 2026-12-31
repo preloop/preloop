@@ -6,12 +6,13 @@ import copy
 import io
 import json
 import os
+import subprocess
 import sys
 import tarfile
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 os.environ["PRELOOP_DISABLE_TELEMETRY"] = "true"
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
@@ -197,6 +198,119 @@ class ImageSBOMTests(unittest.TestCase):
         with patch.object(image_sbom.subprocess, "check_output", return_value=raw):
             with self.assertRaisesRegex(ValueError, "Index digest"):
                 image_sbom.registry_evidence(self.image)
+
+    def test_retry_only_the_failed_registry_read(self) -> None:
+        """A missing child attestation must not restart index or tag resolution."""
+        raw = json.dumps(self.index).encode()
+        digest = image_sbom.digest(raw)
+        repository = "registry.example.com/image"
+        image = f"{repository}@{digest}"
+        tagged = f"{repository}:{TAG}"
+        child = self.index["manifests"][1]["digest"]
+
+        def missing(reference: str) -> subprocess.CalledProcessError:
+            """Simulate a registry miss with unusable partial stdout."""
+            return subprocess.CalledProcessError(
+                1,
+                "docker",
+                output=b"{",
+                stderr=f"ERROR: {reference}: not found".encode(),
+            )
+
+        with (
+            patch("time.sleep") as sleep,
+            patch.object(
+                image_sbom.subprocess,
+                "check_output",
+                side_effect=[
+                    missing(tagged),
+                    json.dumps(digest).encode(),
+                    missing(image),
+                    raw + b"\n",
+                    missing(f"{repository}@{child}"),
+                    json.dumps(self.sboms).encode(),
+                ],
+            ) as run,
+        ):
+            image_sbom.verify_tag(image, TAG)
+            self.assertEqual(
+                image_sbom.registry_evidence(image), (self.index, self.sboms)
+            )
+        commands = [item.args[0] for item in run.call_args_list]
+        self.assertEqual(commands[::2], commands[1::2])
+        self.assertEqual(
+            [cmd[4:] for cmd in commands[::2]],
+            [
+                [tagged, "--format", "{{json .Manifest.Digest}}"],
+                [image, "--raw"],
+                [image, "--format", "{{json .SBOM}}"],
+            ],
+        )
+        self.assertEqual(sleep.call_args_list, [call(1)] * 3)
+
+    def test_tag_read_retries_missing_manifest_url(self) -> None:
+        """Buildx may report a missing manifest URL while resolving the tag."""
+        miss = subprocess.CalledProcessError(
+            1,
+            "docker",
+            stderr=(
+                b"ERROR: failed to copy: httpReadSeeker: failed open: content at "
+                b"https://ghcr.io/v2/preloop/preloop/manifests/sha256:"
+                b"c8c6de15ab0d67596e1bcfc274b66259a52679474f1a66ff0f187536347c67c9"
+                b" not found: not found\n"
+            ),
+        )
+        with (
+            patch("time.sleep") as sleep,
+            patch.object(
+                image_sbom.subprocess,
+                "check_output",
+                side_effect=[miss, json.dumps(self.image.split("@")[1]).encode()],
+            ) as run,
+        ):
+            image_sbom.verify_tag(self.image, TAG[1:])
+        sleep.assert_called_once_with(1)
+        self.assertEqual(run.call_args_list[0], run.call_args_list[1])
+
+    def test_registry_retry_limit_and_permanent_errors(self) -> None:
+        """Only registry misses receive backoff, and exhaustion fails closed."""
+        for message, delays in [
+            (f"ERROR: {self.image}: not found", [1, 2, 4]),
+            ("ERROR: unauthorized", []),
+            ("ERROR: executable file not found", []),
+        ]:
+            error = subprocess.CalledProcessError(1, "docker", stderr=message.encode())
+            with (
+                self.subTest(message=message),
+                patch("time.sleep") as sleep,
+                patch.object(
+                    image_sbom.subprocess, "check_output", side_effect=error
+                ) as run,
+                self.assertRaises(subprocess.CalledProcessError) as raised,
+            ):
+                image_sbom.registry_evidence(self.image)
+            self.assertIs(raised.exception, error)
+            self.assertEqual(run.call_count, len(delays) + 1)
+            self.assertEqual(sleep.call_args_list, [call(delay) for delay in delays])
+
+    def test_invalid_tag_response_after_retry_fails_immediately(self) -> None:
+        """A successful read must still parse and match the pinned digest."""
+        reference = self.image.split("@")[0] + ":" + TAG
+        miss = subprocess.CalledProcessError(
+            1, "docker", stderr=f"ERROR: {reference}: not found".encode()
+        )
+        for response in (b"{", b'"sha256:wrong"'):
+            with (
+                self.subTest(response=response),
+                patch("time.sleep") as sleep,
+                patch.object(
+                    image_sbom.subprocess, "check_output", side_effect=[miss, response]
+                ) as run,
+                self.assertRaises(ValueError),
+            ):
+                image_sbom.verify_tag(self.image, TAG)
+            sleep.assert_called_once_with(1)
+            self.assertEqual(run.call_count, 2)
 
     def test_moved_version_tag_fails(self) -> None:
         with patch.object(
