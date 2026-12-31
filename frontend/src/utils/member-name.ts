@@ -34,3 +34,19 @@ export function memberName(member?: Member | null): string {
     ''
   );
 }
+
+/** Refresh a recorded MCP caller only when the member is visible. */
+export function oauthCaller(
+  details: Record<string, unknown> | null | undefined,
+  member?: string | null
+): string | null {
+  const name = details?.runtime_principal_name;
+  if (
+    details?.runtime_principal_type !== 'mcp_oauth' ||
+    typeof name !== 'string' ||
+    !name.trim()
+  )
+    return null;
+  const client = name.split(', signed in as ', 1)[0];
+  return member && client.trim() ? client + ', signed in as ' + member : name;
+}

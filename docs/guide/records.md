@@ -118,6 +118,11 @@ with your file name and key id filled in:
 preloop evidence verify <downloaded-file> --public-key ./<key-id>.pub
 ```
 
+The actor in an exported audit event uses the same label as the
+[audit log](audit-events.md). For a recorded MCP client, it includes the
+client and the member who signed in. The original event details and hash
+remain available for verification.
+
 Session artifacts from the period, such as transcripts, screenshots and
 files, are included with a sha256 for each one.
 

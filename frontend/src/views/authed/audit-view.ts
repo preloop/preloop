@@ -1,4 +1,8 @@
-import { memberName, chosenUsername } from '../../utils/member-name';
+import {
+  memberName,
+  chosenUsername,
+  oauthCaller,
+} from '../../utils/member-name';
 import { visibleLine, visibleText } from '../../utils/visible-text';
 import '../../components/page-filters';
 import { pageFrameStyles } from '../../styles/page-frame';
@@ -126,6 +130,7 @@ interface AuditEvent extends AuditLog {
   retention: Retention;
   approval?: {
     id: string;
+    actor?: string;
     /** Where the request stands now, not when the event was written. */
     status?: string;
     did_not_run?: boolean;
@@ -139,6 +144,14 @@ interface AuditEvent extends AuditLog {
     retention: Retention;
   };
 }
+function isRequestAction(action: string): boolean {
+  return (
+    action === 'approval_created' ||
+    action === 'permission_check' ||
+    action.startsWith('policy_')
+  );
+}
+
 interface GroupPage {
   items: AuditEvent[];
   nextCursor: string | null;
@@ -920,8 +933,14 @@ export class AuditView extends AuthedElement {
 
   /** Who made a call and with which key; for the rest, who decided or acted. */
   private whoFor(row: AuditEvent): string {
-    if (row.action !== 'tool_call')
+    if (row.action !== 'tool_call') {
+      if (
+        row.actor &&
+        (isRequestAction(row.action) || row.actor === row.approval?.actor)
+      )
+        return this.actorFor(row);
       return (!this.isNotice(row) && row.decider) || this.actorFor(row);
+    }
     const key = row.actor && row.details?.api_key_name;
     return this.actorFor(row) + (key ? ` with key ${key}` : '');
   }
@@ -2326,11 +2345,14 @@ export class AuditView extends AuthedElement {
   }
 
   private _formatActorLabel(event: AuditLog | SubEvent): string {
-    if (
-      event.details?.runtime_principal_name &&
-      (event.action === 'tool_call' ||
-        event.details.runtime_principal_type === 'mcp_oauth')
-    ) {
+    const client = oauthCaller(
+      event.details,
+      'user_id' in event && event.user_id
+        ? memberName(this._userMap.get(event.user_id))
+        : null
+    );
+    if (client) return client;
+    if (event.details?.runtime_principal_name && event.action === 'tool_call') {
       return event.details.runtime_principal_name;
     }
     const person =
@@ -3768,7 +3790,13 @@ export class AuditView extends AuthedElement {
                 ? html`
                     <div class="sub-events">
                       ${group.sub_events.map((sub) =>
-                        this._renderSubEvent(sub)
+                        this._renderSubEvent(
+                          sub,
+                          event.details?.runtime_principal_type ===
+                            'mcp_oauth' && event.details.runtime_principal_name
+                            ? actor
+                            : null
+                        )
                       )}
                     </div>
                   `
@@ -3787,7 +3815,11 @@ export class AuditView extends AuthedElement {
       group.primary_event.details || {},
       group.primary_event.resource_id || 'a tool'
     );
-    const caller = group.primary_event.details?.runtime_principal_name;
+    const primary = group.primary_event;
+    const caller =
+      primary.details?.runtime_principal_type === 'mcp_oauth'
+        ? this._formatActorLabel(primary)
+        : primary.details?.runtime_principal_name;
     let story = `${caller || 'The agent'} requested the ${toolName} tool. `;
 
     let policySubevent = null;
@@ -3981,7 +4013,14 @@ export class AuditView extends AuthedElement {
     return this._endSentence(`The tool call failed${code}${reason}`);
   }
 
-  private _renderSubEvent(sub: SubEvent) {
+  private _renderSubEvent(sub: SubEvent, client: string | null) {
+    const actor =
+      client &&
+      isRequestAction(sub.action) &&
+      (!sub.details?.runtime_principal_type ||
+        sub.details.runtime_principal_type === 'mcp_oauth')
+        ? client
+        : this._formatActorLabel(sub);
     const badge = this._getOutcomeBadge(sub.status);
     return html`
       <div class="sub-event-row">
@@ -4011,7 +4050,7 @@ export class AuditView extends AuthedElement {
               size="small"
               >${badge.label}</sl-badge
             >
-            <span class="sub-actor">${this._formatActorLabel(sub)}</span>
+            <span class="sub-actor">${actor}</span>
             <sl-tooltip content=${this._formatFullTimestamp(sub.timestamp)}>
               <span class="sub-timestamp"
                 >${this._formatTimestamp(sub.timestamp)}</span

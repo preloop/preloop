@@ -462,7 +462,7 @@ describe('AuditView', () => {
                     tool_args: { parameters: { amount: 500 }, to: 'Jill' },
                     runtime_principal_type: 'mcp_oauth',
                     runtime_principal_name:
-                      'Claude Code, signed in as Example member',
+                      'Notebook, signed in as Example member',
                     correlation_id: 'corr-pay',
                     api_key_name: 'Hermes Token',
                   },
@@ -1519,7 +1519,7 @@ describe('AuditView', () => {
     expect(payRow, 'pay row should be present').to.exist;
     expect(payRow!.textContent).to.contain('amount 5.00 (sent as 500 cents)');
     expect(payRow!.textContent).to.contain(
-      'Claude Code, signed in as Example member'
+      'Notebook, signed in as Alice Example'
     );
     // The row says who decided and how long the call waited, in words.
     expect(
@@ -1538,6 +1538,16 @@ describe('AuditView', () => {
     expect(expanded).to.contain('Rule: require approval');
     expect(expanded).to.contain('Default Rule');
     expect(expanded).to.contain('Approval requested for pay');
+    expect(
+      Array.from(
+        payRow!.closest('.timeline-group')!.querySelectorAll('.sub-actor')
+      )
+        .slice(0, 2)
+        .map((node) => node.textContent?.trim())
+    ).to.deep.equal(Array(2).fill('Notebook, signed in as Alice Example'));
+    expect(
+      element.shadowRoot!.querySelector('.story-summary')!.textContent
+    ).to.contain('Notebook, signed in as Alice Example');
     expect(expanded).to.contain('Notified via Email');
     expect(expanded).to.contain('1 sent');
     expect(expanded).to.contain('Mobile push notification not delivered');

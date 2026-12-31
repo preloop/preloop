@@ -21,6 +21,16 @@ without a reload.
 You need the View Audit Logs permission (`view_audit_logs`). Without it the
 link is hidden and the page shows a permission message.
 
+In the New console, an MCP client signed in by a member appears as
+**Notebook, signed in as Jane Doe**. The actor uses the member’s current
+display name when available. Search or enter either name in **Actor** or
+**Agent** to find those calls. The client does not need to be an enrolled
+agent. Open a row to distinguish the caller from the person who approved it.
+
+Evidence exports use the same actor label. A display name change leaves
+the recorded details and integrity hashes intact. Older events without a
+recorded client name still show the available actor.
+
 ## Filter the events
 
 Use the filter bar above the timeline. Filters combine.

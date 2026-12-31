@@ -81,6 +81,17 @@ resolution and supports `--no-resolve-env`; `validate` inspects the file as
 written. `$NAME` without braces is always literal. Dry runs use the validation
 endpoint and require only the permission to view rules.
 
+In the New console, go to **Rules → Policy file → Explore full file**.
+The full page shows the current policy, including its original line numbers.
+Open **tools**, a server and a tool to see its conditions. **Open rule**
+takes you to that rule in Rules when Preloop can identify it.
+
+Use **Collapse all** or **Expand all** to change the outline. Search opens
+matching sections. Use Enter and Shift+Enter to move between matching lines.
+**Copy** and **Download** include the entire current file, even when you
+filter or collapse it. Server credentials stay masked. Choose **Back to
+Policy file** to edit a draft, validate it or compare it with the current policy.
+
 ## Schema Reference
 
 ### `version` (required)
