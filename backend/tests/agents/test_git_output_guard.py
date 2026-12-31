@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from preloop.agents.container import ContainerAgentExecutor
+from preloop.agents.git_output_guard import GUARD_SECRET, git_output_guard
 
 DUMMY = "synthetic-runtime-value-123456"
 
@@ -43,23 +44,26 @@ def test_publication_history(tmp_path: Path, mode: str) -> None:
     config.write_text('{"theme":"dark"}')
     git(repo, "commit", "-qam", "update")
     executor = ContainerAgentExecutor("codex", {}, "test-image", use_kubernetes=False)
-    shell = executor._prepare_git_post_execution_commands(
-        {
-            "account_api_token": DUMMY,
-            "_git_target_branch": "topic",
-            "_git_source_branch": "main",
-            "git_clone_config": {
-                "enabled": True,
-                "publication_mode": "isolated" if mode == "isolated" else "legacy",
-                "repositories": [
-                    {
-                        "repository_url": "https://example.com/org/repo.git",
-                        "clone_path": "/workspace",
-                    }
-                ],
-            },
-        }
-    ).replace("/workspace", str(repo))
+    context = {
+        "account_api_token": DUMMY,
+        "_git_target_branch": "topic",
+        "_git_source_branch": "main",
+        "git_clone_config": {
+            "enabled": True,
+            "publication_mode": "isolated" if mode == "isolated" else "legacy",
+            "repositories": [
+                {
+                    "repository_url": "https://example.com/org/repo.git",
+                    "clone_path": "/workspace",
+                }
+            ],
+        },
+    }
+    shell = executor._prepare_git_post_execution_commands(context).replace(
+        "/workspace", str(repo)
+    )
+    launch = executor._git_credential_env(context)
+    assert launch[GUARD_SECRET] not in shell
     if mode == "moved":
         shell = shell.replace(
             'echo "Wrote git recovery',
@@ -71,7 +75,7 @@ def test_publication_history(tmp_path: Path, mode: str) -> None:
         cwd=repo,
         capture_output=True,
         text=True,
-        env={"PATH": os.environ["PATH"], "HOME": str(tmp_path)},
+        env={"PATH": os.environ["PATH"], "HOME": str(tmp_path), **launch},
     )
     assert DUMMY not in result.stdout + result.stderr
     pushed = git(remote, "branch", "--list", "topic")
@@ -126,7 +130,6 @@ def test_cache_exclusion(tmp_path: Path) -> None:
 @pytest.mark.parametrize("case", ["binary", "error", "message", "branch"])
 def test_guard_fails_closed(tmp_path: Path, case: str) -> None:
     """Cover raw object inspection, wrong push refs and unreadable objects."""
-    from preloop.agents.git_output_guard import git_output_guard
 
     git(tmp_path, "init", "-q", "-b", "topic")
     payload = b"\0" * (1024 * 1024 - 3) + DUMMY.encode() if case == "binary" else b"ok"
@@ -136,15 +139,18 @@ def test_guard_fails_closed(tmp_path: Path, case: str) -> None:
     if case == "error":
         oid = git(tmp_path, "rev-parse", "HEAD:file")
         (tmp_path / ".git/objects" / oid[:2] / oid[2:]).unlink()
-    shell = git_output_guard(
-        {"model_gateway_token": DUMMY}, "other" if case == "branch" else "topic"
-    )
+    context = {"model_gateway_token": DUMMY}
+    shell = git_output_guard(context, "other" if case == "branch" else "topic")
     result = subprocess.run(
         ["bash", "-c", shell + "echo published"],
         cwd=tmp_path,
         capture_output=True,
         text=True,
-        env={"PATH": os.environ["PATH"], "HOME": str(tmp_path)},
+        env={
+            "PATH": os.environ["PATH"],
+            "HOME": str(tmp_path),
+            GUARD_SECRET: context[GUARD_SECRET],
+        },
     )
     assert result.returncode != 0
     assert result.stdout == ""
@@ -154,7 +160,6 @@ def test_guard_fails_closed(tmp_path: Path, case: str) -> None:
 @pytest.mark.parametrize("unset", [False, True])
 def test_publication_capability(tmp_path: Path, unset: bool) -> None:
     """Check both active and file-auth-unset publication capabilities."""
-    from preloop.agents.git_output_guard import git_output_guard
 
     git(tmp_path, "init", "-q", "-b", "topic")
     capability = {"PRELOOP_PUBLICATION_CAPABILITY_0": DUMMY}
@@ -167,9 +172,10 @@ def test_publication_capability(tmp_path: Path, unset: bool) -> None:
     env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path)}
     if not unset:
         env.update(capability)
-    shell = git_output_guard(
-        {"_publication_refresh_env": capability} if unset else {}, "topic"
-    )
+    context = {"_publication_refresh_env": capability} if unset else {}
+    shell = git_output_guard(context, "topic")
+    if unset:
+        env[GUARD_SECRET] = str(context[GUARD_SECRET])
     result = subprocess.run(
         ["bash", "-c", shell + "echo published"],
         cwd=tmp_path,
@@ -180,3 +186,26 @@ def test_publication_capability(tmp_path: Path, unset: bool) -> None:
     assert result.returncode != 0
     assert DUMMY not in shell + result.stdout + result.stderr
     assert not result.stdout
+
+
+def test_launch_key_is_ephemeral_and_required(tmp_path: Path) -> None:
+    """A missing or mismatched key must never turn a match into a clean scan."""
+    git(tmp_path, "init", "-q", "-b", "topic")
+    git(tmp_path, "commit", "--allow-empty", "-qm", "clean")
+    first = {"account_api_token": DUMMY}
+    second = first.copy()
+    shell = git_output_guard(first, "topic")
+    assert shell == git_output_guard(first, "topic")
+    assert shell != git_output_guard(second, "topic")
+    assert first[GUARD_SECRET] != second[GUARD_SECRET]
+    assert first[GUARD_SECRET] not in shell
+    for extra in ({}, {GUARD_SECRET: second[GUARD_SECRET]}):
+        result = subprocess.run(
+            ["bash", "-c", shell + "echo published"],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            env={"PATH": os.environ["PATH"], "HOME": str(tmp_path), **extra},
+        )
+        assert result.returncode != 0 and not result.stdout
+        assert result.stderr == "Git publication refused: credential check failed\n"

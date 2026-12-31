@@ -32,7 +32,7 @@ from preloop.agents.docker_lifecycle import (
 )
 from preloop.services.upstream_identity import instance_id
 from preloop.agents.docker_workspace import own_workspace
-from preloop.agents.git_output_guard import git_output_guard
+from preloop.agents.git_output_guard import GUARD_SECRET, git_output_guard
 from preloop.agents.resources import docker_memory_bytes
 from preloop.services.native_result import (
     NATIVE_RESULT_BUNDLE_PATH,
@@ -5264,12 +5264,15 @@ class ContainerAgentExecutor(AgentExecutor):
         Returns an empty dict when the flow clones nothing or has no token.
         """
 
+        env = {}
+        if GUARD_SECRET in execution_context:
+            env[GUARD_SECRET] = execution_context[GUARD_SECRET]
         if execution_context.get(SETUP_CONTEXT_KEY):
-            return {}
+            return env
         credentials: Dict[int, GitCredential] = (
             execution_context.get(self.GIT_CREDENTIALS_CONTEXT_KEY) or {}
         )
-        env = dict(execution_context.get("_publication_refresh_env") or {})
+        env.update(execution_context.get("_publication_refresh_env") or {})
         env.update(
             build_credential_env(credentials[index] for index in sorted(credentials))
         )

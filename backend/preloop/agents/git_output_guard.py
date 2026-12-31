@@ -1,8 +1,9 @@
 """Check Git objects for execution credentials before publication."""
 
-import hashlib
+import hmac
 import inspect
 import json
+import secrets
 from typing import Any
 
 from preloop.utils.execution_credentials import (
@@ -10,6 +11,9 @@ from preloop.utils.execution_credentials import (
     credential_values,
     matching_prefix,
 )
+
+
+GUARD_SECRET = "PRELOOP_GIT_GUARD_SECRET"
 
 
 def git_output_guard(context: dict[str, Any], target: str = "") -> str:
@@ -34,8 +38,15 @@ def git_output_guard(context: dict[str, Any], target: str = "") -> str:
             )
         }
     )
+    # Keep the one-time HMAC key in the launch environment, separate from
+    # the script. All checkouts in one launch share the same key.
+    key = b""
+    key_check = ""
+    if values:
+        key = bytes.fromhex(context.setdefault(GUARD_SECRET, secrets.token_hex(32)))
+        key_check = hmac.digest(key, b"git-output", "sha256").hex()
     fingerprints = [
-        (matching_prefix(raw), len(raw), hashlib.sha256(raw).hexdigest())
+        (matching_prefix(raw), len(raw), hmac.digest(key, raw, "sha256").hex())
         for raw in sorted(
             {v.encode() for value in values for v in (value, json.dumps(value)[1:-1])}
         )
@@ -51,20 +62,24 @@ def git_output_guard(context: dict[str, Any], target: str = "") -> str:
         f"_SECRET_NAME = re.compile({_SECRET_NAME.pattern!r}, {_SECRET_NAME.flags})\n"
         + inspect.getsource(credential_values)
         + "\n"
+        + f"GUARD_SECRET = {GUARD_SECRET!r}\n"
         + inspect.getsource(_check_objects)
-        + f"\nprint(_check_objects({fingerprints!r}, {target!r}))\n"
+        + f"\nprint(_check_objects({fingerprints!r}, {target!r}, {key_check!r}))\n"
         + "PRELOOP_CHECK_GIT\n) || { "
         "echo 'Git publication refused: credential check failed' >&2; exit 1; }\n"
         '[ -n "$_pl_checked_head" ] || exit 1\n'
     )
 
 
-def _check_objects(fingerprints: list[tuple[str, int, str]], target: str) -> str:
+def _check_objects(
+    fingerprints: list[tuple[str, int, str]], target: str, key_check: str
+) -> str:
     """Scan all local objects reachable from the revision being published.
 
     Args:
         fingerprints: Prefix, byte count and digest of each launch secret.
         target: Expected local branch, if pushing by name.
+        key_check: HMAC to detect a missing or replaced launch key.
 
     Returns:
         Inspected commit ID for a final check after verification.
@@ -72,13 +87,20 @@ def _check_objects(fingerprints: list[tuple[str, int, str]], target: str) -> str
     Raises:
         SystemExit: A credential matched or the object stream was incomplete.
     """
-    import hashlib
+    import hmac
     import os
     import re
     import subprocess
     import tempfile
 
     git = ["git", "--no-replace-objects"]
+    key = b""
+    if fingerprints:
+        key = bytes.fromhex(os.environ[GUARD_SECRET])
+        if not hmac.compare_digest(
+            hmac.digest(key, b"git-output", "sha256").hex(), key_check
+        ):
+            raise SystemExit(1)
     secrets = {value.encode() for value in credential_values(os.environ)}
     # A restored checkout can contain a previous execution's runtime key.
     # CRUDApiKey.create_runtime_key uses token_urlsafe(32) after flow_.
@@ -110,7 +132,9 @@ def _check_objects(fingerprints: list[tuple[str, int, str]], target: str) -> str
         for prefix, length, digest in checks:
             i = data.find(prefix)
             while i >= 0:
-                if hashlib.sha256(data[i : i + length]).hexdigest() == digest:
+                if hmac.compare_digest(
+                    hmac.digest(key, data[i : i + length], "sha256").hex(), digest
+                ):
                     raise SystemExit(1)
                 i = data.find(prefix, i + 1)
 
