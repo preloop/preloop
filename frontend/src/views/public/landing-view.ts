@@ -1642,10 +1642,22 @@ export class LandingView extends LitElement {
         </div>
         <div class="case-grid">
           ${cases.map(
-            ({ label, title, href }) => html`
+            ({ label, title, href, preview }) => html`
               <a href=${href}>
                 <span>${label} <span aria-hidden="true">↗</span></span>
                 ${title}
+                ${
+                  preview
+                    ? html`<img
+                        src=${preview}
+                        alt=""
+                        width="640"
+                        height="360"
+                        loading="lazy"
+                        decoding="async"
+                      />`
+                    : ''
+                }
               </a>
             `
           )}

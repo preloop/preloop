@@ -1703,6 +1703,8 @@ summary.faq-question:hover sl-icon {
   gap: 1rem;
 }
 .case-grid a {
+  display: flex;
+  flex-direction: column;
   padding: 1.25rem;
   border: 1px solid #394652;
   border-radius: 12px;
@@ -1715,6 +1717,15 @@ summary.faq-question:hover sl-icon {
 }
 .case-grid a > span {
   margin-bottom: 1.5rem;
+}
+.case-grid img {
+  width: 100%;
+  height: auto;
+  aspect-ratio: 16 / 9;
+  margin-top: auto;
+  padding-top: 1.25rem;
+  object-fit: cover;
+  object-position: top left;
 }
 .case-grid a:is(:hover, :focus-visible) {
   border-color: #80dfd1;

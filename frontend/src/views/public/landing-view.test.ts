@@ -65,6 +65,35 @@ describe('LandingView', () => {
     delete (window as any).BRAND_CONFIG;
   });
 
+  it('links workflow previews without loading video on the homepage', async () => {
+    fetchStub = stubFetch();
+    (window as any).BRAND_CONFIG = {
+      ...BRAND_CONFIG,
+      use_cases: [
+        { href: '/use-cases', label: 'All use cases' },
+        {
+          href: '/use-cases/fintech',
+          label: 'Fintech',
+          title: 'Review a refund',
+          preview: '/assets/refund.webp',
+        },
+        { href: '/use-cases/testing', label: 'Testing', title: 'Run tests' },
+      ],
+    };
+    const el = await fixture<LandingView>(html`<landing-view></landing-view>`);
+    await el.updateComplete;
+    const grid = el.shadowRoot!.querySelector('.case-grid')!;
+    expect(grid.querySelectorAll('a')).to.have.length(2);
+    expect(grid.querySelectorAll('img')).to.have.length(1);
+    const preview = grid.querySelector('img')!;
+    expect(preview.getAttribute('src')).to.equal('/assets/refund.webp');
+    expect(preview.closest('a')?.getAttribute('href')).to.equal(
+      '/use-cases/fintech'
+    );
+    expect(preview.loading).to.equal('lazy');
+    expect(grid.querySelector('video')).not.to.exist;
+  });
+
   it('keeps slotted hero marketing copy in the light DOM (crawlable)', async () => {
     fetchStub = stubFetch();
     const el = (await fixture(html`
