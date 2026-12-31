@@ -44,21 +44,26 @@ describe('Email-first SSO sign-in', () => {
       });
     });
   });
-  afterEach(() => {
+  afterEach(async () => {
+    // Disconnect clears the SSO route and can schedule one last render.
+    element?.remove();
+    await element?.updateComplete;
     window.history.replaceState({}, '', '/');
     sinon.restore();
     invalidateApiCaches();
     localStorage.clear();
     delete (window as any).BRAND_CONFIG;
   });
-  async function mount() {
+  async function mount(
+    selector = enabled ? '#sso-email' : '#password'
+  ): Promise<ShadowRoot> {
     element = await fixture<LoginView>(html`<login-view></login-view>`);
     await waitUntil(() => fetchStub.called);
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    await element.updateComplete;
-    return element.shadowRoot!;
+    const root = element.shadowRoot!;
+    await waitUntil(() => root.querySelector(selector));
+    return root;
   }
-  async function discover(email = 'person@example.com') {
+  async function discover(email = 'person@example.com'): Promise<void> {
     const input =
       element.shadowRoot!.querySelector<HTMLInputElement>('[name=email]')!;
     input.value = email;
@@ -72,8 +77,11 @@ describe('Email-first SSO sign-in', () => {
         .getCalls()
         .some((call) => String(call.args[0]).endsWith('/sso/discover'))
     );
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    await element.updateComplete;
+    await waitUntil(() =>
+      element.shadowRoot!.querySelector(
+        '#continue-sso, #password, [role=alert]'
+      )
+    );
   }
   const lookup = '/api/v1/auth/sso/google';
   const start = '/api/v1/auth/sso/11111111-2222-4333-8444-555555555555/start';
@@ -111,7 +119,7 @@ describe('Email-first SSO sign-in', () => {
     const pending = new Promise<Response>((resolve) => (finish = resolve));
     fetchStub.withArgs(sinon.match(/\/features$/)).returns(pending);
     fetchStub.withArgs(lookup).resolves(Response.json({ sso_url: start }));
-    const root = await mount();
+    const root = await mount('#username');
     const username = root.querySelector('#username')!;
     username.dispatchEvent(new CustomEvent('sl-input', { bubbles: true }));
     finish(Response.json({ features: { sso_login: true }, plugins: [] }));
@@ -128,7 +136,7 @@ describe('Email-first SSO sign-in', () => {
     const google = fetchStub.withArgs(lookup);
     google.onFirstCall().returns(pending);
     google.onSecondCall().resolves(Response.json({ sso_url: null }));
-    const root = await mount();
+    const root = await mount('[role=status]');
     expect(root.querySelector('#sso-email')).to.be.null;
     const parent = element.parentElement!;
     element.remove();
@@ -179,6 +187,7 @@ describe('Email-first SSO sign-in', () => {
         .getCalls()
         .some((call) => String(call.args[0]).endsWith('/auth/token/json'))
     );
+    await waitUntil(() => root.querySelector('[role=alert]'));
     const call = fetchStub
       .getCalls()
       .find((call) => String(call.args[0]).endsWith('/auth/token/json'))!;

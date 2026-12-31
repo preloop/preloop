@@ -214,8 +214,7 @@ describe('Classic Tools → Connect an agent', () => {
     const hidden = oneEvent(modal, 'sl-after-hide');
     await sendKeys({ press: 'Escape' });
     await hidden;
-    await nextFrame();
-    await nextFrame();
+    await waitUntil(() => root.activeElement === connect);
     expect(dialog.open).to.be.false;
     expect(root.activeElement).to.equal(connect);
     expect(connect.shadowRoot!.activeElement?.localName).to.equal('button');
