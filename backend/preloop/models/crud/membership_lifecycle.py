@@ -242,17 +242,24 @@ def require_active_membership(
     authentication result obtained before offboarding is not issuance
     authority. Person suspension is enforced at authentication, not here.
 
+    NO KEY UPDATE still excludes offboarding, reactivation and other issuers,
+    but allows usage and activity rows that refer to the account or member.
+    A stronger lock here deadlocks with telemetry when the caller already
+    holds the account through ``crud_account.lock_for_update``.
+
     Raises:
         ValueError: The account is missing or inactive, or the membership is
             missing, belongs to another account, or is inactive.
     """
     account = db.scalar(
-        select(models.Account).where(models.Account.id == account_id).with_for_update()
+        select(models.Account)
+        .where(models.Account.id == account_id)
+        .with_for_update(key_share=True)
     )
     user = db.scalar(
         select(models.User)
         .where(models.User.id == user_id, models.User.account_id == account_id)
-        .with_for_update()
+        .with_for_update(key_share=True)
         .execution_options(populate_existing=True)
     )
     if account is None or not account.is_active or user is None:
