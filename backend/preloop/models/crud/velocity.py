@@ -32,6 +32,7 @@ def issues(
         .filter(
             p.id == project_id,
             t.tracker_type == "linear",
+            i.status != "removed",
             or_(
                 i.closed_at.is_(None),
                 i.closed_at >= end.replace(tzinfo=None) - timedelta(days=365),

@@ -25,6 +25,7 @@ from preloop.services.ci_health.transport import (
 from preloop.services.flow_pr_binding import normalize_pr_url
 from preloop.sync.exceptions import TrackerError
 
+Section = Literal["all", "activity", "ci"]
 Grouping = Literal["codebase", "team", "repository", "person"]
 Row = dict[str, Any]
 WEEK = timedelta(days=7)
@@ -115,20 +116,20 @@ def _week(
         "unlinked": [],
         "times": {},
     }
-    for uid, issue in issues.items():
+    for issue_id, issue in issues.items():
         created = _date(issue.get("createdAt"))
         completed = _date(issue.get("completedAt"))
         canceled = _date(issue.get("canceledAt"))
         if inside(created):
-            week["opened"].append(uid)
+            week["opened"].append(issue_id)
         if inside(completed):
-            week["closed"].append(uid)
+            week["closed"].append(issue_id)
         if (
             created
             and created < end
             and not (completed and completed < end or canceled and canceled < end)
         ):
-            week["open"].append(uid)
+            week["open"].append(issue_id)
     samples: dict[str, list[Row]] = {
         k: [] for k in ("total", "start", "development", "review")
     }
@@ -180,6 +181,7 @@ def _week(
             {"url": r.url, "label": f"{repo} · {r.workflow} · {r.conclusion}"}
             for repo, r in scoped
         ]
+        totals["covered"] = sum(r.jobs_complete for r in active)
         totals["queue_n"] = sum(
             j.queue_seconds is not None for r in active for j in r.jobs
         )
@@ -269,6 +271,8 @@ async def collect(
     end: datetime,
     group: Grouping,
     repository: str | None = None,
+    *,
+    section: Section = "all",
 ) -> Row:
     """Read selected projects and use the CI health adapters without fetching logs."""
     from preloop.api.common import get_tracker_client
@@ -283,7 +287,7 @@ async def collect(
         if not permitted(db, user, "view_projects", project):
             continue
         kind = project.organization.tracker.tracker_type
-        if kind == "linear":
+        if kind == "linear" and section != "ci":
             if not permitted(db, user, "view_issues", project):
                 continue
             rows = velocity.issues(db, account_id, project.id, end)
@@ -303,7 +307,7 @@ async def collect(
                 targets.append((repo, project.organization_id, project.id))
     if repository and len(targets) != 1:
         raise HTTPException(404, "Repository unavailable or ambiguous.")
-    if not tickets:
+    if not tickets and section != "ci":
         warnings.append(
             "No synced Linear issues in scope. Issue counts are unavailable."
         )
@@ -315,7 +319,8 @@ async def collect(
     budget = Budget(max_requests=500)
     loaded = 0
     names = Counter(repo.casefold() for repo, _, _ in targets)
-    deadline = asyncio.get_running_loop().time() + 75
+    include_ci = group in {"codebase", "repository"}
+    deadline = asyncio.get_running_loop().time() + (45 if section == "ci" else 75)
     for repo, org_id, pid in targets:
         if names[repo.casefold()] > 1:
             warnings.append(f"Skipped ambiguous repository path {repo}.")
@@ -324,6 +329,20 @@ async def collect(
             warnings.append(
                 "Report time limit reached. Some repositories were skipped."
             )
+            if section == "ci":
+                count = sum(len(items) for items in runs.values())
+                warnings.append(
+                    f"CI coverage is partial across repositories. Listed {count} runs."
+                )
+            break
+        runs[repo] = []
+        if section == "ci" and not include_ci:
+            continue
+        if section == "ci" and budget.stopped:
+            count = sum(len(items) for items in runs.values())
+            warnings.append(
+                f"CI coverage is partial. Listed {count} runs before reaching the request limit."
+            )
             break
         try:
             client = await get_tracker_client(org_id, pid, db, user, request_timeout=10)
@@ -331,28 +350,43 @@ async def collect(
         except (HTTPException, TrackerError, httpx.HTTPError, TimeoutError, ValueError):
             warnings.append(f"{repo} tracker is unavailable.")
             continue
-        runs[repo] = []
-        try:
-            rows, partial = await asyncio.wait_for(
-                read_pulls(client, repo, since, end), 30
-            )
-            loaded += 1
-            pulls.update({r["url"]: r for r in rows})
-            if partial:
-                warnings.append(f"{repo} reached the pull request page limit.")
-        except (HTTPException, TrackerError, httpx.HTTPError, TimeoutError, ValueError):
-            warnings.append(f"{repo} pull request collection failed.")
-        if group not in {"codebase", "repository"}:
+        if section != "ci":
+            try:
+                rows, partial = await asyncio.wait_for(
+                    read_pulls(client, repo, since, end), 30
+                )
+                loaded += 1
+                pulls.update({r["url"]: r for r in rows})
+                if partial:
+                    warnings.append(f"{repo} reached the pull request page limit.")
+            except (
+                HTTPException,
+                TrackerError,
+                httpx.HTTPError,
+                TimeoutError,
+                ValueError,
+            ):
+                warnings.append(f"{repo} pull request collection failed.")
+        if not include_ci or section == "activity":
             continue
         adapter = _adapter(client, budget)
         if adapter:
             try:
-                scan = await asyncio.wait_for(
-                    adapter.scan(repo, since, max_runs=500, branches=()), 45
+                scan = await adapter.scan(
+                    repo,
+                    since,
+                    max_runs=500,
+                    branches=(),
+                    until=end,
+                    deadline=min(deadline, asyncio.get_running_loop().time() + 45),
                 )
                 runs[repo] = [run for run in scan.runs if since <= run.created_at < end]
                 if scan.partial:
-                    warnings.append(f"{repo} CI coverage is partial.")
+                    covered = sum(run.jobs_complete for run in runs[repo])
+                    warnings.append(
+                        f"{repo} CI coverage is partial. Jobs loaded for "
+                        f"{covered} of {len(runs[repo])} listed runs."
+                    )
             except (BudgetExhaustedError, ProviderError, httpx.HTTPError, TimeoutError):
                 warnings.append(f"{repo} CI is unavailable.")
     return {
@@ -368,4 +402,5 @@ async def collect(
         "has_issues": bool(tickets),
         "has_forge": loaded > 0,
         "has_ci": any(runs.values()),
+        "ci_available": bool(targets) and include_ci,
     }

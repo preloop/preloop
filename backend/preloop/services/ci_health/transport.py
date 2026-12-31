@@ -10,6 +10,8 @@ with a byte cap and keep the tail, where test summaries are printed.
 from __future__ import annotations
 
 from collections import OrderedDict
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Generic, Hashable, Optional, TypeVar
 
@@ -142,11 +144,30 @@ class HttpTransport:
         self._headers = headers
         self.budget = budget
         self._client = client
+        self._shared = False
+
+    @asynccontextmanager
+    async def pooled(self) -> AsyncIterator[None]:
+        """Reuse connections within one report, leaving injected clients alone."""
+        original = self._client
+        self._client = original or httpx.AsyncClient(timeout=REQUEST_TIMEOUT_SECONDS)
+        self._shared = True
+        try:
+            yield
+        finally:
+            client, self._client = self._client, original
+            self._shared = False
+            if original is None:
+                await client.aclose()
 
     async def _send(
         self, path: str, params: Optional[dict[str, Any]], *, stream_text: bool
     ) -> Response:
         self.budget.take()
+        # Concurrent jobs can start before a previous response updates the
+        # remaining quota. Reserve each request before the first await.
+        if self._shared and self.budget.remaining is not None:
+            self.budget.remaining -= 1
         url = path if path.startswith("http") else f"{self.base_url}{path}"
         headers = await self._headers()
         client = self._client or httpx.AsyncClient(timeout=REQUEST_TIMEOUT_SECONDS)

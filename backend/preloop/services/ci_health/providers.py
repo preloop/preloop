@@ -8,9 +8,12 @@ process and a later call (the flow's next tick) only fetches new runs.
 
 from __future__ import annotations
 
-from datetime import datetime
+import asyncio
+from datetime import datetime, timedelta
 from typing import Any, Optional, Protocol, Sequence
 from urllib.parse import quote
+
+from preloop.sync.exceptions import TrackerError
 
 from . import signatures as sig
 from .models import (
@@ -27,6 +30,7 @@ from .models import (
 from .transport import BudgetExhaustedError, HttpTransport, LruCache, ProviderError
 
 PAGE_SIZE = 100
+WINDOW_JOB_READERS = 6
 #: Job pages read per run (1000 jobs); a run beyond it is read in part.
 MAX_JOB_PAGES = 10
 JOB_CACHE: LruCache[tuple[str, str, str, str, int], list[CiJob]] = LruCache(5000)
@@ -63,6 +67,8 @@ class CiProvider(Protocol):
         *,
         max_runs: int,
         branches: Sequence[str],
+        until: datetime | None = None,
+        deadline: float | None = None,
     ) -> RepositoryScan:
         """List runs created since ``since`` with their jobs."""
         ...
@@ -116,6 +122,21 @@ class GitHubActions:
             raise ProviderError(response.status, f"GET {path} -> {response.status}")
         return response.body
 
+    def _run(self, raw: dict[str, Any], since: datetime) -> CiRun:
+        """Normalize one listed run for both health and weekly reports."""
+        return CiRun(
+            id=str(raw.get("id")),
+            workflow=str(raw.get("name") or raw.get("path") or "workflow"),
+            branch=str(raw.get("head_branch") or ""),
+            event=str(raw.get("event") or ""),
+            head_sha=str(raw.get("head_sha") or ""),
+            conclusion=self.conclusion(raw.get("status"), raw.get("conclusion")),
+            created_at=parse_time(raw.get("created_at")) or since,
+            updated_at=parse_time(raw.get("updated_at")) or since,
+            attempt=int(raw.get("run_attempt") or 1),
+            url=str(raw.get("html_url") or ""),
+        )
+
     async def scan(
         self,
         repository: str,
@@ -123,8 +144,14 @@ class GitHubActions:
         *,
         max_runs: int,
         branches: Sequence[str],
+        until: datetime | None = None,
+        deadline: float | None = None,
     ) -> RepositoryScan:
         """List workflow runs created since ``since``, newest first, with jobs."""
+        if until is not None:
+            return await _window_scan(
+                self, repository, since, until, max_runs, branches, deadline
+            )
         scan = RepositoryScan(repository, self.name, None, [])
         repo = quote(repository, safe="/")
         try:
@@ -146,20 +173,7 @@ class GitHubActions:
             else:
                 scan.partial, scan.partial_reason = True, "max_runs"
             for raw in raw_runs[:max_runs]:
-                run = CiRun(
-                    id=str(raw.get("id")),
-                    workflow=str(raw.get("name") or raw.get("path") or "workflow"),
-                    branch=str(raw.get("head_branch") or ""),
-                    event=str(raw.get("event") or ""),
-                    head_sha=str(raw.get("head_sha") or ""),
-                    conclusion=self.conclusion(
-                        raw.get("status"), raw.get("conclusion")
-                    ),
-                    created_at=parse_time(raw.get("created_at")) or since,
-                    updated_at=parse_time(raw.get("updated_at")) or since,
-                    attempt=int(raw.get("run_attempt") or 1),
-                    url=str(raw.get("html_url") or ""),
-                )
+                run = self._run(raw, since)
                 if _keep_branch(run.branch, branches):
                     scan.runs.append(run)
             for run in scan.runs:
@@ -283,6 +297,22 @@ class GitLabCi:
             raise ProviderError(response.status, f"GET {path} -> {response.status}")
         return response.body
 
+    def _run(self, raw: dict[str, Any], since: datetime) -> CiRun:
+        """Normalize one listed run for both health and weekly reports."""
+        return CiRun(
+            id=str(raw.get("id")),
+            workflow=str(raw.get("name") or raw.get("source") or "pipeline"),
+            branch=str(raw.get("ref") or ""),
+            event=str(raw.get("source") or ""),
+            head_sha=str(raw.get("sha") or ""),
+            conclusion=self.conclusion(raw.get("status")),
+            created_at=parse_time(raw.get("created_at")) or since,
+            updated_at=parse_time(raw.get("updated_at"))
+            or parse_time(raw.get("created_at"))
+            or since,
+            url=str(raw.get("web_url") or ""),
+        )
+
     async def scan(
         self,
         repository: str,
@@ -290,8 +320,14 @@ class GitLabCi:
         *,
         max_runs: int,
         branches: Sequence[str],
+        until: datetime | None = None,
+        deadline: float | None = None,
     ) -> RepositoryScan:
         """List pipelines updated since ``since``, newest first, with jobs."""
+        if until is not None:
+            return await _window_scan(
+                self, repository, since, until, max_runs, branches, deadline
+            )
         scan = RepositoryScan(repository, self.name, None, [])
         project = quote(repository, safe="")
         try:
@@ -322,17 +358,7 @@ class GitLabCi:
                 created = parse_time(raw.get("created_at")) or since
                 if created < since:
                     continue
-                run = CiRun(
-                    id=str(raw.get("id")),
-                    workflow=str(raw.get("name") or raw.get("source") or "pipeline"),
-                    branch=str(raw.get("ref") or ""),
-                    event=str(raw.get("source") or ""),
-                    head_sha=str(raw.get("sha") or ""),
-                    conclusion=self.conclusion(raw.get("status")),
-                    created_at=created,
-                    updated_at=parse_time(raw.get("updated_at")) or created,
-                    url=str(raw.get("web_url") or ""),
-                )
+                run = self._run(raw, since)
                 if _keep_branch(run.branch, branches):
                     scan.runs.append(run)
             for run in scan.runs:
@@ -449,3 +475,97 @@ class GitLabCi:
                 found.add(sig.Signature("junit", test, str(case.get("status"))))
         FINDINGS_CACHE.put(key, found)
         return found
+
+
+async def _window_scan(
+    provider: GitHubActions | GitLabCi,
+    repository: str,
+    since: datetime,
+    until: datetime,
+    max_runs: int,
+    branches: Sequence[str],
+    deadline: float | None,
+) -> RepositoryScan:
+    """Collect a half-open creation window with a shared deadline and budget.
+
+    Keep each page as it arrives. Job readers share the ordered list and the
+    transport budget. An interrupted read leaves the listed run available
+    for success rates without treating its missing jobs as measured data.
+    """
+    github = isinstance(provider, GitHubActions)
+    repo = quote(repository, safe="/" if github else "")
+    start = since.strftime("%Y-%m-%dT%H:%M:%SZ")
+    if github:
+        path = f"/repos/{repo}/actions/runs"
+        # GitHub's range includes both endpoints at whole-second precision.
+        last = (until - timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        params = {"created": f"{start}..{last}"}
+    else:
+        path = f"/projects/{repo}/pipelines"
+        params = {
+            "created_after": start,
+            "created_before": until.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "order_by": "id",
+            "sort": "desc",
+        }
+    scan = RepositoryScan(repository, provider.name, None, [])
+    budget = provider.transport.budget
+
+    async def read_jobs() -> None:
+        """Take one run at a time, stopping promptly when quota is exhausted."""
+        for run in pending:
+            if budget.stopped:
+                scan.partial, scan.partial_reason = True, budget.stopped
+                return
+            try:
+                await provider._jobs(repo, run)
+            except BudgetExhaustedError as exc:
+                scan.partial, scan.partial_reason = True, exc.reason
+                return
+            except (ProviderError, TrackerError, TimeoutError):
+                scan.partial, scan.partial_reason = True, "job_error"
+                return
+
+    try:
+        async with asyncio.timeout_at(deadline), provider.transport.pooled():
+            page = 1
+            while True:
+                body = await provider._get(
+                    path, {**params, "per_page": PAGE_SIZE, "page": page}
+                )
+                batch = (
+                    body.get("workflow_runs")
+                    if github and isinstance(body, dict)
+                    else body
+                )
+                if not isinstance(batch, list):
+                    raise ProviderError(0, "Invalid CI listing")
+                for raw in batch:
+                    created = parse_time(raw.get("created_at"))
+                    if created and since <= created < until:
+                        run = provider._run(raw, since)
+                        if _keep_branch(run.branch, branches):
+                            scan.runs.append(run)
+                    if len(scan.runs) > max_runs:
+                        break
+                if len(scan.runs) > max_runs or (
+                    len(scan.runs) == max_runs and len(batch) == PAGE_SIZE
+                ):
+                    del scan.runs[max_runs:]
+                    scan.partial, scan.partial_reason = True, "max_runs"
+                    break
+                if len(batch) < PAGE_SIZE:
+                    break
+                page += 1
+            pending = iter(scan.runs)
+            async with asyncio.TaskGroup() as readers:
+                for _ in range(min(WINDOW_JOB_READERS, len(scan.runs))):
+                    readers.create_task(read_jobs())
+    except TimeoutError:
+        scan.partial, scan.partial_reason = True, "timeout"
+    except BudgetExhaustedError as exc:
+        scan.partial, scan.partial_reason = True, exc.reason
+    except (ProviderError, TrackerError):
+        scan.partial, scan.partial_reason = True, "provider_error"
+    scan.requests, scan.rate_limit_remaining = budget.used, budget.remaining
+    return scan

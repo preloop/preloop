@@ -673,7 +673,13 @@ Links support the latest week and the prior twelve weekly boundaries.
 
 The report looks up open issues and issues closed within a year before the
 selected week end. It stops above 10,000 candidates in one Linear project.
-Forge reads are bounded to 1,000 updated PRs and 500 CI runs per repository
-with a shared CI request budget. Check coverage warnings before comparing
-partial results. An old link, missing permission or interrupted sync can
-leave a PR unlinked.
+Issues marked removed after a full Linear sync leave the backlog without
+counting as completed. An old link, missing permission or interrupted sync
+can leave a PR unlinked.
+
+Issue and pull request metrics appear first. CI loads separately for runs
+created during the two displayed weeks. Each repository contributes up to
+1,000 updated PRs and 500 CI runs. Repositories share a CI request budget.
+If time or requests run out, the report keeps the runs already listed and
+shows how many have job data. Check that coverage before comparing job
+durations, flaky jobs or runner minutes.

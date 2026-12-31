@@ -132,6 +132,7 @@ def set_person_grouping(
 @router.get("/velocity")
 def weekly_velocity(
     group: velocity.Grouping = "codebase",
+    section: velocity.Section = "all",
     week_end: date | None = None,
     repository: str | None = Query(None, max_length=512),
     user: models.User = Depends(report_reader),
@@ -156,7 +157,9 @@ def weekly_velocity(
         raise HTTPException(422, "Choose a Monday within the past twelve weeks.")
     end = datetime.combine(stop, datetime.min.time(), UTC)
     owner = is_owner(db, account, user)
-    data = run_async(velocity.collect(db, user, end, group, repository))
+    data = run_async(
+        velocity.collect(db, user, end, group, repository, section=section)
+    )
     enabled = people_enabled(db, user.account_id)
     if group == "person" and not enabled:
         raise HTTPException(403, "Person grouping is off.")

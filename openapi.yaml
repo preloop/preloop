@@ -37625,6 +37625,17 @@ paths:
           type: string
           default: codebase
           title: Group
+      - name: section
+        in: query
+        required: false
+        schema:
+          enum:
+          - all
+          - activity
+          - ci
+          type: string
+          default: all
+          title: Section
       - name: week_end
         in: query
         required: false

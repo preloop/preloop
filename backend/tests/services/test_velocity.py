@@ -149,12 +149,25 @@ def test_account_and_scope(db_session: Session, test_user: models.User) -> None:
             meta_data={"linear": ticket("API-1")},
         )
     )
+    db.add(
+        models.Issue(
+            project_id=project.id,
+            tracker_id=tracker.id,
+            external_id="two",
+            key="API-2",
+            title="Removed",
+            status="removed",
+            meta_data={"linear": ticket("API-2")},
+        )
+    )
     db.flush()
     account = test_user.account_id
     foreign = uuid4()
     assert [p.id for p in velocity.projects(db, account)] == [project.id]
     assert not velocity.projects(db, foreign)
-    assert velocity.issues(db, account, project.id, END)[0]["key"] == "API-1"
+    assert [i["key"] for i in velocity.issues(db, account, project.id, END)] == [
+        "API-1"
+    ]
     assert not velocity.issues(db, foreign, project.id, END)
     project.is_active = False
     db.flush()
@@ -175,6 +188,7 @@ def test_person_opt_in(
     path = "/api/v1/delivery-reports/velocity"
     assert client.get(path + "?group=person").status_code == 403
     account = crud_account.get(db_session, id=test_user.account_id)
+    assert account is not None
     account.primary_user_id = test_user.id
     db_session.flush()
     assert client.put(path + "/people", json={"enabled": True}).status_code == 200
@@ -313,3 +327,78 @@ async def test_scoped_collection(
     assert sum(len(g["issues"]) for g in groups) == int(unique)
     assert data["has_issues"]
     assert not data["has_ci"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("group", ["codebase", "repository", "team", "person"])
+async def test_separate_ci_collection(
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+    group: Grouping,
+) -> None:
+    """Load activity without CI, retaining partial jobs on the follow-up."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+
+    from preloop.services.ci_health.models import CiRun
+    from preloop.services.velocity import collect
+
+    projects = [
+        SimpleNamespace(
+            id=uuid4(),
+            slug="example/api",
+            organization_id=uuid4(),
+            organization=SimpleNamespace(tracker=SimpleNamespace(tracker_type=kind)),
+        )
+        for kind in ("linear", "github")
+    ]
+    monkeypatch.setattr(velocity, "projects", lambda *_: projects)
+    issues = Mock(return_value=[ticket("API-1")])
+    monkeypatch.setattr(velocity, "issues", issues)
+    monkeypatch.setattr("preloop.services.delivery_schedule.permitted", lambda *_: True)
+    client = SimpleNamespace(
+        tracker_type="github",
+        list_pull_requests=AsyncMock(
+            return_value={"items": [pull(1)], "has_more": False}
+        ),
+    )
+    monkeypatch.setattr(
+        "preloop.api.common.get_tracker_client", AsyncMock(return_value=client)
+    )
+    then = END - timedelta(days=1)
+    runs = [
+        CiRun(
+            str(i),
+            "Build",
+            "main",
+            "push",
+            "abc",
+            "success",
+            then,
+            then,
+            jobs_complete=i == 0,
+        )
+        for i in range(2)
+    ]
+    scan = AsyncMock(return_value=SimpleNamespace(runs=runs, partial=True))
+    monkeypatch.setattr(
+        "preloop.services.ci_health.tool._adapter",
+        lambda *_: SimpleNamespace(scan=scan),
+    )
+    first = await collect(db_session, test_user, END, group, section="activity")
+    scan.assert_not_awaited()
+    assert first["has_forge"] and first["has_issues"]
+    assert first["ci_available"] == (group in {"codebase", "repository"})
+    second = await collect(db_session, test_user, END, group, section="ci")
+    issues.assert_called_once()
+    client.list_pull_requests.assert_awaited_once()
+    if not first["ci_available"]:
+        scan.assert_not_awaited()
+        return
+    scan.assert_awaited_once()
+    assert scan.await_args is not None
+    assert scan.await_args.kwargs["until"] == END
+    assert second["groups"][0]["name"] == first["groups"][0]["name"]
+    assert second["groups"][0]["weeks"][0]["ci"]["covered"] == 1
+    assert any("1 of 2 listed runs" in warning for warning in second["warnings"])

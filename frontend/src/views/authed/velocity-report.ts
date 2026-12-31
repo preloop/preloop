@@ -29,6 +29,7 @@ interface Week {
     runs: number;
     jobs: number;
     decided: number;
+    covered: number;
     success_rate: number | null;
     queue_n: number;
     wall_n: number;
@@ -55,6 +56,7 @@ interface Report {
   has_issues: boolean;
   has_forge: boolean;
   has_ci: boolean;
+  ci_available: boolean;
 }
 interface Cell {
   value: string;
@@ -162,12 +164,14 @@ function metrics(report: Report, showCi: boolean): Metric[] {
             };
           if (label === 'Flaky jobs')
             return {
-              value: String(c.flaky.length),
+              value: c.covered ? String(c.flaky.length) : 'No job data',
+              coverage: `${c.covered} of ${c.runs} runs`,
               rows: [...c.flaky.map((label) => ({ label })), ...rows],
             };
           if (label === 'Runner minutes')
             return {
               value: c.jobs ? String(c.runner_minutes) : 'No job data',
+              coverage: `${c.covered} of ${c.runs} runs`,
               rows,
             };
           const q = label === 'Queue time',
@@ -192,6 +196,7 @@ function metrics(report: Report, showCi: boolean): Metric[] {
 export class VelocityReport extends LitElement {
   @state() private report?: Report;
   @state() private error = '';
+  @state() private loadingCi = false;
   @state() private group = 'codebase';
   private request?: AbortController;
   private params = new URLSearchParams(location.search);
@@ -302,6 +307,7 @@ export class VelocityReport extends LitElement {
     this.request?.abort();
     const request = (this.request = new AbortController());
     this.report = undefined;
+    this.loadingCi = false;
     this.error = '';
     try {
       if (setting !== undefined) {
@@ -314,11 +320,54 @@ export class VelocityReport extends LitElement {
         if (!res.ok) throw Error('Could not update person grouping.');
         this.group = 'codebase';
       }
-      const query = new URLSearchParams({ group: this.group });
+      const query = new URLSearchParams({
+        group: this.group,
+        section: 'activity',
+      });
       if (this.end) query.set('week_end', this.end);
       if (this.repo) query.set('repository', this.repo);
       const data = await recordRead<Report>(PATH + '?' + query, request.signal);
-      if (!request.signal.aborted) this.report = data;
+      if (request.signal.aborted) return;
+      this.report = data;
+      if (data.ci_available) {
+        this.loadingCi = true;
+        query.set('week_end', data.end);
+        query.set('section', 'ci');
+        try {
+          const ci = await recordRead<Report>(
+            PATH + '?' + query,
+            request.signal
+          );
+          if (request.signal.aborted) return;
+          const byGroup = new Map(
+            ci.groups.map((group) => [group.name, group])
+          );
+          this.report = {
+            ...data,
+            has_ci: ci.has_ci,
+            warnings: [...new Set([...data.warnings, ...ci.warnings])],
+            groups: data.groups.map((group) => {
+              const weeks = byGroup.get(group.name)?.weeks;
+              return {
+                ...group,
+                weeks: group.weeks.map((week) => ({
+                  ...week,
+                  ci: weeks?.find((candidate) => candidate.from === week.from)
+                    ?.ci,
+                })),
+              };
+            }),
+          };
+        } catch {
+          if (!request.signal.aborted)
+            this.report = {
+              ...data,
+              warnings: [...data.warnings, 'CI is unavailable.'],
+            };
+        } finally {
+          if (!request.signal.aborted) this.loadingCi = false;
+        }
+      }
     } catch (error) {
       if (!request.signal.aborted)
         this.error =
@@ -400,7 +449,7 @@ export class VelocityReport extends LitElement {
           Retry latest week
         </button>`;
     if (!data)
-      return html`<p role="status">Reading issues, pull requests and CI…</p>`;
+      return html`<p role="status">Reading issues and pull requests…</p>`;
     const showCi = this.group === 'codebase' || this.group === 'repository';
     const lines = metrics(data, showCi);
     return html`<div class="tools">
@@ -429,6 +478,7 @@ export class VelocityReport extends LitElement {
       </div>
       ${data.people || data.owner ? html`<p class="note">Person means current Linear assignee. This is not a performance score.</p>` : nothing}
       ${this.repo ? html`<p>${this.repo} · <a href="/console/reports/delivery?tab=velocity">All repositories</a></p>` : nothing}
+      ${this.loadingCi ? html`<p role="status">Loading CI for these weeks…</p>` : nothing}
       ${data.warnings.map((w) => html`<p role="status">${w}</p>`)}
       ${!showCi ? html`<p>CI belongs to repositories. Choose Repository or Whole codebase for CI.</p>` : nothing}
       ${this.group === 'repository' || this.repo ? html`<p>Repository volumes include only issues linked to merges in these two weeks.</p>` : nothing}
