@@ -320,7 +320,8 @@ def gitlab_fixture(
     traces: dict[int, Any] | None = None,
     head_pipeline: dict[str, Any] | None = None,
     errors: dict[str, Exception] | None = None,
-    approvals_left: int = 0,
+    discussions_resolved: bool = True,
+    approval_response: dict[str, Any] | None = None,
     required: list[str] | None = None,
 ) -> tuple[FeedbackProvider, list[str]]:
     """One MR on `head` with the pipeline, job and trace reads reconciliation uses."""
@@ -329,7 +330,9 @@ def gitlab_fixture(
         "project_id": 123,
         "sha": "head",
         "state": "opened",
-        "blocking_discussions_resolved": True,
+        "blocking_discussions_resolved": discussions_resolved,
+        "detailed_merge_status": "mergeable",
+        "author": {"id": 19},
     }
     if head_pipeline is not None:
         mr["head_pipeline"] = head_pipeline
@@ -352,7 +355,9 @@ def gitlab_fixture(
         if "/notes?" in path:
             return deepcopy(notes if notes is not None else [])
         if path.endswith("/approvals"):
-            return {"approvals_left": approvals_left}
+            if approval_response is not None:
+                return deepcopy(approval_response)
+            return {"approvals_left": 0, "approvals_required": 0}
         if "/pipelines?" in path:
             return deepcopy(pipelines if pipelines is not None else [])
         if "/jobs?" in path:
@@ -392,6 +397,96 @@ def gitlab_job(job_id: int, **changes: Any) -> dict[str, Any]:
         "pipeline": {"id": 900, "sha": "head", "project_id": 123},
         **changes,
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fields,voters,minimum,reason",
+    [
+        ({"approved": False}, [], None, "independent_review_pending"),
+        ({"approved": True}, [42], None, None),
+        ({"approved": True}, [42, 43], 2, None),
+        ({"approved": True}, [True, -1, "bad"], None, "independent_review_pending"),
+        ({"approved": True}, [42], -1, "review_requirements_unknown"),
+        ({"approved": True}, ["019"], None, "independent_review_pending"),
+        ({"approved": True}, [], 0, "independent_review_pending"),
+        ({"approved": True}, [42, 42], 2, "independent_review_pending"),
+        ({"approved": False}, [42], None, "independent_review_pending"),
+        ({}, [42], None, "review_requirements_unknown"),
+        ({"approved": "true"}, [42], None, "review_requirements_unknown"),
+        (
+            {"approved": True, "approvals_left": None},
+            [42],
+            None,
+            "review_requirements_unknown",
+        ),
+        (
+            {"approved": True, "approvals_left": False},
+            [42],
+            None,
+            "review_requirements_unknown",
+        ),
+        (
+            {"approved": True, "approvals_left": 1},
+            [42],
+            None,
+            "independent_review_pending",
+        ),
+        (
+            {"approved": False, "approvals_left": 0},
+            [42],
+            None,
+            "independent_review_pending",
+        ),
+        ({"approvals_left": 0}, [], None, "review_requirements_unknown"),
+        ({"approvals_left": 0, "approvals_required": 0}, [], None, None),
+        (
+            {"approved": True, "approvals_required": 2},
+            [42],
+            None,
+            "independent_review_pending",
+        ),
+    ],
+)
+async def test_gitlab_review_reason(
+    fields: dict[str, Any], voters: list[Any], minimum: int | None, reason: str | None
+) -> None:
+    """Expose the outstanding gate without parking a thread awaiting a vote."""
+    from preloop.services.flow_feedback import decide
+
+    provider, _ = gitlab_fixture(
+        approval_response={
+            **fields,
+            "approved_by": [{"user": {"id": actor}} for actor in voters],
+        }
+    )
+    thread = provider.thread
+    if minimum is not None:
+        thread.policy["required_approvals"] = minimum
+    now = datetime(2026, 1, 1)
+    thread.expires_at = now + timedelta(days=1)
+    thread.cost = thread.no_progress = thread.turns = 0
+    state = await provider.read()
+    assert state.checks_passed and state.blocked_reason is None
+    assert state.reviews_passed is (reason is None)
+    assert decide(thread, state, [], now=now) == (
+        "waiting" if reason else "ready",
+        reason,
+    )
+    finding = SimpleNamespace(kind="comment", head_sha=state.head_sha)
+    assert decide(thread, state, [finding], now=now) == ("repair", None)
+
+
+@pytest.mark.asyncio
+async def test_gitlab_approval_does_not_clear_discussions() -> None:
+    """An independent vote cannot resolve a blocking discussion."""
+    provider, _ = gitlab_fixture(
+        discussions_resolved=False,
+        approval_response={"approved": True, "approved_by": [{"user": {"id": 42}}]},
+    )
+    state = await provider.read()
+    assert not state.reviews_passed
+    assert state.review_wait_reason == "review_discussions_pending"
 
 
 @pytest.mark.asyncio
@@ -1174,7 +1269,13 @@ async def test_gitlab_close_during_gate_reads_stops_feedback(
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "approved_ids, expected",
-    [([], False), ([17], False), ([17, 17], False), ([17, 18], True)],
+    [
+        ([], False),
+        ([17], False),
+        ([17, 17], False),
+        ([17, 18], True),
+        ([17, 19], False),
+    ],
 )
 async def test_gitlab_configured_approval_minimum_is_enforced(
     approved_ids: list[int], expected: bool

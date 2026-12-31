@@ -111,6 +111,18 @@ describe('InvitationManagementView', () => {
   const originalUrl = location.href;
   afterEach(() => history.replaceState(history.state, '', originalUrl));
 
+  it('opens the invite action from the plan page', async () => {
+    history.replaceState(history.state, '', '?dialog=invite');
+    fetchStub = createFetchStub();
+    const el = await fixture<InvitationManagementView>(
+      html`<invitation-management-view></invitation-management-view>`
+    );
+    await waitUntil(() =>
+      el.shadowRoot!.querySelector('preloop-invite-dialog')
+    );
+    expect(el['isCreateModalOpen']).to.equal(true);
+  });
+
   it('loads Accepted directly and preserves unrelated URL state on tab changes', async () => {
     history.replaceState(history.state, '', '?other=1&tab=accepted#list');
     fetchStub = createFetchStub({

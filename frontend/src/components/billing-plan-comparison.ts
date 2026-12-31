@@ -918,16 +918,26 @@ export class BillingPlanComparison extends LitElement {
   private renderHistory() {
     const o = this.options!;
     const assessment = this.assessment();
+    const credit = o.hosted_credit;
+    const oneTime = credit?.one_time_credit_usd != null;
+    const remaining = oneTime
+      ? credit?.remaining_credit_usd
+      : (credit?.trial_remaining_usd ?? credit?.month_remaining_usd);
+    const period = oneTime
+      ? 'one-time credit'
+      : credit?.trial_remaining_usd != null
+        ? 'during this trial'
+        : 'this UTC calendar month';
     return html`
       ${
         o.hosted_credit
           ? html`
               <h3>Current built-in model balance</h3>
               <p>
-                ${o.hosted_credit.coverage === 'unknown' ? 'Your historical hosted balance has not been verified. An unavailable balance does not mean fresh credit.' : html`Available ${o.hosted_credit.one_time_credit_usd != null ? 'one-time credit' : 'this UTC calendar month'}: ${formatCurrencyCents((o.hosted_credit.one_time_credit_usd != null ? o.hosted_credit.remaining_credit_usd : o.hosted_credit.month_remaining_usd) == null ? null : (o.hosted_credit.one_time_credit_usd != null ? o.hosted_credit.remaining_credit_usd! : o.hosted_credit.month_remaining_usd!) * 100, 'USD')}.`}
+                ${o.hosted_credit.coverage === 'unknown' ? 'Your historical hosted balance has not been verified. An unavailable balance does not mean fresh credit.' : html`Available ${period}: ${formatCurrencyCents(remaining == null ? null : remaining * 100, 'USD')}.`}
               </p>
               ${(o.hosted_credit.lifetime_reserved_usd ?? 0) > 0 ? html`<p>${html`<span title=${formatCurrencyCentsExact(o.hosted_credit.lifetime_reserved_usd! * 100, 'USD')}>${formatCurrencyCents(o.hosted_credit.lifetime_reserved_usd! * 100, 'USD')}</span>`} is reserved for calls in progress or awaiting verified provider charges. Reserved credit is not available for another call; it is released or settled when the charge is confirmed.</p>` : nothing}
-              ${o.hosted_credit.extra_spending_enabled === false ? html`<p>Extra spending is off. When the included balance is exhausted, built-in model calls stop. Calls using your own provider keys continue.</p>` : nothing}
+              ${o.hosted_credit.prepaid_credits_enabled ? html`<p>${o.can_manage_billing ? html`<a href="#credit">Buy credit</a> to keep using built-in models after included credit runs out.` : 'Ask a billing manager to buy credit.'}</p>` : o.hosted_credit.extra_spending_enabled === false ? html`<p>Extra spending is off. When the included balance is exhausted, built-in model calls stop. Calls using your own provider keys continue.</p>` : nothing}
             `
           : nothing
       }

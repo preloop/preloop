@@ -27,7 +27,7 @@ from sqlalchemy.orm import Session
 from preloop.api.app import create_app
 from preloop.api.auth.bootstrap import reset_users_exist_cache
 from preloop.config import settings
-from preloop.models.crud import crud_account, crud_user
+from preloop.models.crud import console_preference, crud_account, crud_user
 from preloop.models.crud.user import REGISTRATION_BOOTSTRAP_LOCK_KEY
 from preloop.models.db.session import get_db_session
 from preloop.models.models.user import User
@@ -109,6 +109,8 @@ class TestBootstrapTokenRule:
         user = crud_user.get_by_username(db_session, username=creds["username"])
         assert user is not None
         assert user.is_superuser is (not hosted)
+        frame = console_preference.get(db_session, user).frame
+        assert frame and frame.new_console is True
 
     def test_zero_users_missing_token_403(self, register_client, monkeypatch):
         """Missing token is refused even with registration ENABLED."""

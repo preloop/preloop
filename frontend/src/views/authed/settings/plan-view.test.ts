@@ -133,6 +133,11 @@ const CATALOG = [
     name: 'Team',
     price_monthly: 120,
     price_annually: 1200,
+    seat_addon: {
+      price_per_user_monthly: 25,
+      price_per_user_annually: 250,
+      max_users: 15,
+    },
     features: {},
     capabilities: ['ai_optimization', 'rbac'],
   },
@@ -523,6 +528,37 @@ describe('PlanView', () => {
         ?.textContent
     ).to.contain('Free');
   });
+
+  for (const modern of [true, false]) {
+    it(
+      'sends a Team billing manager to invite a paid seat ' + modern,
+      async () => {
+        setNewConsoleForTest(modern);
+        const el = await mount({
+          currentPlan: 'team',
+          subscription: {
+            status: 'trialing',
+            plan_id: 'team',
+            interval: 'month',
+            current_period_end: '2030-03-01T00:00:00Z',
+          },
+        });
+        expect(note(el, 'Team')).to.contain('Trial ends');
+        const action = el.shadowRoot!.querySelector(
+          'a[data-testid="add-seat"]'
+        );
+        expect(action?.getAttribute('href')).to.contain('dialog=invite');
+      }
+    );
+    it('identifies who can add seats ' + modern, async () => {
+      setNewConsoleForTest(modern);
+      const el = await mount({ currentPlan: 'team', canManageBilling: false });
+      expect(el.shadowRoot!.querySelector('[data-testid="add-seat"]')).to.equal(
+        null
+      );
+      expect(el.shadowRoot!.textContent).to.contain('billing manager');
+    });
+  }
 
   it('names the upgrade and the downgrade for a paid account', async () => {
     const element = await mount({ currentPlan: 'pro' });

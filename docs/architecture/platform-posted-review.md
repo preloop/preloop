@@ -78,7 +78,7 @@ Inline comments come only from structured findings in the result.
 
 | Actor | Credential | Can write to GitHub |
 | --- | --- | --- |
-| Container, model, approval hook | read lease: `contents: read` on one repository | no |
+| Container, model, approval hook | read lease: `contents: read` on one repository; one more for each [submodule](../guide/flows/restricted-ci.md#submodules-in-a-read-only-review) the base commit uses | no |
 | CI identity (the caller's CI key) | Preloop CI key | no; it can ask Preloop to publish its own execution |
 | Control plane, publication step | publish lease, see below | one review, one commit status |
 

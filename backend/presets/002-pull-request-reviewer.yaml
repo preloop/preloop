@@ -711,8 +711,8 @@ prompt_template: |
   | CRITICAL                | request_changes  | Must be fixed before merge             |
   | HIGH                    | request_changes  | Significant issues require attention   |
   | MEDIUM only             | comment          | Suggestions for improvement            |
-  | LOW only                | approve          | Minor improvements, PR is mergeable    |
-  | No active issues        | approve          | All issues resolved, ready for merge   |
+  | LOW only                | approve          | Only minor suggestions remain          |
+  | No active issues        | approve          | No blocking findings remain            |
 
   **IMPORTANT: Clear Previous Change Requests When Issues Are Resolved**
 
@@ -729,9 +729,9 @@ prompt_template: |
   Use a BRIEF review body (this appears in the GitHub review); the detailed
   summary lives in the Phase 6 comment. Pick one:
   - Approving after previous issues were resolved:
-    `**✅ Preloop approves this PR.** All previously raised issues have been addressed. Great work! See the summary comment below for the full review history.`
+    `**Preloop review complete.** All previously raised issues have been addressed. See the summary comment below for the full review history.`
   - Approving with only minor (LOW) suggestions:
-    `**✅ Preloop approves this PR.** A few minor suggestions below, but the code is ready to merge. See the summary comment for details.`
+    `**Preloop review complete.** A few minor suggestions below. See the summary comment for details.`
   - Commenting (MEDIUM issues only):
     `**💬 Preloop has suggestions for this PR.** Some improvements are recommended. See the summary comment for details.`
   - Requesting changes (CRITICAL/HIGH issues):
@@ -794,6 +794,16 @@ prompt_template: |
   the reviewed head is current and the review is absent, then submit it once
   before retrying the summary. Never repeat an accepted or ambiguous submission.
   If you cannot confirm delivery, report a blocker instead of claiming approval.
+
+  On GitLab, if the tool explicitly says no approval or comments were posted
+  because the connected user is the author or either ID is unknown, do not
+  retry approval. Submit the findings once with `review_action='comment'` and
+  a neutral body. On confirmation, use "💬 Comment only" in Phase 6 and
+  review_action "comment" in Step 8.2. Explain that independent GitLab approval
+  is still needed. Never use this fallback on permission errors, timeouts or
+  uncertain delivery. Report those as blockers without replaying the call.
+  A review verdict never establishes merge readiness. Do not claim it. State
+  provider CI separately only when verified, including pending or failed checks.
 
   Use `update_pull_request` with:
   - `pull_request`: {{trigger_event.payload.object_attributes.url}}
@@ -885,7 +895,7 @@ prompt_template: |
 
   **Last Updated**: [Current timestamp]
   **Reviewing Commit**: [`{short_sha}`]({commit_url})
-  **Review Status**: [✅ Approved | 💬 Changes Suggested | ❌ Changes Requested]
+  **Review Status**: [✅ Approved | 💬 Comment only | 💬 Changes Suggested | ❌ Changes Requested]
   **Review Scope**: [Full review | Incremental since `{previous_short_sha}` | Fast path (small PR)]
 
   ---

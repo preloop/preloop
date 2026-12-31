@@ -322,6 +322,38 @@ describe('ConsoleReadCache', () => {
     const live = sinon.spy(async () => 'asked again');
     beforeEach(() => live.resetHistory());
 
+    it('shares pending and saved answers without consuming the page read', async () => {
+      const held = Promise.withResolvers<string>();
+      const begun = cache.begin(key, () => held.promise);
+      const joined = cache.joinBegun(key);
+      expect(joined).to.equal(begun);
+      held.resolve('early');
+      expect(await joined).to.equal('early');
+      expect(await cache.joinBegun(key)).to.equal('early');
+      expect(await cache.read(key, live).refresh).to.equal('early');
+      expect(cache.joinBegun(key)).to.equal(undefined);
+      expect(live.called).to.equal(false);
+    });
+
+    it('ignores outdated, expired and disposed reads and honors cancellation', async () => {
+      const held = Promise.withResolvers<string>();
+      const begun = cache.begin(key, () => held.promise);
+      cache.expire('case');
+      expect(cache.joinBegun(key)).to.equal(undefined);
+      held.resolve('early');
+      await begun;
+      await cache.begin(key, async () => 'saved');
+      const controller = new AbortController();
+      controller.abort();
+      expect(() => cache.joinBegun(key, controller.signal)).to.throw();
+      const now = Date.now();
+      sinon.stub(Date, 'now').returns(now + 6_000);
+      expect(cache.joinBegun(key)).to.equal(undefined);
+      await cache.begin(key, async () => 'new');
+      cache.dispose();
+      expect(cache.joinBegun(key)).to.equal(undefined);
+    });
+
     it('is joined while it runs', async () => {
       const held = Promise.withResolvers<string>();
       void cache.begin(key, () => held.promise);

@@ -462,8 +462,13 @@ async function cliLogin(page: Page, user: User, secret: string): Promise<void> {
   ).toBeVisible();
   expect((await verify(page, code(secret))).status()).toBe(200);
   await page.waitForURL('**/console/authorize**');
+  // The freshly registered user should see the New console's CLI review.
   await page
-    .getByRole('button', { name: 'Authorize CLI', exact: true })
+    .getByRole('region', {
+      name: 'Allow the Preloop CLI to sign in?',
+      exact: true,
+    })
+    .getByRole('button', { name: 'Allow', exact: true })
     .click();
   await expect(
     page.getByRole('heading', {

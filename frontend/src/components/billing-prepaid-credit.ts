@@ -115,6 +115,7 @@ export class BillingPrepaidCredit extends LitElement {
     if (this.checkoutStatus === 'processing') {
       this._checkoutStartedAt = this._takeCheckoutStart();
     }
+    window.addEventListener('hashchange', this._goToAnchor);
     void this._load().then(() => {
       void this.updateComplete.then(() => this._goToAnchor());
       if (this.checkoutStatus !== 'processing') return;
@@ -132,14 +133,15 @@ export class BillingPrepaidCredit extends LitElement {
   }
 
   /** Messages link to `#credit`; the browser cannot find it in here. */
-  private _goToAnchor(): void {
-    if (location.hash !== '#credit') return;
+  private _goToAnchor = (): void => {
+    if (location.hash !== '#credit' && !this.checkoutStatus) return;
     const title = this.renderRoot.querySelector<HTMLElement>('#credit h2');
     title?.scrollIntoView({ block: 'start' });
     title?.focus({ preventScroll: true });
-  }
+  };
 
   disconnectedCallback(): void {
+    window.removeEventListener('hashchange', this._goToAnchor);
     super.disconnectedCallback();
     if (this._pollTimer) clearTimeout(this._pollTimer);
     this._pollTimer = null;
@@ -387,7 +389,8 @@ export class BillingPrepaidCredit extends LitElement {
           ${formatUsd(Number(state.available_usd))}
         </div>
         <p class="meta">
-          Spent on built-in models after your monthly allowance.
+          Built-in models use included credit first. Each credit costs $1 and
+          expires after 12 months.
         </p>
         ${
           held > 0
@@ -407,7 +410,8 @@ export class BillingPrepaidCredit extends LitElement {
         ${
           state.low_balance
             ? html`<p class="low" role="status" data-testid="credit-low">
-                Low balance: built-in models stop when credit runs out.
+                Low balance. Buy credit to keep using built-in models after
+                included credit runs out.
               </p>`
             : nothing
         }

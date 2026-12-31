@@ -10,7 +10,8 @@ import { capabilityRoutesFor, CAPABILITY_ROUTES } from './lazy-routes';
 import { consoleChildRoutes } from './components/lit-app';
 import { consoleHref, withConsoleAliases } from './console-route-aliases';
 import { consolePage } from './components/console-page';
-import { navOwner } from './components/console-navigation';
+import { peopleTabs } from './views/authed/people-routes';
+import { navOwner, showPeopleAccess } from './components/console-navigation';
 import {
   setNewConsoleForTest,
   resetConsolePreferencesForTest,
@@ -638,6 +639,25 @@ describe('console placement', () => {
       superuser: false,
       ciSetup: true,
     });
+    const permissions = ['view_users', 'manage_users'];
+    const mask = {
+      scope: 'account',
+      permission_revision: '1',
+      children: { people: ['members', 'grants'] },
+      exists: {},
+      sections: [],
+    };
+    for (const hierarchy of [false, true]) {
+      const access = { ...roles(permissions), capability: () => hierarchy };
+      for (const navigation of [null, mask]) {
+        const tabs = peopleTabs(
+          permissions,
+          showPeopleAccess(access),
+          navigation
+        );
+        expect(tabs.some((tab) => tab.label === 'Access')).to.equal(hierarchy);
+      }
+    }
     const admin = roles(['view_users', 'view_teams', 'manage_users']);
     for (const path of [
       '/console/people/access',
@@ -653,7 +673,7 @@ describe('console placement', () => {
       expect(page.current).to.equal('Access');
       expect(navOwner(path)).to.equal('people');
     }
-    // Members can review their own access without listing hierarchy grants.
+    // Personal access lives in Settings. The assignments directory is restricted.
     const reader = consolePage(
       '/console/people',
       '',
@@ -663,13 +683,12 @@ describe('console placement', () => {
       'Members',
       'Teams',
       'Roles',
-      'Access',
     ]);
     const plain = consolePage('/console/people', '', {
       ...admin,
       capability: () => false,
     });
-    expect(plain.tabs.map((item) => item.label)).to.include('Access');
+    expect(plain.tabs.map((item) => item.label)).not.to.include('Access');
   });
 
   it('files CI identities and a hidden Plan link under their tabs', () => {

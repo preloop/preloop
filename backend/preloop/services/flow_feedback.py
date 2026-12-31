@@ -890,6 +890,8 @@ def decide(
         return "blocked", state.blocked_reason
     if state.checks_passed and state.reviews_passed and not state.blocked_reason:
         return "ready", None
+    if state.checks_passed and state.review_wait_reason:
+        return "waiting", state.review_wait_reason
     return "waiting", "review_or_ci_pending"
 
 

@@ -173,8 +173,8 @@ export class TeamAccessDialog extends LitElement {
     const card = (m: TeamReview['members'][number]) =>
       html`<div class="item">
         <div class="line">
-          <a href=${'/console/people/' + m.id}>${m.name}</a
-          >${this.action === 'inspect' && manage ? html`<sl-button size="small" @click=${() => this.load('remove', m.id)}>Remove</sl-button>` : nothing}
+          ${this.session?.enabled && hasPermission(this.session.permissions, 'view_users') ? html`<a href=${'/console/people/' + m.id}>${m.name}</a>` : m.name}
+          ${this.action === 'inspect' && manage ? html`<sl-button size="small" @click=${() => this.load('remove', m.id)}>Remove</sl-button>` : nothing}
         </div>
         ${
           this.action !== 'inspect'

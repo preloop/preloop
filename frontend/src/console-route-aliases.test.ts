@@ -257,6 +257,18 @@ describe('console route aliases', () => {
     }
   });
 
+  it('keeps onboarding links in the selected console', async () => {
+    for (const modern of [true, false]) {
+      setNewConsoleForTest(modern);
+      await router.render('/console/onboarding?step=connect#setup');
+      expect(router.location!.pathname).to.equal(
+        modern ? '/console/start' : '/console/agents'
+      );
+      expect(router.location!.search).to.equal('?step=connect');
+      expect(router.location!.hash).to.equal('#setup');
+    }
+  });
+
   it('routes each new Home leaf in the selected frame', async () => {
     setNewConsoleForTest(true);
     try {

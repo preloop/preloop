@@ -78,6 +78,8 @@ class TestApproveMergeRequest(unittest.IsolatedAsyncioTestCase):
         mock_mr.id = 12345
         mock_mr.iid = 1
         mock_mr.approve.return_value = {"approved": True, "user": {"id": 1}}
+        mock_gl_instance.user = SimpleNamespace(id=1, username="reviewer")
+        mock_mr.author = {"id": 2, "username": "reviewer"}
         mock_project.mergerequests.get.return_value = mock_mr
 
         tracker = GitLabTracker("tracker-1", "api-key", {"project_id": "proj-1"})
@@ -86,6 +88,7 @@ class TestApproveMergeRequest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["id"], "12345")
         self.assertEqual(result["iid"], 1)
         self.assertTrue(result["approved"])
+        mock_gl_instance.auth.assert_called_once_with()
         mock_mr.approve.assert_called_once()
 
     @patch("preloop.sync.trackers.gitlab.gitlab.Gitlab")
@@ -114,6 +117,8 @@ class TestApproveMergeRequest(unittest.IsolatedAsyncioTestCase):
 
         mock_mr = MagicMock()
         mock_mr.approve.side_effect = Exception("API Error")
+        mock_gl_instance.user.id = 1
+        mock_mr.author = {"id": 2}
         mock_project.mergerequests.get.return_value = mock_mr
 
         tracker = GitLabTracker("tracker-1", "api-key", {"project_id": "proj-1"})
@@ -142,6 +147,8 @@ class TestApproveMergeRequest(unittest.IsolatedAsyncioTestCase):
         mock_gl_instance.projects.get.return_value = mock_project
 
         mock_mr = _AttrsStrippingMR(mr_id=12345, iid=6)
+        mock_gl_instance.user.id = 1
+        mock_mr.author = {"id": 2}
         mock_project.mergerequests.get.return_value = mock_mr
 
         tracker = GitLabTracker("tracker-1", "api-key", {"project_id": "proj-1"})
@@ -808,6 +815,8 @@ async def test_gitlab_approval_rejection_single_attempt(
         tracker = GitLabTracker("tracker", "test", {"project_id": "project"})
         lookup = constructor.return_value.projects.get
         mr = lookup.return_value.mergerequests.get.return_value
+        constructor.return_value.user.id = 1
+        mr.author = {"id": 2}
         write = getattr(mr, operation)
         attempted = lookup if failure == "lookup" else write
         if failure == "timeout":
@@ -832,3 +841,18 @@ async def test_gitlab_approval_rejection_single_attempt(
         sleep.assert_not_awaited()
         if failure == "lookup":
             write.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_gitlab_discussion_timeout_is_not_replayed() -> None:
+    """A timeout can follow an accepted write."""
+    import requests
+
+    with patch("preloop.sync.trackers.gitlab.gitlab.Gitlab") as constructor:
+        tracker = GitLabTracker("tracker", "test", {"project_id": "project"})
+    project = constructor.return_value.projects.get.return_value
+    post = project.mergerequests.get.return_value.discussions.create
+    post.side_effect = requests.Timeout()
+    with pytest.raises(TrackerResponseError):
+        await tracker.create_mr_discussion("7", "Check empty inputs.")
+    post.assert_called_once()

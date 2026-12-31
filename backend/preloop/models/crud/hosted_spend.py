@@ -10,7 +10,7 @@ from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
 from preloop.models import models
@@ -169,13 +169,41 @@ def snapshot(
     }
 
 
+def included_usage(
+    db: Session, *, account_id: Any, start: datetime, end: datetime
+) -> tuple[Decimal, Decimal]:
+    """Return included dollars spent and held in a bounded subscription window."""
+    row = models.HostedSpendReservation
+    settled = row.status == "settled"
+    # Match settle(): only split reservations cap the included share at
+    # the original hold. Without a wallet an overrun is all included spend.
+    split = row.price_multiplier.is_not(None) | (row.credit_reserved > ZERO)
+    included = case((split, func.least(row.actual, row.reserved)), else_=row.actual)
+    used, held = db.execute(
+        select(
+            func.sum(case((settled, included), else_=ZERO)),
+            func.sum(
+                case(
+                    (row.status.notin_(("settled", "released")), row.reserved),
+                    else_=ZERO,
+                )
+            ),
+        ).where(
+            row.account_id == account_id,
+            row.created_at >= start.astimezone(UTC).replace(tzinfo=None),
+            row.created_at < end.astimezone(UTC).replace(tzinfo=None),
+        )
+    ).one()
+    return used or ZERO, held or ZERO
+
+
 def _raise_if_only_held(
     db: Session,
     *,
     account_id: Any,
     amount: Decimal,
-    monthly_limit: Any | None,
-    period: models.HostedSpendMonth,
+    allowance_without_holds: Decimal,
+    allowance_held: Decimal,
     multiplier: Decimal,
 ) -> None:
     """Raise ``HostedCreditHeldError`` when only outstanding holds block credit.
@@ -190,11 +218,9 @@ def _raise_if_only_held(
     if capacity is None:
         return
     balance, credit_held = capacity
-    if credit_held <= ZERO and period.reserved <= ZERO:
+    if credit_held <= ZERO and allowance_held <= ZERO:
         return
-    allowance_part = amount
-    if monthly_limit is not None:
-        allowance_part = min(amount, max(money(monthly_limit) - period.spent, ZERO))
+    allowance_part = allowance_without_holds
     credit_part = money((amount - allowance_part) * multiplier)
     # Debt above the floor never blocks a request its allowance covers, so a
     # zero credit share only needs the floor; any other share needs balance.
@@ -205,7 +231,7 @@ def _raise_if_only_held(
             required=credit_part,
             balance=balance,
             held=credit_held,
-            allowance_held=period.reserved,
+            allowance_held=allowance_held,
         )
 
 
@@ -218,6 +244,7 @@ def reserve(
     lifetime_limit: Any | None,
     monthly_limit: Any | None,
     now: datetime,
+    included_window: tuple[datetime, datetime, Decimal] | None = None,
     credit_available: Decimal | None = None,
     price_multiplier: Decimal = Decimal("1"),
 ) -> models.HostedSpendReservation:
@@ -257,16 +284,43 @@ def reserve(
         period = models.HostedSpendMonth(
             account_id=account_id, period=period_key, spent=ZERO, reserved=ZERO
         )
+    limits: list[tuple[Decimal, Decimal, Decimal, str]] = []
     if lifetime_limit is not None:
         if wallet.lifetime_spent is None:
             raise HostedSpendUnavailableError(
                 "Lifetime hosted balance has not been verified"
             )
-        if wallet.lifetime_spent + wallet.lifetime_reserved + amount > money(
-            lifetime_limit
-        ):
-            raise HostedSpendExceededError("One-time hosted credit is exhausted")
-    allowance_part = amount
+        limits.append(
+            (
+                money(lifetime_limit),
+                wallet.lifetime_spent,
+                wallet.lifetime_reserved,
+                "One-time hosted credit is exhausted",
+            )
+        )
+    if monthly_limit is not None:
+        limits.append(
+            (
+                money(monthly_limit),
+                period.spent,
+                period.reserved,
+                "Monthly hosted allowance is exhausted; extra spending is disabled",
+            )
+        )
+    if included_window is not None:
+        start, end, cap = included_window
+        spent, held = included_usage(db, account_id=account_id, start=start, end=end)
+        limits.append((money(cap), spent, held, "Trial hosted allowance is exhausted"))
+    allowance_part = allowance_without_holds = amount
+    reason = ""
+    allowance_held = ZERO
+    for limit, spent, held, message in limits:
+        room = max(limit - spent, ZERO)
+        allowance_without_holds = min(allowance_without_holds, room)
+        if room - held < allowance_part:
+            allowance_part = max(room - held, ZERO)
+            allowance_held = held
+            reason = message
     credit_part = ZERO
     multiplier = None
     available = None
@@ -278,9 +332,6 @@ def reserve(
         multiplier = hosted_credit.multiplier(price_multiplier)
         if multiplier is None:
             raise HostedSpendUnavailableError("Hosted credit price is unavailable")
-        if monthly_limit is not None:
-            remaining = max(money(monthly_limit) - period.spent - period.reserved, ZERO)
-            allowance_part = min(amount, remaining)
         credit_part = money((amount - allowance_part) * multiplier)
         # The floor is an explicit hard stop. Above it, a negative credit
         # balance cannot block a request covered entirely by its allowance.
@@ -291,17 +342,17 @@ def reserve(
                 db,
                 account_id=account_id,
                 amount=amount,
-                monthly_limit=monthly_limit,
-                period=period,
+                allowance_without_holds=allowance_without_holds,
+                allowance_held=allowance_held,
                 multiplier=multiplier,
             )
             raise HostedSpendExceededError("Prepaid credit is exhausted")
-    elif monthly_limit is not None and period.spent + period.reserved + amount > money(
-        monthly_limit
-    ):
-        raise HostedSpendExceededError(
-            "Monthly hosted allowance is exhausted; extra spending is disabled"
-        )
+    elif allowance_part < amount:
+        if included_window and allowance_without_holds == amount:
+            raise HostedCreditHeldError(
+                required=ZERO, balance=ZERO, held=ZERO, allowance_held=allowance_held
+            )
+        raise HostedSpendExceededError(reason)
     db.add(period)
     wallet.lifetime_reserved += allowance_part
     period.reserved += allowance_part

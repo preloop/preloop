@@ -583,20 +583,35 @@ def test_no_credit_preserves_legacy_exhaustion_and_overage(
         assert credit.entries(db, account_id=account_id) == []
 
 
-def test_free_lifetime_check_precedes_credit_access(
-    db_engine: Engine, account_id: UUID, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("monthly", [None, "2"])
+def test_one_time_allowance_then_pack(
+    db_engine: Engine, account_id: UUID, monthly: str | None
 ) -> None:
+    """Lifetime and monthly limits constrain only the included portion."""
     with Session(db_engine) as db:
         grant(db, account_id)
+        row = reserve(db, account_id, monthly=monthly, lifetime_limit="0.5")
+        assert row.reserved == Decimal("0.5")
+        assert row.credit_reserved == Decimal("2.75")
+        spend.settle(db, account_id=account_id, reservation_id=row.id, actual="1")
+        assert credit.balance(db, account_id=account_id)["balance"] == Decimal("9.45")
+        next_row = reserve(db, account_id, monthly=None, lifetime_limit="0.5")
+        assert next_row.reserved == 0
+        assert next_row.credit_reserved == Decimal("3.30")
+        assert_reconciled(db, account_id)
 
-        def unexpected(*args: Any, **kwargs: Any) -> None:
-            pytest.fail("Free credit refusal must precede prepaid lookup")
 
-        monkeypatch.setattr(credit, "reservation_available", unexpected)
-        with pytest.raises(
-            spend.HostedSpendExceededError, match="One-time hosted credit is exhausted"
-        ):
-            reserve(db, account_id, lifetime_limit="0.5")
+def test_lifetime_hold_is_distinct_from_spent_credit(
+    db_engine: Engine, account_id: UUID
+) -> None:
+    """Pending included spend can block a call that fits after release."""
+    with Session(db_engine) as db:
+        grant(db, account_id, amount="1")
+        reserve(db, account_id, amount="0.5", lifetime_limit="0.5")
+        with pytest.raises(spend.HostedCreditHeldError):
+            reserve(db, account_id, amount="1", lifetime_limit="0.5")
+        with pytest.raises(spend.HostedSpendExceededError, match="Prepaid"):
+            reserve(db, account_id, amount="2", lifetime_limit="0.5")
 
 
 def test_written_off_lot_cannot_cover_a_reservation(
@@ -861,3 +876,65 @@ def test_debt_above_the_floor_with_a_sibling_hold_is_held(
         row = reserve(db, account_id, amount="1", monthly="2")
         spend.settle(db, account_id=account_id, reservation_id=row.id, actual="0")
         db.commit()
+
+
+def test_trial_window_holds_and_plan_change(
+    db_engine: Engine, account_id: UUID
+) -> None:
+    """A cap spans UTC months and counts only the included portion."""
+    with Session(db_engine) as db:
+        grant(db, account_id)
+        now = datetime.now(UTC)
+        window = (now - timedelta(days=1), now + timedelta(days=1), Decimal("0.5"))
+        first = reserve(db, account_id, included_window=window)
+        assert first.reserved == Decimal("0.5")
+        assert spend.included_usage(
+            db, account_id=account_id, start=window[0], end=window[1]
+        ) == (0, Decimal("0.5"))
+        spend.settle(db, account_id=account_id, reservation_id=first.id, actual="1")
+        later = reserve(
+            db, account_id, now=NOW + timedelta(days=31), included_window=window
+        )
+        assert later.reserved == 0
+        assert later.credit_reserved == Decimal("3.3")
+        spend.settle(db, account_id=account_id, reservation_id=later.id, actual="1")
+        paid = reserve(db, account_id, monthly="40", now=NOW + timedelta(days=31))
+        assert paid.credit_reserved == 0
+        assert credit.balance(db, account_id=account_id)["balance"] == Decimal("8.35")
+
+
+def test_trial_allowance_in_use_without_a_pack(
+    db_engine: Engine, account_id: UUID
+) -> None:
+    """A temporary hold alone must never prompt a trial to buy credit."""
+    now = datetime.now(UTC)
+    window = (now - timedelta(days=1), now + timedelta(days=1), Decimal("1"))
+    with Session(db_engine) as db:
+        reserve(db, account_id, amount="1", included_window=window)
+        with pytest.raises(spend.HostedCreditHeldError) as caught:
+            reserve(db, account_id, amount="1", included_window=window)
+        assert caught.value.allowance_held == Decimal("1")
+
+
+def test_trial_without_wallet_counts_full_settlement(
+    db_engine: Engine, account_id: UUID
+) -> None:
+    """An unsplit overrun consumes the trial cap even across a month boundary."""
+    now = datetime.now(UTC)
+    window = (now - timedelta(days=1), now + timedelta(days=1), Decimal("4"))
+    with Session(db_engine) as db:
+        row = reserve(db, account_id, amount="1", monthly="10", included_window=window)
+        assert row.price_multiplier is None
+        spend.settle(db, account_id=account_id, reservation_id=row.id, actual="4")
+        assert spend.included_usage(
+            db, account_id=account_id, start=window[0], end=window[1]
+        ) == (Decimal("4"), 0)
+        with pytest.raises(spend.HostedSpendExceededError, match="Trial"):
+            reserve(
+                db,
+                account_id,
+                amount="1",
+                monthly="10",
+                now=NOW + timedelta(days=31),
+                included_window=window,
+            )

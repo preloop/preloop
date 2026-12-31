@@ -64,6 +64,7 @@ function stubApi(
   options: {
     rbac?: boolean;
     sendStatus?: number;
+    planId?: string;
     delayed?: Promise<Response>;
     emailSent?: boolean;
     mail?: boolean;
@@ -87,7 +88,12 @@ function stubApi(
       if (options.delayed) return options.delayed;
       if (options.sendStatus === 402)
         return json(
-          { detail: { code: 'seat_limit_reached', plan_id: 'free' } },
+          {
+            detail: {
+              code: 'seat_limit_reached',
+              plan_id: options.planId ?? 'free',
+            },
+          },
           402
         );
       return options.sendStatus && options.sendStatus >= 400
@@ -617,6 +623,16 @@ describe('invite-person', () => {
     expect(writes).to.be.empty;
   });
 
+  it('offers plan changes instead of a second trial on a paid plan', async () => {
+    stubApi({ sendStatus: 402, planId: 'pro' });
+    const el = await review();
+    await el.send();
+    await el.updateComplete;
+    expect(root(el).querySelector('.error a')?.getAttribute('href')).to.contain(
+      '/plan'
+    );
+    expect(root(el).textContent).not.to.include('Start Team trial');
+  });
   for (const status of [402, 503]) {
     it(`requires explicit retry after refusal and stops on uncertainty (${status})`, async () => {
       const writes = stubApi({ sendStatus: status });
@@ -626,9 +642,7 @@ describe('invite-person', () => {
       expect(root(el).textContent).to.include('Step 3 of 4');
       expect(writes.length).to.equal(1);
       if (status === 402) {
-        expect(root(el).textContent)
-          .to.include('Start Team trial')
-          .and.include('Inviting teammates needs the Team plan');
+        expect(root(el).textContent).to.include('Ask a billing manager');
         expect(root(el).activeElement?.getAttribute('role')).to.equal('alert');
       } else expect(root(el).textContent).to.include('Check People');
       await el.send();

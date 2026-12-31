@@ -15,7 +15,12 @@ from sqlalchemy.orm import Session
 
 from preloop.api.auth import auth_router
 from preloop.config import settings
-from preloop.models.crud import crud_account, crud_api_key, crud_user
+from preloop.models.crud import (
+    console_preference,
+    crud_account,
+    crud_api_key,
+    crud_user,
+)
 from preloop.models.db.session import get_db_session
 from preloop.models.models.account import Account
 from preloop.models.models.audit_log import AuditLog
@@ -87,6 +92,22 @@ def _exists(db: Session, account_id: Any) -> bool:
 
 def _run(db: Session, mode: str = "apply", **kw: Any) -> cleanup.SignupCleanupResult:
     return cleanup.cleanup_unverified_signups(db, mode=mode, **kw)
+
+
+@pytest.mark.parametrize("choice", [False, True])
+def test_explicit_console_choice_counts_as_use(
+    db_session: Session, register: Any, operator_account: str, choice: bool
+) -> None:
+    """Even confirming New distinguishes activity from the signup default."""
+    user = register()
+    console_preference.update(
+        db_session,
+        user,
+        revision=console_preference.get(db_session, user).revision,
+        changes={"new_console": choice},
+    )
+    _run(db_session)
+    assert _exists(db_session, user.account_id)
 
 
 def test_old_unused_unverified_signup_is_deleted_with_an_audit_row(

@@ -562,6 +562,7 @@ def test_agent_tied_and_zero_cost_pages(
     amounts = (0, 0.125, 0.125, 0)
     for i, agent in enumerate(agents):
         agent.last_seen_at = at
+        agent.display_name = f"Agent {i}"
         for j in (0, 1):
             receipt = _seed(db_session, test_user, "paid")
             receipt.runtime_principal_type = "managed_agent"
@@ -574,7 +575,11 @@ def test_agent_tied_and_zero_cost_pages(
     db_session.flush()
 
     pages = []
-    for sort, order in (("last-active", [0, 1, 2, 3]), ("spend", [1, 2, 0, 3])):
+    for sort, order in (
+        ("last-active", [0, 1, 2, 3]),
+        ("spend", [1, 2, 0, 3]),
+        ("name", [3, 2, 1, 0]),
+    ):
         url = URL + f"/page?tab=agents&sort={sort}&direction=desc&limit=2"
         first = client.get(url).json()
         last = client.get(url + "&cursor=" + first["next_cursor"]).json()
@@ -584,4 +589,103 @@ def test_agent_tied_and_zero_cost_pages(
         assert [row["spend"] for row in rows] == [2 * amounts[i] for i in order]
         assert [row["model"] for row in rows] == [f"model-{i}-1" for i in order]
         pages.append({row["id"]: row for row in rows})
-    assert pages[0] == pages[1]
+    assert pages[0] == pages[1] == pages[2]
+
+
+@pytest.mark.parametrize("own_only", [False, True])
+def test_flow_page_matches_receipt_visibility(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    test_viewer_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+    own_only: bool,
+) -> None:
+    """Compare every figure and page to the previous per-receipt predicate."""
+    from sqlalchemy import String, and_, select
+
+    from preloop.models.crud import briefing_inventory as inventory
+    from preloop.models.crud.spend_visibility import ordinary_usage
+
+    _save(client, new_console=True)
+    colleague = _seed(db_session, test_user, "member")
+    shared = _seed(db_session, test_viewer_user, "flow")
+    shared.name = "shared"
+    monkeypatch.setattr(account_hooks, "extra_visible_ids", lambda *_: [shared.id])
+    if own_only:
+        monkeypatch.setattr(
+            console_briefing, "own_work_user_id", lambda *_: test_user.id
+        )
+
+    def deny(ctx: Any, action: str, resource: Any) -> account_hooks.Decision:
+        if action == "resource:view" and resource.id == private.id:
+            return account_hooks.Decision("deny")
+        return account_hooks.ALLOW
+
+    flows = {}
+    for name in ("own", "other", "private", "builtin", "retired"):
+        run = _seed(db_session, test_user, "run")
+        flow = db_session.get(models.Flow, run.flow_id)
+        assert flow
+        flows[name] = flow
+        flow.name = name
+        flow.created_by_user_id = colleague.id if name == "other" else test_user.id
+        receipt = _seed(db_session, test_user, "paid")
+        receipt.flow_id, receipt.flow_execution_id = flow.id, run.id
+    private = flows["private"]
+    flows["builtin"].builtin_agent = True
+    flows["retired"].retired_at = datetime.now(UTC)
+    monkeypatch.setattr(account_hooks, "_authorizer", deny)
+    parent = _seed(db_session, test_user, "runtime")
+    blocked = _seed(db_session, test_user, "runtime")
+    blocked.parent_session_id = parent.id
+    ordinary = _seed(db_session, test_user, "runtime")
+    old = _seed(db_session, test_user, "paid")
+    old.timestamp = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=90)
+    old.runtime_session_id, old.flow_id = parent.id, flows["builtin"].id
+    for session in (ordinary, ordinary, blocked, None):
+        receipt = _seed(db_session, test_user, "paid")
+        receipt.flow_id = flows["own"].id
+        if session:
+            receipt.runtime_session_id = session.id
+        else:
+            receipt.runtime_principal_type = "flow_execution"
+            receipt.runtime_principal_id = "invalid"
+    db_session.flush()
+
+    def legacy(read: inventory.Read, tab: str, selected: Any = None) -> Any:
+        usage = models.ApiUsage
+        scope = and_(
+            inventory.model_scope(read, read.window),
+            usage.flow_id.in_(select(models.Flow.id).where(read.flows())),
+        )
+        key = usage.flow_id.cast(String)
+        return (
+            select(key.label("key"), *inventory._metrics())
+            .where(scope, ordinary_usage(read.account, scope))
+            .group_by(key)
+            .subquery()
+        )
+
+    def rows(sort: str) -> list[dict[str, Any]]:
+        params = {"tab": "flows", "sort": sort, "limit": "2"}
+        result = []
+        while True:
+            response = client.get(URL + "/page", params=params)
+            assert response.status_code == 200, response.text
+            page = response.json()
+            result.extend(page["items"])
+            if not page["next_cursor"]:
+                return result
+            params["cursor"] = page["next_cursor"]
+
+    for sort in ("last-run", "runs", "failures", "name", "spend"):
+        with monkeypatch.context() as patch:
+            patch.setattr(inventory, "_usage", legacy)
+            expected = rows(sort)
+        assert rows(sort) == expected
+        assert {r["name"]: r["requests"] for r in expected} == {
+            "own": 3,
+            "other": None if own_only else 1,
+            "shared": None,
+        }

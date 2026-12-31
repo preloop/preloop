@@ -155,6 +155,12 @@ describe('Home Inventory body', () => {
       ></briefing-inventory>`
     );
     expect(el.shadowRoot!.querySelector('[data-tab=agents]')).to.exist;
+    expect(
+      el.shadowRoot!.querySelector('.loading-label')?.textContent
+    ).to.contain('Loading agents');
+    expect(el.shadowRoot!.querySelectorAll('.placeholder')).to.have.length(
+      window.innerWidth < 768 ? 3 : 6
+    );
     el.range = '7d';
     await el.updateComplete;
     expect(fetch.called).to.be.false;
@@ -300,6 +306,10 @@ describe('Home Inventory body', () => {
     // A null count is unavailable, never zero.
     expect(tabs[2].textContent).to.contain('·');
     await waitUntil(() => root.querySelector('tbody tr'));
+    expect(root.querySelector('table')?.getAttribute('aria-label')).to.equal(
+      'Agents'
+    );
+    expect(root.querySelector('th')?.textContent).to.contain('Agent');
     expect(root.querySelector('tbody td a')!.getAttribute('href')).to.equal(
       '/console/agents/agents-1'
     );

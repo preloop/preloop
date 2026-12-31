@@ -45,7 +45,8 @@ GITHUB_PR_RESPONSE = (
     '"head":{"repo":{"html_url":"https://github.com/acme/app"}}}'
 )
 GITLAB_MR_RESPONSE = (
-    '{"id":1,"iid":5,"author":{"web_url":"https://gitlab.com/someone"},'
+    '{"id":1,"iid":5,"source_branch":"preloop/fix-1",'
+    '"author":{"web_url":"https://gitlab.com/someone"},'
     '"web_url":"https://gitlab.com/acme/app/-/merge_requests/5"}'
 )
 

@@ -459,6 +459,8 @@ retention, not object-lock.
 
 **Workspace persistence (snapshot, restore, retention).** An execution that fails after the agent committed used to lose the work: on Docker the named volume `agent-workspace-<execution_id>` survived by accident with no way to find it, and on Kubernetes the `emptyDir` died with the pod. Every hosted run now captures a size-capped `tar.gz` of `/workspace` on every terminal path, success or failure, next to the evidence pack. `.git` is kept whole (the unpushed commits are the point) and a `git bundle --all` of every repository is written into it first as an independent second copy of the commit graph; regenerable caches (`node_modules`, `.venv`, `__pycache__`, and friends) are excluded. The cap is `WORKSPACE_SNAPSHOT_MAX_BYTES` (default 512 MiB) and it is enforced *inside* the container: the tar stream is piped through `head -c`, so an oversized workspace never writes more than the cap to disk, never crosses the runtime boundary, and is skipped with a logged `PRELOOP_WORKSPACE_SNAPSHOT_SKIPPED size_exceeds_limit` reason. Docker builds the archive in a short-lived helper container mounted on the workspace volume (the agent container has already exited and cannot run `tar`); Kubernetes emits it through the same `PRELOOP_ARTIFACT_*` log channel as the evidence pack, which caps it at 2 MiB there, so larger Kubernetes workspaces are reported as skipped until snapshots move to object storage. The archive is stored on `flow_execution.workspace_snapshot` (BYTEA, excluded from the execution schemas) and served by `GET /api/v1/flows/executions/{id}/workspace`. A correlated resume (a PR comment on a PR this flow opened) loads the prior execution's snapshot, unpacks it into the new Docker workspace before the entrypoint runs, and the init script then skips the clone and does `fetch` + `checkout` + `merge --ff-only` of the PR branch inside the restored repository, so unpushed commits are continued rather than redone. The decision is made in the container (`[ -d <repo>/.git ]`), so a restore that did not land silently falls back to the normal clone; Kubernetes always falls back, because an `emptyDir` cannot be seeded before start. Retention is a decision rather than a leak: an hourly janitor task (`cleanup_flow_workspaces`) clears snapshots older than `WORKSPACE_SNAPSHOT_TTL_HOURS` (default 24; 0 means delete on the next pass). The worker that starts the agents, which is the one with the Docker socket, removes the `agent-workspace-*` volumes of runs that ended before that, also hourly. It keeps the volume of a run that has not ended and one whose run is not in its database. Private runners keep their workspaces on the operator's own machine and never upload them.
 
+**Submodules.** After every clone, rebase and base fetch, one step checks submodules out at the recorded commits. `submodule_access.py` fixes the allowed repositories before launch: the repositories of the flow, or the account's projects on the triggering tracker when the flow lists none. A read-only review gets separate leases for listed repositories that the base commit already uses. `submodule_checkout.py` runs in the container and treats `.gitmodules` as untrusted: its URL is only looked up in that list, and git receives the listed URL and a credential file with that repository alone. Failures leave an empty directory and a log line. The credential variable is unset before the agent starts. See [Submodules](../guide/flows/creating-flows.md#submodules).
+
 **Codebase setup (`git_clone_config.setup_commands`).** An implementation agent that cannot run the real test suite is guessing, and "the DB-backed tests need a Postgres this container does not have" is not an agent failure. `setup_commands` is a list of shell strings run inside the container after the clone or workspace restore and before the agent starts, from the first repository's clone path. All output is captured to `/workspace/evidence/setup.log` (inside the evidence pack, so it is retrievable even when the workspace snapshot was too large to keep); the first failing command stops the block, prints `PRELOOP_SETUP_FAILED exit=<n>` plus the log tail, and fails the execution with the dedicated `setup_failed` failure category, so a broken environment never reads as a broken agent.
 
 ```yaml
@@ -723,7 +725,7 @@ settings; each person retains the shared self-subscription control.
 
 [Restricted CI administration](../guide/flows/restricted-ci.md) is an OSS human-only API, Lit console and CLI over core CRUD. It separates immutable principal/resource ownership from rotating credential lifetime, gates issuance on complete backend contracts, and offers safe expiry/revocation recovery. The OSS owner authority can be narrowed or delegated by Preloop Enterprise through current account-local permission hooks; a fresh scalar CRUD permission read avoids cached role authority. No human role can widen the machine's explicit route ceiling. Console secrets are ephemeral and CLI secrets go to exclusive private files. The disposable release gate validates real-resource admission/ownership and callback controls; the generic operator workflow verifies persisted exact-head correlation and a separate publication receipt.
 
-Restricted GitHub App review flows can opt into `publication_mode: read_only`. The principal snapshots that capability; startup reauthorizes ownership and mints only an exact-repository `contents:read` lease. No normal tracker token reaches the clone, no MCP or general REST authority reaches the model, and completion cannot select a writer or publication path. Local result persistence and owned signed callbacks remain available; the separate publisher holds write authority. The executor is either hosted Codex on the server pool or a Codex `host_exec_profile` on a named private runner pool: the lease travels only in the transient delivered checkout plan, the runner clones with host git config and credential helpers disabled, verifies the admitted SHA, revokes the lease before starting `codex exec --sandbox read-only`, and returns a receipt the control plane requires for success; the control plane revokes delivered leases again at completion. Legacy and isolated publication retain their existing contracts.
+Restricted GitHub App review flows can opt into `publication_mode: read_only`. The principal snapshots that capability; startup reauthorizes ownership and mints only an exact-repository `contents:read` lease, plus one for each submodule the base commit uses and the flow lists. No normal tracker token reaches the clone, no MCP or general REST authority reaches the model, and completion cannot select a writer or publication path. Local result persistence and owned signed callbacks remain available; the separate publisher holds write authority. The executor is either hosted Codex on the server pool or a Codex `host_exec_profile` on a named private runner pool: the lease travels only in the transient delivered checkout plan, the runner clones with host git config and credential helpers disabled, verifies the admitted SHA, revokes the lease before starting `codex exec --sandbox read-only`, and returns a receipt the control plane requires for success; the control plane revokes delivered leases again at completion. Legacy and isolated publication retain their existing contracts.
 
 ## Isolated publication
 
@@ -1032,11 +1034,12 @@ executions bound to the conversation. See the [API and lifecycle guide](../guide
 The built-in agent uses a server-marked OpenCode flow. It starts disabled.
 The operator enables `PRELOOP_AGENT` and sets `PRELOOP_AGENT_ROLLOUT` to
 `internal` (the default, superusers), `opt-in` (administrators in the comma-separated
-`PRELOOP_AGENT_ACCOUNTS` list), `admins`, or `all` (every active member of an
-active account). Unknown values admit nobody. Only the New console offers
-chat. The account needs one visible default language model on the gateway and
-direct upload for hosted checkpoints. A model that the deployment pays for also
-needs a price and a positive daily USD cap. Until an account admin sets one,
+`PRELOOP_AGENT_ACCOUNTS` list), `admins`, `selected` (admins plus listed members),
+or `all` (every active member of an active account). Unknown values admit nobody.
+Only the New console offers chat. The account needs one visible default
+language model on the gateway and direct upload for hosted checkpoints. A model
+that the deployment pays for also needs a price and a positive daily USD cap.
+Until an account admin sets one,
 each person starts with $1.00 a day on such a model, or with
 `PRELOOP_AGENT_DAILY_USD` when the operator set it. Neither amount is ever
 applied to a model on the account's own key: it is not capped, whatever the
@@ -1051,7 +1054,32 @@ creates neither. An explicit account setting always wins, including an admin's
 decision to turn the agent off. Without this option, admins enable the agent
 in account settings.
 
-In the `all` rollout, the panel authorizes the person's own conversation on
+For a limited pilot, keep the account opt-in and use these instance settings
+with synthetic IDs replaced by the intended membership IDs.
+
+```sh
+PRELOOP_AGENT_ROLLOUT=selected
+PRELOOP_AGENT_USER_IDS=00000000-0000-4000-8000-000000000001,00000000-0000-4000-8000-000000000002
+```
+
+1. In the intended account, an administrator with `view_users` can request
+   `GET /api/v1/users` with their signed-in session. Page with `skip` and
+   `limit` as needed. Verify each member and copy the immutable `users[].id`.
+   The same person has a different user ID in each account.
+2. Use exact lowercase, hyphenated UUIDs separated by commas. Surrounding
+   whitespace is ignored. Blank or malformed entries, emails, SSO subjects
+   and wildcards grant nothing. An empty or unset list leaves the existing
+   owners, admins and superusers eligible. Other modes ignore this list.
+   New ordinary members, including SSO signups, need explicit selection.
+3. Check the model payer and daily limit before enabling Chat. Each additional
+   member can incur spend. The limit is per person and account-key usage
+   is uncapped. Apply the same settings to every API and worker process,
+   restart them all, then verify access with a listed and an unlisted member.
+4. To revoke access, remove the membership ID and restart the same processes.
+   Return to `admins` to end the pilot. Removal does not revoke administrator
+   access, erase history or undo charges for requests already sent.
+
+In both `selected` and `all`, the panel authorizes the person's own conversation on
 that bound host independently of ordinary flow and session permissions.
 The worker rechecks the owner and execution binding. Session history keeps
 its separate read checks, and tools still run with the person's own access.

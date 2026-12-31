@@ -8,9 +8,26 @@ from urllib.request import Request, urlopen
 
 HOSTED = "ubuntu-24.04"
 PRIVATE = ["self-hosted", "preloop-ci"]
+MAX_RUN_SLOTS = 80
 HOSTED_MAX = 20
 MAX_RUNS = 16
 ACTIVE = {"queued", "waiting", "pending", "requested", "in_progress"}
+
+
+def private_route(slots: str, run_number: str) -> list[str]:
+    """Name the run in its private label so runners can finish it first.
+
+    Registrations offer every slot unless they are told to prefer some runs, so
+    the extra label never decides whether a job can run, only where. Consecutive
+    runs get different slots. Without a valid slot count the label is left out.
+    """
+    if not (slots.isascii() and slots.isdecimal() and len(slots) <= 2):
+        return PRIVATE
+    if not (run_number.isascii() and run_number.isdecimal()):
+        return PRIVATE
+    if not 1 <= int(slots) <= MAX_RUN_SLOTS:
+        return PRIVATE
+    return [*PRIVATE, f"ci-slot-{int(run_number) % int(slots):02d}"]
 
 
 def routes(
@@ -18,6 +35,7 @@ def routes(
     hosted_free: int,
     *,
     private: bool,
+    private_labels: list[str] = PRIVATE,
 ) -> dict[str, list[str | list[str]]]:
     """Use one interchangeable private queue so a lost pool cannot strand jobs."""
     result: dict[str, list[str | list[str]]] = {}
@@ -28,7 +46,7 @@ def routes(
             if hosted_free > 0 or not private:
                 picked = HOSTED
             else:
-                picked = PRIVATE
+                picked = private_labels
             result[name].append(picked)
             hosted_free -= 1
     return result
@@ -106,8 +124,11 @@ def main() -> None:
             print(
                 "::warning::Hosted demand unavailable; using the configured allowance."
             )
-    selected = routes(batch, free, private=private)
-    overflow = any(route == PRIVATE for group in selected.values() for route in group)
+    labels = private_route(
+        os.environ.get("CI_RUN_SLOTS", ""), os.environ.get("GITHUB_RUN_NUMBER", "")
+    )
+    selected = routes(batch, free, private=private, private_labels=labels)
+    overflow = any(route != HOSTED for group in selected.values() for route in group)
     with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
         output.write(f"routes={json.dumps(selected, separators=(',', ':'))}\n")
         output.write(f"overflow={str(overflow).lower()}\n")

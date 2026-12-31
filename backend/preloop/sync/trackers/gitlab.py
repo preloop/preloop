@@ -52,6 +52,67 @@ from preloop.schemas.tracker_models import (
 )
 
 
+class GitLabApprovalIndependenceError(TrackerPermissionError):
+    """The authenticated user and MR author are not verifiably distinct."""
+
+
+def _gitlab_user_id(value: object) -> str | None:
+    """Normalize positive GitLab IDs without coercing booleans or floats."""
+    if type(value) is int and value > 0:
+        return str(value)
+    if isinstance(value, str) and value.isascii() and value.isdecimal():
+        return value.lstrip("0") or None
+    return None
+
+
+def gitlab_review_wait_reason(
+    mr: dict[str, Any], approvals: dict[str, Any], minimum: int | None
+) -> str | None:
+    """Return None only when GitLab and the independent vote floor agree.
+
+    GitLab can expose a boolean verdict without either counter. That verdict
+    alone cannot establish independence or an explicit zero-vote requirement.
+    """
+    unknown = "review_requirements_unknown"
+    pending = "independent_review_pending"
+    if not isinstance(approvals, dict):
+        return unknown
+    for key in ("approvals_required", "approvals_left"):
+        if key in approvals and (type(approvals[key]) is not int or approvals[key] < 0):
+            return unknown
+    if minimum is not None and (type(minimum) is not int or minimum < 0):
+        return unknown
+    approved = approvals.get("approved")
+    if "approved" in approvals and type(approved) is not bool:
+        return unknown
+    left = approvals.get("approvals_left")
+    if approved is False or (left is not None and left > 0):
+        return pending
+    if left is None and approved is not True:
+        return unknown
+
+    required = approvals.get("approvals_required")
+    if left == 0 and required == 0 and minimum in (None, 0):
+        return None
+    author = mr.get("author")
+    author_id = _gitlab_user_id(author.get("id") if isinstance(author, dict) else None)
+    votes = approvals.get("approved_by")
+    if not author_id or not isinstance(votes, list):
+        return unknown
+    voters = {
+        actor
+        for vote in votes
+        if isinstance(vote, dict)
+        and isinstance(user := vote.get("user"), dict)
+        and (actor := _gitlab_user_id(user.get("id")))
+        and actor != author_id
+    }
+    if not voters and required is None and not minimum and approved is None:
+        return unknown
+    floor = max(minimum or 1, required or 1)
+    return None if len(voters) >= floor else pending
+
+
 def _discussion_notes(discussion: Any) -> List[Any]:
     """Return discussion notes from python-gitlab list or manager objects."""
     notes = getattr(discussion, "notes", [])
@@ -2156,7 +2217,21 @@ class GitLabTracker(BaseTracker):
             mr_id = str(getattr(mr, "id", mr_iid))
             mr_identity_iid = getattr(mr, "iid", mr_iid)
 
-            # Approve the merge request
+            # python-gitlab populates user from GET /user during auth().
+            # A project token may also have opened this MR, and some hosts
+            # accept that token's own vote.
+            actor = _gitlab_user_id(getattr(self.gl.user, "id", None))
+            author = getattr(mr, "author", None)
+            author_id = _gitlab_user_id(
+                author.get("id") if isinstance(author, dict) else None
+            )
+            if not actor or not author_id or actor == author_id:
+                raise GitLabApprovalIndependenceError(
+                    "The connected GitLab user is the MR author."
+                    if actor and actor == author_id
+                    else "Could not verify the GitLab user and MR author IDs."
+                )
+
             approval = await self._make_request_no_retry(mr.approve)
 
             return {
@@ -2530,6 +2605,8 @@ class GitLabTracker(BaseTracker):
                 ],
             }
 
+        except (TrackerAuthenticationError, TrackerPermissionError):
+            raise
         except Exception as e:
             logger.error(
                 f"Error creating MR discussion for MR {mr_iid}: {type(e).__name__}"

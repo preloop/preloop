@@ -1,4 +1,4 @@
-"""GitHub reviewer summaries must follow the actual approval."""
+"""Reviewer summaries must follow the actual approval."""
 
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -43,9 +43,7 @@ async def test_custom_review_instructions_are_not_reinterpreted(
     reviewer: SimpleNamespace,
 ) -> None:
     reviewer.prompt_customized = True
-    await mcp._check_github_approval_summary(
-        Mock(), Mock(), SUMMARY, "org/repo", 2, Mock()
-    )
+    await mcp._check_approval_summary(Mock(), Mock(), SUMMARY, "org/repo", 2, Mock())
 
 
 @pytest.mark.parametrize(
@@ -79,14 +77,10 @@ async def test_summary_requires_matching_approval(
     lookup = Mock(return_value=rows)
     monkeypatch.setattr(crud_review_publication_receipt, "list_for_execution", lookup)
     if change == {}:
-        await mcp._check_github_approval_summary(
-            db, user, SUMMARY, "Org/Repo", 2, Mock()
-        )
+        await mcp._check_approval_summary(db, user, SUMMARY, "Org/Repo", 2, Mock())
     else:
         with pytest.raises(HTTPException, match="No confirmed GitHub approval"):
-            await mcp._check_github_approval_summary(
-                db, user, SUMMARY, "Org/Repo", 2, Mock()
-            )
+            await mcp._check_approval_summary(db, user, SUMMARY, "Org/Repo", 2, Mock())
     lookup.assert_called_once_with(db, account_id="account", execution_id="run")
 
 
@@ -96,9 +90,7 @@ async def test_ordinary_comment_needs_no_receipt(
 ) -> None:
     lookup = Mock()
     monkeypatch.setattr(mcp, "_review_receipt_execution_id", lookup)
-    await mcp._check_github_approval_summary(
-        Mock(), Mock(), "Approved", "org/repo", 2, Mock()
-    )
+    await mcp._check_approval_summary(Mock(), Mock(), "Approved", "org/repo", 2, Mock())
     lookup.assert_not_called()
 
 
@@ -153,13 +145,17 @@ async def test_formal_review_evidence(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("edit", [False, True])
+@pytest.mark.parametrize("provider", ["github", "gitlab"])
 async def test_missing_approval_blocks_summary_writes(
-    monkeypatch: pytest.MonkeyPatch, edit: bool, reviewer: SimpleNamespace
+    monkeypatch: pytest.MonkeyPatch,
+    edit: bool,
+    provider: str,
+    reviewer: SimpleNamespace,
 ) -> None:
     db = Mock()
     user = SimpleNamespace(account_id="account")
     request = SimpleNamespace(headers={"authorization": "Bearer test"})
-    tracker = Mock(tracker_type="github")
+    tracker = Mock(tracker_type=provider)
     monkeypatch.setattr(mcp, "get_http_request", lambda: request)
     monkeypatch.setattr(mcp, "_get_tool_db", lambda: db)
     monkeypatch.setattr(
@@ -176,7 +172,12 @@ async def test_missing_approval_blocks_summary_writes(
         crud_review_publication_receipt, "list_for_execution", Mock(return_value=[])
     )
     target = "https://github.com/org/repo/pull/2"
-    with pytest.raises(HTTPException, match="No confirmed GitHub approval"):
+    if provider == "gitlab":
+        target = "https://gitlab.example.com/org/repo/-/merge_requests/2"
+        project = Mock(slug="org/repo")
+        project.organization.tracker.url = "https://gitlab.example.com"
+        monkeypatch.setattr(mcp, "_find_pr_project", Mock(return_value=project))
+    with pytest.raises(HTTPException, match="No confirmed Git(Hub|Lab) approval"):
         if edit:
             await mcp.update_comment(
                 target, "123", body=SUMMARY, comment_type="issue_comment"
@@ -270,3 +271,65 @@ async def test_retry_edits_summary_only_for_standing_approval(
         head_sha=HEAD,
         github_approval_flow_id="flow",
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "actions", [[], ["comment"], ["approve", "comment"], ["approve"]]
+)
+async def test_gitlab_summary_requires_latest_matching_approval(
+    monkeypatch: pytest.MonkeyPatch, reviewer: SimpleNamespace, actions: list[str]
+) -> None:
+    """A missing or comment-only review cannot back an Approved summary."""
+    rows = [
+        SimpleNamespace(
+            provider="gitlab",
+            repository="org/repo",
+            pull_request="2",
+            review_action=action,
+        )
+        for action in actions
+    ]
+    rows.append(
+        SimpleNamespace(
+            provider="gitlab",
+            repository="org/repo",
+            pull_request="3",
+            review_action="approve",
+        )
+    )
+    monkeypatch.setattr(
+        crud_review_publication_receipt, "list_for_execution", Mock(return_value=rows)
+    )
+    tracker = SimpleNamespace(tracker_type="gitlab")
+    if actions == ["approve"]:
+        await mcp._check_approval_summary(
+            Mock(), Mock(), SUMMARY, "Org/Repo", 2, tracker
+        )
+    else:
+        with pytest.raises(HTTPException, match="No confirmed GitLab approval"):
+            await mcp._check_approval_summary(
+                Mock(), Mock(), SUMMARY, "Org/Repo", 2, tracker
+            )
+    await mcp._check_approval_summary(
+        Mock(),
+        Mock(),
+        SUMMARY.replace("✅ Approved", "💬 Comment only"),
+        "org/repo",
+        2,
+        tracker,
+    )
+
+
+@pytest.mark.asyncio
+async def test_gitlab_summary_without_verified_run() -> None:
+    """An unbound marked summary cannot claim a GitLab approval."""
+    with pytest.raises(HTTPException, match="No verified run"):
+        await mcp._check_approval_summary(
+            Mock(),
+            SimpleNamespace(),
+            SUMMARY,
+            "org/repo",
+            2,
+            SimpleNamespace(tracker_type="gitlab"),
+        )
