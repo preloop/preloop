@@ -2830,6 +2830,14 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Preloop connects to Jira Cloud in one of two ways. Both sync projects and issues, trigger flows from issue events, and write pull request comments and remote links back to the issue.',
   },
   {
+    title: 'Linear',
+    section: 'Integrations',
+    url: 'https://docs.preloop.ai/guide/linear-tracker/',
+    headings: [],
+    excerpt:
+      "In New or Classic, open Trackers → Add tracker, choose Linear and enter a dedicated Linear API key with read access to the intended teams. Preloop uses the key only at Linear's GraphQL endpoint. This tracker cannot…",
+  },
+  {
     title: 'Moving a GitHub repository',
     section: 'Integrations',
     url: 'https://docs.preloop.ai/guide/github-repository-transfer/',

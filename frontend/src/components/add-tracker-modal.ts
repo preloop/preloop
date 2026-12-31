@@ -46,6 +46,7 @@ const hookHelp: Record<string, string> = {
     'Preloop needs webhook access to create hooks. Ask a workspace admin if access is missing.',
   bitbucket_dc:
     'A repository admin can grant Preloop permission to create hooks.',
+  linear: 'Read issues and linked pull requests by team or project.',
   jira: 'For issues only. A site admin may need to add the hook.',
 };
 
@@ -1414,6 +1415,7 @@ export class AddTrackerModal extends LitElement {
       }, 100);
     }
   }
+  private linearSecret = '';
   @property({ type: Boolean }) guided = false;
   @property() requestedProject = '';
   @state() private repositoryFilter = '';
@@ -2323,7 +2325,7 @@ export class AddTrackerModal extends LitElement {
           ${
             this.step === 1
               ? html`<strong
-                    >Choose which repositories Preloop may read.</strong
+                    >${this.trackerType === 'linear' ? 'Choose the teams and projects Preloop may read.' : 'Choose which repositories Preloop may read.'}</strong
                   >
                   ${this.renderStep1()}`
               : this.step === 2
@@ -2514,12 +2516,20 @@ export class AddTrackerModal extends LitElement {
             this.selectedProjects = {};
             this.errorMessage = '';
           }
+          this.linearSecret = '';
+          if (this.trackerType === 'linear' || e.target.value === 'linear') {
+            this.trackerToken = '';
+            this.authMethod = 'api_token';
+            this.githubInstallationId = null;
+          }
           this.trackerType = e.target.value;
           const urlInput = this.shadowRoot?.querySelector(
             'sl-input[name="url"]'
           ) as HTMLInputElement;
           if (this.trackerType === 'bitbucket') {
             this.trackerUrl = BITBUCKET_WEB_URL;
+          } else if (this.trackerType === 'linear') {
+            this.trackerUrl = 'https://linear.app';
           } else if (this.trackerType === 'azure_devops') {
             this.trackerUrl = AZURE_DEVOPS_URL;
           } else if (this.trackerType === 'bitbucket_dc') {
@@ -2547,6 +2557,7 @@ export class AddTrackerModal extends LitElement {
       >
         ${[
           'github',
+          'linear',
           'gitlab',
           'jira',
           'bitbucket',
@@ -2591,62 +2602,85 @@ export class AddTrackerModal extends LitElement {
           : ''
       }
       ${
-        this.offersJiraConnect
-          ? this.renderJiraConnectFields()
-          : this.trackerType === 'bitbucket'
-            ? this.renderBitbucketFields()
-            : this.isBitbucketDc
-              ? this.renderBitbucketDcFields()
-              : this.isAzureDevOps
-                ? this.renderAzureDevOpsFields()
-                : this.guided && ['github', 'gitlab'].includes(this.trackerType)
-                  ? this.authMethod === 'github_app'
-                    ? nothing
-                    : html`
-                        <sl-switch
-                          name="self-hosted"
-                          .checked=${this.selfHosted}
-                          @sl-change=${(event: Event) => {
-                            this.selfHosted = (
-                              event.target as HTMLInputElement
-                            ).checked;
-                            this.trackerUrl = this.selfHosted
-                              ? ''
-                              : this.trackerType === 'github'
-                                ? 'https://github.com'
-                                : 'https://gitlab.com';
-                            this.trackerToken = '';
-                            this.errorMessage = '';
-                          }}
-                          >Self-hosted</sl-switch
-                        >
-                        ${
-                          this.selfHosted
-                            ? html`<sl-input
-                                name="url"
-                                required
-                                label="Server address"
-                                .value=${this.trackerUrl}
-                                placeholder=${'https://' + this.trackerType + '.example.com'}
-                                @sl-input=${(event: Event) => {
-                                  this.trackerUrl = (
-                                    event.target as HTMLInputElement
-                                  ).value;
-                                  this.trackerToken = '';
-                                }}
-                              ></sl-input>`
-                            : nothing
-                        }
-                      `
-                  : html`
+        this.trackerType === 'linear'
+          ? html`<p>
+                Use a dedicated read-only Linear API key. Your Linear MCP
+                sign-in stays separate. Polling works without a webhook.
+              </p>
+              ${
+                this.tracker
+                  ? html`<details>
+                      <summary>Optional signed webhook</summary>
+                      <p style="overflow-wrap:anywhere">
+                        In Linear, send issue and attachment events to
+                        ${location.origin}/api/v1/private/webhooks/linear/${this.tracker.id}
+                      </p>
                       <sl-input
-                        label="URL"
-                        name="url"
-                        .value=${this.trackerUrl}
-                        @sl-input=${(e: any) => (this.trackerUrl = e.target.value)}
-                        placeholder="e.g., https://github.example.com"
+                        type="password"
+                        label="New signing secret"
+                        autocomplete="off"
+                        @sl-input=${(e: Event) => (this.linearSecret = (e.target as HTMLInputElement).value)}
                       ></sl-input>
-                    `
+                    </details>`
+                  : nothing
+              }`
+          : this.offersJiraConnect
+            ? this.renderJiraConnectFields()
+            : this.trackerType === 'bitbucket'
+              ? this.renderBitbucketFields()
+              : this.isBitbucketDc
+                ? this.renderBitbucketDcFields()
+                : this.isAzureDevOps
+                  ? this.renderAzureDevOpsFields()
+                  : this.guided &&
+                      ['github', 'gitlab'].includes(this.trackerType)
+                    ? this.authMethod === 'github_app'
+                      ? nothing
+                      : html`
+                          <sl-switch
+                            name="self-hosted"
+                            .checked=${this.selfHosted}
+                            @sl-change=${(event: Event) => {
+                              this.selfHosted = (
+                                event.target as HTMLInputElement
+                              ).checked;
+                              this.trackerUrl = this.selfHosted
+                                ? ''
+                                : this.trackerType === 'github'
+                                  ? 'https://github.com'
+                                  : 'https://gitlab.com';
+                              this.trackerToken = '';
+                              this.errorMessage = '';
+                            }}
+                            >Self-hosted</sl-switch
+                          >
+                          ${
+                            this.selfHosted
+                              ? html`<sl-input
+                                  name="url"
+                                  required
+                                  label="Server address"
+                                  .value=${this.trackerUrl}
+                                  placeholder=${'https://' + this.trackerType + '.example.com'}
+                                  @sl-input=${(event: Event) => {
+                                    this.trackerUrl = (
+                                      event.target as HTMLInputElement
+                                    ).value;
+                                    this.trackerToken = '';
+                                  }}
+                                ></sl-input>`
+                              : nothing
+                          }
+                        `
+                    : html`
+                        <sl-input
+                          label="URL"
+                          name="url"
+                          .value=${this.trackerUrl}
+                          @sl-input=${(e: any) => (this.trackerUrl = e.target.value)}
+                          placeholder="e.g., https://github.example.com"
+                        ></sl-input>
+                      `
       }
       ${
         this.trackerType === 'jira' && !this.offersJiraConnect
@@ -4320,6 +4354,8 @@ export class AddTrackerModal extends LitElement {
       config: connectionDetails,
       connection_details: connectionDetails,
     };
+    if (this.trackerType === 'linear' && this.tracker && this.linearSecret)
+      trackerData.linear_webhook_secret = this.linearSecret;
     if (this.managedOfflineEdit) {
       // The project list behind the stored EXCLUDE/PROJECT rules could not
       // be read, so the rules cannot be rebuilt. Omitting the key keeps the
@@ -4387,7 +4423,7 @@ export class AddTrackerModal extends LitElement {
           delete trackerData.config;
           delete trackerData.connection_details;
           delete trackerData.url;
-        } else {
+        } else if (this.trackerType !== 'linear') {
           trackerData.repository_hooks = true;
           trackerData.meta_data = { repository_hooks: true };
         }

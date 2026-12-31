@@ -312,7 +312,9 @@ async def get_tracker_client(
                 full_config[key] = value
 
     # Ensure project-specific identifiers are included, checking settings/metadata/identifier
-    if tracker_type == "gitlab":
+    if tracker_type == "linear":
+        full_config = {"linear_project": project.identifier}
+    elif tracker_type == "gitlab":
         if "project_id" not in full_config:
             # Check tracker_settings, then meta_data, then use project.identifier
             full_config["project_id"] = (

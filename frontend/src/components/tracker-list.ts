@@ -43,6 +43,7 @@ const KIND_LABELS: Record<string, string> = {
   github: 'GitHub',
   gitlab: 'GitLab',
   jira: 'Jira',
+  linear: 'Linear',
   bitbucket: 'Bitbucket Cloud',
   bitbucket_dc: 'Bitbucket Data Center',
   azure_devops: 'Azure DevOps',

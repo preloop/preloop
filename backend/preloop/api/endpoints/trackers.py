@@ -444,6 +444,11 @@ def _apply_tracker_auth(
         HTTPException: If an OAuth App tracker lost its installation binding.
     """
     if (
+        "linear" in {tracker.tracker_type, request_data.tracker_type.value}
+        and tracker.tracker_type != request_data.tracker_type.value
+    ):
+        raise HTTPException(400, "Tracker type cannot change during discovery")
+    if (
         tracker.tracker_type == TrackerType.BITBUCKET_DC.value
         or request_data.tracker_type == TrackerType.BITBUCKET_DC
     ):
@@ -810,6 +815,11 @@ async def register_tracker(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Invalid tracker type. Select a supported tracker.",
         )
+
+    if tracker_type == TrackerType.LINEAR:
+        if auth_type != "api_token" or not api_key:
+            raise HTTPException(400, "Linear requires a dedicated API key")
+        url_str, config = "https://linear.app", {}
 
     # For Jira, ensure username is present in config
     if tracker_type == TrackerType.JIRA and (not config or "username" not in config):
@@ -1358,6 +1368,15 @@ async def update_tracker(
             detail="Tracker not found or access denied",
         )
     update_data = tracker_update.model_dump(exclude_unset=True)
+    if tracker.tracker_type == "linear":
+        update_data["url"] = "https://linear.app"
+        update_data["connection_details"] = {}
+        if "linear_webhook_secret" in update_data:
+            update_data["jira_webhook_secret"] = update_data.pop(
+                "linear_webhook_secret"
+            )
+    elif "linear_webhook_secret" in update_data:
+        raise HTTPException(400, "Expected a Linear tracker")
     if (update_data.get("meta_data") or {}).get("repository_hooks") is True:
         update_data["meta_data"] = {
             **(tracker.meta_data or {}),

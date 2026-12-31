@@ -139,6 +139,15 @@ class TrackerClient:
         if hasattr(tracker, "url") and tracker.url:
             connection_details["url"] = tracker.url
 
+        if self.tracker_type == "linear":
+            from ..trackers.linear import LinearTracker
+
+            self.client = LinearTracker(
+                tracker.id,
+                tracker.resolved_api_key if initialize_client else "",
+                connection_details,
+            )
+            return
         if not initialize_client:
             # Webhook payload transforms need identity and URL configuration,
             # never API credentials, OAuth installation lookup or network auth.
@@ -512,6 +521,13 @@ class TrackerClient:
         # in transaction for minutes while the tracker answered. Read what the
         # call needs, then let go of the locks before making it.
         release_transaction(db)
+        started = datetime.datetime.now(datetime.timezone.utc)
+        linear = self.tracker_type == "linear"
+        if linear and not since and not force_update:
+            checkpoint = (project.meta_data or {}).get("linear_since")
+            if checkpoint:
+                since = datetime.datetime.fromisoformat(checkpoint)
+            release_transaction(db)
         issue_data_list = await self.client.get_issues(
             organization_id=organization_identifier,
             project_id=project_identifier,
@@ -531,6 +547,19 @@ class TrackerClient:
             crud_issue.record_key_prefixes(db, project=project)
             db.commit()
 
+        if linear:
+            # Overlap the last minute for clock skew. Failed pages never advance it.
+            watermark = started - datetime.timedelta(minutes=1)
+            crud_project.update(
+                db,
+                db_obj=project,
+                obj_in={
+                    "meta_data": {
+                        **(project.meta_data or {}),
+                        "linear_since": watermark.isoformat(),
+                    }
+                },
+            )
         return issues_processed, embedding_updates
 
     def ingest_issue(
@@ -586,7 +615,12 @@ class TrackerClient:
                     tzinfo=datetime.timezone.utc
                 )
 
-            if current_updated_at < xformed_issue_data["updated_at"]:
+            if current_updated_at < xformed_issue_data["updated_at"] or (
+                self.tracker_type == "linear"
+                and current_updated_at == xformed_issue_data["updated_at"]
+                and (current_issue_model.meta_data or {}).get("linear")
+                != xformed_issue_data["meta_data"]["linear"]
+            ):
                 issue_changed = True
                 current_issue_model = crud_issue.update(
                     db, db_obj=current_issue_model, obj_in=xformed_issue_data
@@ -737,7 +771,7 @@ async def _process_organization(
         logger.warning(
             "PRELOOP_URL environment variable not set. Skipping webhook registration."
         )
-    elif client.tracker_type not in ("bitbucket_dc", "azure_devops"):
+    elif client.tracker_type not in ("bitbucket_dc", "azure_devops", "linear"):
         # Data Center hooks and Azure DevOps service hooks are registered
         # from the tracker page, with a per-tracker secret.
         try:

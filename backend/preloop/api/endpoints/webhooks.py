@@ -279,7 +279,9 @@ async def receive_webhook(
     and the tracker id (not an organization id) as the second path segment:
     the hook belongs to one tracker and its per-tracker secret.
     """
-    if tracker_type.lower() == BITBUCKET_DC_TRACKER_TYPE:
+    if tracker_type.lower() == "linear":
+        raw_body = await _read_limited_body(request, 2 * 1024 * 1024)
+    elif tracker_type.lower() == BITBUCKET_DC_TRACKER_TYPE:
         raw_body = await _read_limited_body(request, BITBUCKET_DC_WEBHOOK_MAX_BYTES)
     elif tracker_type.lower() == AZURE_DEVOPS_TRACKER_TYPE:
         raw_body = await _read_limited_body(request, AZURE_DEVOPS_WEBHOOK_MAX_BYTES)
@@ -300,6 +302,31 @@ async def receive_webhook(
                 return _prepare_azure_devops_webhook(
                     organization_id, raw_body, headers, db, plan
                 )
+            if tracker_type.lower() == "linear":
+                from preloop.sync.trackers.linear import verify_delivery
+
+                try:
+                    tracker_id = uuid.UUID(organization_id)
+                except ValueError:
+                    raise HTTPException(404, "Not found") from None
+                tracker = crud_tracker.get(db, id=tracker_id)
+                if (
+                    not tracker
+                    or tracker.tracker_type != "linear"
+                    or tracker.is_deleted
+                ):
+                    raise HTTPException(404, "Not found")
+                if not verify_delivery(
+                    raw_body,
+                    headers.get("linear-signature", ""),
+                    tracker.resolved_webhook_secret or "",
+                ):
+                    raise HTTPException(403, "Invalid Linear delivery")
+                if not tracker.is_active:
+                    return {"status": "ignored"}
+                # A delivery is only a wake-up. Never import unscoped payloads.
+                plan.queue_task("poll_tracker_on_demand", str(tracker.id))
+                return {"status": "queued"}
             if tracker_type.lower() == "jira":
                 return _prepare_shared_jira_webhook(
                     organization_id, raw_body, headers, db, plan
