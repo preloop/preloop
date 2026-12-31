@@ -20418,6 +20418,7 @@ paths:
         required: false
         schema:
           type: string
+          pattern: ^[^\x00]*$
           default: ''
           title: Q
       - name: source
@@ -20425,6 +20426,7 @@ paths:
         required: false
         schema:
           type: string
+          pattern: ^[^\x00]*$
           default: ''
           title: Source
       - name: scope
@@ -20432,6 +20434,7 @@ paths:
         required: false
         schema:
           type: string
+          pattern: ^[^\x00]*$
           default: ''
           title: Scope
       - name: state
@@ -20446,6 +20449,7 @@ paths:
         required: false
         schema:
           type: string
+          pattern: ^[^\x00]*$
           default: ''
           title: Action
       - name: workflow
@@ -20454,6 +20458,7 @@ paths:
         schema:
           anyOf:
           - type: string
+            pattern: ^[^\x00]*$
           - type: 'null'
           title: Workflow
         deprecated: true
@@ -20463,6 +20468,7 @@ paths:
         schema:
           anyOf:
           - type: string
+            pattern: ^[^\x00]*$
           - type: 'null'
           title: Route
       - name: sort

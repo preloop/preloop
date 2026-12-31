@@ -55,6 +55,8 @@ from preloop.utils.permissions import user_holds_permission
 
 Database = Annotated[Session, Depends(get_db_session)]
 User = Annotated[models.User, Depends(get_current_active_user)]
+# PostgreSQL text cannot hold NUL, so a filter containing it is invalid input.
+SqlText = Annotated[str, Query(pattern=r"^[^\x00]*$")]
 
 
 def enabled(
@@ -161,13 +163,13 @@ def rule_index(
     db: Database,
     current_user: User,
     count: bool = False,
-    q: str = "",
-    source: str = "",
-    scope: str = "",
+    q: SqlText = "",
+    source: SqlText = "",
+    scope: SqlText = "",
     state: str = "",
-    action: str = "",
-    workflow: str | None = None,
-    route: str | None = None,
+    action: SqlText = "",
+    workflow: SqlText | None = None,
+    route: SqlText | None = None,
     sort: str = "name",
     cursor: str | None = None,
     limit: int = Query(50, ge=1, le=50),
