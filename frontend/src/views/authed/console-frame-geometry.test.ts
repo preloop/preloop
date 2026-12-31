@@ -1524,9 +1524,12 @@ describe('console frame in the shell', () => {
 
   it('counts a policy-only review separately and drops it on refusal', async () => {
     choice = true;
-    fetchStub
-      .withArgs('/api/v1/console/inbox/count')
-      .callsFake(async () => json({ scope, waiting: 0, count: 0 }));
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => (release = resolve));
+    fetchStub.withArgs('/api/v1/console/inbox/count').callsFake(async () => {
+      await pending;
+      return json({ scope, waiting: 0, count: 0 });
+    });
     const proposals = fetchStub.withArgs(policyPage);
     proposals.callsFake(async () =>
       json([
@@ -1540,13 +1543,17 @@ describe('console frame in the shell', () => {
     );
     const el = await mount();
     const session = currentConsoleSession()!;
+    // The shell can republish the same cache before the header gets its count.
+    setConsoleSession({ ...session });
+    release();
     const header = el.shadowRoot!.querySelector('console-header')!.shadowRoot!;
     const summary = (): string | undefined =>
       header.querySelector('sl-dialog .no-items')?.textContent?.trim();
     header.querySelector<HTMLElement>('[aria-keyshortcuts="Alt+I"]')!.click();
     await waitUntil(() => summary() === '1 rule review waiting.');
     expect(nav(el).waiting).to.equal(1);
-    expect(session.waiting).to.equal(0);
+    expect(currentConsoleSession()?.cache).to.equal(session.cache);
+    expect(currentConsoleSession()?.waiting).to.equal(0);
     expect(inboxBreakdown(session.cache)).to.eql({ decisions: 0, others: 0 });
     expect(header.querySelector('sl-dialog .approval-item')).to.be.null;
 

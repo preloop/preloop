@@ -85,6 +85,23 @@ func mcpChild() localMCP {
 	return localMCP{Command: os.Args[0], Args: []string{"-test.run=^TestRunnerMCPChild$"}, Env: map[string]string{"RUNNER_MCP_TEST": "yes", "SECRET": "synthetic-private-value"}}
 }
 
+// A reply can arrive before its worker's deferred slot release. Acquire and
+// return every slot before testing a burst that needs the full capacity.
+func waitForMCPIdle(t *testing.T, p *mcpProxy) {
+	t.Helper()
+	deadline := time.After(time.Second)
+	for range cap(p.slots) {
+		select {
+		case p.slots <- struct{}{}:
+		case <-deadline:
+			t.Fatal("MCP workers did not release their slots")
+		}
+	}
+	for range cap(p.slots) {
+		<-p.slots
+	}
+}
+
 func TestRunnerMCPStdio(t *testing.T) {
 	p, send, receive := testMCP(t, mcpChild())
 	send("pid")
@@ -100,6 +117,7 @@ func TestRunnerMCPStdio(t *testing.T) {
 	if reply := receive(); strings.Contains(reply, "synthetic-private-value") || !strings.Contains(reply, "error") {
 		t.Fatal("secret in response")
 	}
+	waitForMCPIdle(t, p)
 	start := time.Now()
 	for range 4 {
 		send("slow")
@@ -352,12 +370,13 @@ func TestRunnerMCPBoundsAndParallelModels(t *testing.T) {
 	if !strings.Contains(receive(), "refused") {
 		t.Fatal("oversized request accepted")
 	}
+	waitForMCPIdle(t, p)
 	for range 4 {
 		send("slow")
 	}
 	send("overflow")
-	if !strings.Contains(receive(), "busy") {
-		t.Fatal("unbounded work")
+	if reply := receive(); !strings.Contains(reply, `"error":"busy"`) || !strings.Contains(reply, `"request_id":"overflow"`) {
+		t.Fatalf("expected overflow to be busy, got %s", reply)
 	}
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `{"choices":[]}`) }))
 	defer upstream.Close()
