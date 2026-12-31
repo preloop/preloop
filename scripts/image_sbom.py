@@ -13,7 +13,9 @@ import hashlib
 import json
 import re
 import subprocess
+import sys
 import tarfile
+import time
 from pathlib import Path
 from typing import Any
 
@@ -123,19 +125,50 @@ def validate_spdx(document: dict) -> None:
         )
 
 
+def _inspect(reference: str, *options: str) -> bytes:
+    """Retry a transient Buildx miss for the requested image or a child digest.
+
+    Args:
+        reference: Tagged or digest-pinned image to inspect.
+        *options: Buildx output selectors.
+
+    Returns:
+        Unmodified stdout from a successful inspection.
+
+    Raises:
+        subprocess.CalledProcessError: If inspection fails after retries or
+            reports an unrelated error.
+    """
+    command = ["docker", "buildx", "imagetools", "inspect", reference, *options]
+    delays = iter((1, 2, 4))
+    while True:
+        try:
+            return subprocess.check_output(command, stderr=subprocess.PIPE)
+        except subprocess.CalledProcessError as error:
+            message = (error.stderr or b"").decode(errors="replace")
+            # SBOM resolution may fail on an attestation below the pinned index.
+            missing = re.search(
+                rf"(?:{re.escape(reference)}|sha256:[0-9a-f]{{64}}): not found\s*$",
+                message,
+            )
+            delay = next(delays, None)
+            if not missing or delay is None:
+                sys.stderr.write(message)
+                raise
+            print(f"{message.rstrip()} (retrying in {delay}s)", file=sys.stderr)
+            time.sleep(delay)
+
+
 def registry_evidence(image: str) -> tuple[dict, dict]:
     """Read the exact published index and its per-platform SPDX predicates."""
     require("@" in image, "Image must be pinned by digest")
     check_digest(image.rsplit("@", 1)[1])
-    command = ["docker", "buildx", "imagetools", "inspect", image]
-    raw = subprocess.check_output([*command, "--raw"])
+    raw = _inspect(image, "--raw")
     # imagetools prints a trailing newline after the registry's JSON bytes.
     require(
         digest(raw.rstrip(b"\n")) == image.rsplit("@", 1)[1], "Index digest mismatch"
     )
-    sboms = json.loads(
-        subprocess.check_output([*command, "--format", "{{json .SBOM}}"])
-    )
+    sboms = json.loads(_inspect(image, "--format", "{{json .SBOM}}"))
     return json.loads(raw), sboms
 
 
@@ -143,17 +176,7 @@ def verify_tag(image: str, tag: str) -> None:
     """Ensure the user-facing version tag still resolves to the audited index."""
     repository, expected = image.rsplit("@", 1)
     actual = json.loads(
-        subprocess.check_output(
-            [
-                "docker",
-                "buildx",
-                "imagetools",
-                "inspect",
-                f"{repository}:{tag}",
-                "--format",
-                "{{json .Manifest.Digest}}",
-            ]
-        )
+        _inspect(f"{repository}:{tag}", "--format", "{{json .Manifest.Digest}}")
     )
     require(actual == expected, "Published version tag digest mismatch")
 
