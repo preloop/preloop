@@ -577,7 +577,7 @@ def test_preview_as_member(
     editor: TestClient, db_session: Session, test_user: models.User
 ) -> None:
     """Choose a visible member and recheck membership before applying the rule."""
-    from tests.api.test_access_requests import member
+    from tests.api.access_request_support import member
 
     account = crud_account.get(db_session, id=test_user.account_id)
     assert account is not None
@@ -1129,7 +1129,7 @@ def test_hidden_reviewer_and_timeout(
     editor: TestClient, db_session: Session, test_user: models.User
 ) -> None:
     """Account privacy hides names. An unsafe timeout cannot be confirmed."""
-    from tests.api.test_access_requests import member
+    from tests.api.access_request_support import member
 
     other = member(db_session, test_user)
     _grant(db_session, other, "view_approvals", "decide_approvals")
@@ -1309,7 +1309,7 @@ def test_reviewer_draft_and_private_case(
     editor: TestClient, db_session: Session, test_user: models.User, veto: set[str]
 ) -> None:
     """Only a live suggestion makes a safe draft available outside the route."""
-    from tests.api.test_access_requests import member
+    from tests.api.access_request_support import member
     from preloop.models.crud import console_rules, crud_account
 
     account = crud_account.get(db_session, id=test_user.account_id)
@@ -2288,7 +2288,7 @@ def test_agent_removal_previews_owner_restriction(
     editor: TestClient, db_session: Session, test_user: models.User, source: str
 ) -> None:
     """An admin removing another member's agent rule sees that owner's fallback."""
-    from tests.api.test_access_requests import member
+    from tests.api.access_request_support import member
 
     account = crud_account.get(db_session, id=test_user.account_id)
     assert account is not None

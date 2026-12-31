@@ -606,7 +606,7 @@ async def test_hold_review_loses_authority(
 ) -> None:
     """The owner cannot retain examples or approve with expired permissions."""
     from preloop.models.crud import tool_sets
-    from tests.api.test_access_requests import member
+    from tests.api.access_request_support import member
 
     path, card = await _held_invite(panel)
     other = member(panel.db, panel.user)
@@ -727,7 +727,7 @@ def test_planned_access_preserves_exact_invitation_limits(panel: Fixture) -> Non
     """An omitted assignment, a set and explicit No tools have distinct effects."""
     from fastapi import HTTPException
     from preloop.api.endpoints.agent_review import _invitation
-    from tests.api.test_access_requests import selection
+    from tests.api.access_request_support import selection
 
     target = {"email": "recipient@example.com"}
     group = selection(panel.db, panel.user, "limited")
