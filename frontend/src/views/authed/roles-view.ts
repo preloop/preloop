@@ -319,8 +319,7 @@ export class RolesView extends LitElement {
           >${origin}</sl-badge
         >`,
         id === 'member'
-          ? html`Member and Approver share the Executor role. A named route
-            routes decisions to an Approver. ${meaning}`
+          ? html`Member and Approver share the Executor role. ${meaning}`
           : meaning,
         ...(showLabels ? [label ?? '—'] : []),
       ],
@@ -356,7 +355,7 @@ export class RolesView extends LitElement {
     const permissions = this.session?.permissions ?? null;
     if (this.session && !this.session.enabled)
       return html`<a href="/console/settings/users">Manage members</a>`;
-    const shape = rolesShape(this.enforced ? permissions : []);
+    const shape = rolesShape(this.session ? permissions : [], this.enforced);
     if (
       this.session &&
       (this.session.cache.disposed || !hasPermission(permissions, 'view_users'))
@@ -473,8 +472,8 @@ export class RolesView extends LitElement {
                         <span class="meta"
                           >${row.meaning}
                           ${
-                            row.id === 'approver'
-                              ? 'A named route determines which calls they decide.'
+                            row.id !== 'admin'
+                              ? nothing
                               : 'Shown for ' +
                                 this.roles
                                   .filter((r) => labelOf(r) === row.id)

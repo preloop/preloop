@@ -855,8 +855,11 @@ describe('Invitation access across the two settings pages', () => {
     await waitUntil(() => dialog(host)?.open && !dialog(host)?.['isLoading']);
     const editor = dialog(host)!;
     await editor.handleSendInvitations();
+    await editor.updateComplete;
+    expect(editor.shadowRoot!.querySelector('.error-alert')?.textContent)
+      .to.include('Ask a billing manager')
+      .and.not.include('Start Team trial');
     await editor['checkout']();
-    expect(editor['error']).to.include('account owner');
     expect(editor['emailsText']).to.equal('retry@example.com');
     expect(sessionStorage.getItem(draftKey)).to.be.null;
     expect(actions).to.deep.equal(['retry@example.com']);

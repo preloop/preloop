@@ -1,4 +1,4 @@
-"""Resolve scoped session identities and project the opt-in console contract."""
+"""Resolve scoped session identities and project the new console contract."""
 
 import hashlib
 import re

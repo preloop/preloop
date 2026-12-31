@@ -1,6 +1,10 @@
 name: CI hosted recovery
 
+# A run is examined when it completes. No job waits here while a run is queued:
+# such a watch held a hosted runner for up to 30 minutes per run.
 on:
+  # Attempt 2 can be the approval rerun, which also uses private runners.
+  # The script ignores every other second attempt.
   workflow_run:
     workflows: [CI]
     types: [completed]
@@ -34,7 +38,7 @@ jobs:
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'repository_dispatch' && github.event.client_payload.run_id && github.event.client_payload.job_id) ||
       (contains(fromJSON('["failure","cancelled","timed_out"]'), github.event.workflow_run.conclusion) &&
-      github.event.workflow_run.run_attempt == 1 &&
+      github.event.workflow_run.run_attempt <= 2 &&
       github.event.workflow_run.head_repository.full_name == github.repository &&
       github.event.workflow_run.actor.login != 'dependabot[bot]' &&
       (github.event.workflow_run.event == 'pull_request' ||

@@ -9,6 +9,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from preloop.models import models
+from preloop.services.approval_batches import chat_batch_summary
 from preloop.services.mcp_catalog import amount_phrases
 from preloop.services.runner_flow_consent_context import (
     RUNNER_FLOW_CONTEXT_KEY,
@@ -111,6 +112,9 @@ def _hide_content(value: Any) -> Any:
     return value
 
 
+BATCH_LABEL = "Batch amounts"
+
+
 #: Label of what an approver changed in the arguments.
 CHANGED_LABEL = "Changed by an approver"
 
@@ -134,11 +138,15 @@ def _changed_text(changes: list[dict[str, Any]] | None) -> str:
     return shorten("; ".join(parts), 900)
 
 
-def _argument_rows(tool: str, args: dict[str, Any]) -> list[tuple[str, str]]:
+def _argument_rows(
+    tool: str, args: dict[str, Any], *, include_batches: bool
+) -> list[tuple[str, str]]:
     """Put catalog amounts and target identifiers ahead of optional details."""
     safe = _hide_content(redact_dict(redact_agent_config(args)))
     money = dict(amount_phrases(tool, safe))
     rows = list(money.items())
+    if include_batches and (summary := chat_batch_summary(safe)):
+        rows.insert(0, (BATCH_LABEL, summary))
     priority = {"method", "path", "target", "resource", "id", "destination"}
     for key in sorted(safe, key=lambda name: name.lower() not in priority):
         if key in money:
@@ -154,6 +162,7 @@ def _argument_rows(tool: str, args: dict[str, Any]) -> list[tuple[str, str]]:
         )
         label = _display(key, 60) or "Argument"
         if label in {
+            BATCH_LABEL,
             "Agent",
             "API key",
             "Tool",
@@ -223,7 +232,9 @@ def approval_context(
     arguments = (
         [("Arguments", "(reference only)")]
         if is_reference_record(tool_args) or context.get("reference_only")
-        else _argument_rows(tool_name, args)
+        else _argument_rows(
+            tool_name, args, include_batches=not context.get("tool_args_redacted")
+        )
     )
     rule_name = context.get("rule_name") or ""
     if rule_name and rule_name == str(context.get("expression") or "").strip():

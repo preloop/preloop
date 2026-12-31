@@ -263,7 +263,7 @@ func TestNativeHooksHonorTimeoutApprovalBeforeHostDeadline(t *testing.T) {
 		budget, host  int
 	}{
 		{permissionSourceClaudeCode, "PreToolUse", 570, 600},
-		{permissionSourceCodexCLI, "PermissionRequest", 86400, 86430},
+		{permissionSourceCodexCLI, "PermissionRequest", 570, 600},
 	} {
 		t.Run(tc.source, func(t *testing.T) {
 			home := t.TempDir()

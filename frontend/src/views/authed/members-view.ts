@@ -833,10 +833,11 @@ export class MembersView extends LitElement {
     );
     if (row.kind === 'member') {
       const permissions = this.session?.permissions ?? null;
-      const manage = hasPermission(permissions, 'manage_users');
+      const account = hasPermission(permissions, 'manage_account');
+      const manage = account && hasPermission(permissions, 'manage_users');
       const person = `/console/people/${encodeURIComponent(row.personId)}`;
       return html`<a href=${person}>Open person</a>
-        <a href=${`${person}?preview=1`}>Change access</a>
+        ${row.state === 'active' && account ? html`<a href=${`${person}?preview=1`}>Change access</a>` : nothing}
         ${
           row.rolesEnabled && hasPermission(permissions, 'assign_roles')
             ? html`<button
@@ -914,7 +915,11 @@ export class MembersView extends LitElement {
           ? `/console/people/${row.personId}`
           : row.acceptedUserId
             ? `/console/people/${row.acceptedUserId}`
-            : '/console/people/invitations',
+            : row.state === 'pending'
+              ? '/console/people/invitations'
+              : row.state === 'expired'
+                ? '/console/people?state=expired'
+                : '/console/people?state=history',
       warm: this.warm(row),
       compactSummary: row.signIn
         ? html` · ${source} · Last login ${last} ${verification}`
@@ -1131,9 +1136,13 @@ export class MembersView extends LitElement {
                   ${
                     filtered
                       ? 'No one matches these filters.'
-                      : this.pending
-                        ? 'Invite someone to see whether they have joined.'
-                        : 'Invite someone to work under the account’s rules.'
+                      : !this.canInvite
+                        ? this.pending
+                          ? 'No pending invitations.'
+                          : 'No members yet.'
+                        : this.pending
+                          ? 'Invite someone to see whether they have joined.'
+                          : 'Invite someone to work under the account’s rules.'
                   }
                 </p>
                 ${filtered ? html`<a href="/console/people">Clear filters</a>` : nothing}

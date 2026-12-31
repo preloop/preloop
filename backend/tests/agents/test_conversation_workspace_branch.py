@@ -153,3 +153,47 @@ def test_conversation_guard_still_rejects_different_checkout(
     assert result.returncode != 0
     assert "PRELOOP_CHECKPOINT branch_mismatch" in result.stdout
     assert git(source, "branch", "--show-current") == "main"
+
+
+def test_feedback_restore_pushes_only_pending_commits(
+    tmp_path: Path, repository: tuple[Path, Path]
+) -> None:
+    """Restore a checkpoint ahead of its MR and run the real push block twice."""
+    upstream, source = repository
+    branch = "preloop/issue-12-12345678"
+    base = git(source, "rev-parse", "HEAD")
+    git(source, "checkout", "-b", branch)
+    git(source, "commit", "--allow-empty", "-m", "Published change")
+    git(source, "push", "-u", "origin", branch)
+    (source / "answer.txt").write_text("blue\n")
+    git(source, "commit", "-am", "Pending repair")
+    head = git(source, "rev-parse", "HEAD")
+    (source / "notes.txt").write_text("pending notes")
+    restored = tmp_path / "restored"
+    restore(capture(source, max_bytes=2_000_000), restored)
+    resumed = context(upstream, "22222222-resume")
+    resumed["git_clone_config"]["repositories"][0]["branch"] = "main"
+    resumed["trigger_event_data"] = {
+        "_resume": {"execution_id": "11111111-parked", "source_branch": branch}
+    }
+    resumed["checkpoint_env"] = {"PRELOOP_CHECKPOINT_GET_TOKEN": "fixture"}
+    executor = ContainerAgentExecutor("opencode", {}, image="test:latest")
+    clone = executor._prepare_git_clone_command(resumed)
+    script = executor._wrap_clone_with_workspace_restore(clone, resumed)
+    result = run_shell(script, restored, tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert git(restored, "rev-parse", "HEAD") == head
+    assert (restored / "notes.txt").read_text() == "pending notes"
+    post = executor._prepare_git_post_execution_commands(resumed)
+    for expected in ("1", "0"):
+        result = run_shell(
+            "_preloop_checkpoint() { :; }\n"
+            + post
+            + '\necho "pending=$PUSH_COMMIT_COUNT"',
+            restored,
+            tmp_path,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert f"pending={expected}" in result.stdout
+        assert git(upstream, "rev-parse", branch) == head
+        assert git(upstream, "rev-parse", "main") == base

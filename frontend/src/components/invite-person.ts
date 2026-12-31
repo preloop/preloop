@@ -1,3 +1,4 @@
+import { invitationLimit } from '../services/plan-limit';
 import { directoryRoles } from '../services/directory-roles';
 import { ROLE_LABELS, roleLabel, type RoleLabelId } from '../utils/role-labels';
 import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
@@ -287,6 +288,11 @@ export class InvitePerson extends LitElement {
       .help {
         color: var(--console-meta-color);
         font-size: var(--console-text-meta);
+      }
+      .error a {
+        margin-inline-start: 0.3em;
+        color: var(--sl-color-primary-600);
+        text-decoration: underline;
       }
       .error {
         color: var(--sl-color-danger-600);
@@ -618,6 +624,7 @@ export class InvitePerson extends LitElement {
     this.teamIds = [];
     this.toolSet = '';
     this.fieldError = '';
+    this.planLimit = false;
     this.sendError = '';
     this.sent = null;
     this.preview = null;
@@ -705,6 +712,7 @@ export class InvitePerson extends LitElement {
     this.fieldError = '';
     this.preview = null;
     this.teamRequired = false;
+    this.planLimit = false;
     this.sendError = '';
     this.step += 1;
   }
@@ -795,6 +803,7 @@ export class InvitePerson extends LitElement {
     )
       return;
     this.sending = true;
+    this.planLimit = false;
     this.sendError = '';
     this.teamRequired = false;
     try {
@@ -836,8 +845,19 @@ export class InvitePerson extends LitElement {
     } catch (error) {
       if (!(await this.renewal.verified()) || !current()) return;
       if (error instanceof ApiError && error.status < 500) {
-        this.teamRequired = error.detail?.required_plan === 'team';
-        this.sendError = error.message;
+        const limit =
+          error.status === 402
+            ? invitationLimit(
+                error.detail,
+                hasPermission(
+                  this.session?.permissions ?? null,
+                  'manage_billing'
+                )
+              )
+            : undefined;
+        this.teamRequired = !!limit?.trial;
+        this.planLimit = !!limit && !limit.trial;
+        this.sendError = limit?.message ?? error.message;
         await this.updateComplete;
         if (current())
           this.renderRoot
@@ -925,6 +945,7 @@ export class InvitePerson extends LitElement {
     if (!current() || !sent || this.sending || sent.email_sent !== false)
       return;
     this.sending = true;
+    this.planLimit = false;
     this.sendError = '';
     try {
       if (!(await this.verifyChoices(current)) || !current()) return;
@@ -1311,6 +1332,7 @@ export class InvitePerson extends LitElement {
         this.sendError
           ? html`<div class="error" role="alert" tabindex="-1">
               ${this.sendError}
+              ${this.planLimit ? html`<a href=${consoleHref('/console/settings/plan')}>Compare plans</a>` : nothing}
               ${this.teamRequired ? html`<sl-button ?loading=${this.sending} @click=${this.checkout}>Start Team trial</sl-button>` : nothing}
             </div>`
           : nothing

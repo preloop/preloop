@@ -33,6 +33,16 @@ test("pinned Pi lockfile does not install malleable @stablelib/ed25519", () => {
   }
 });
 
+test("pinned Pi lockfile has no ws below 8.23.2", () => {
+  // 8.23.2 fixes GHSA-rx28-c24h-x234 and GHSA-w7p6-25gg-jppr.
+  // The override pins 8.23.4, the current 8.23 release.
+  const versions = versionsOf("ws");
+  assert.ok(versions.length > 0);
+  for (const version of versions) {
+    assert.ok(atLeast(version, "8.23.2"), `ws ${version} is vulnerable`);
+  }
+});
+
 test("pinned Pi lockfile has no minimatch below 11.0.25", () => {
   // 11.0.1 fixed GHSA-g3hv-75wg-m249. 11.0.8 fixes the December 2026
   // advisories: GHSA-cf2h-pxjq-68xw, GHSA-hqmv-qgp3-jx75, GHSA-c859-jr93-m5j4.

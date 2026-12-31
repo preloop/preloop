@@ -86,6 +86,19 @@ def test_a_late_approval_allows_the_exact_call_once(
     assert session_grant.granted_until(row) == until
 
 
+def test_changed_rule_cannot_spend_a_late_approval(
+    db_session: Session, asker: models.RuntimeSession, owner: models.ManagedAgent
+) -> None:
+    """Changing even one condition requires a new review."""
+    row = approval(db_session, asker, owner)
+    rule = {"rule_id": "example", "expression": "args.count < 5"}
+    row.rule_context = {**(row.rule_context or {}), **rule}
+    session_grant.mint(db_session, row, commit=False)
+    assert spend(db_session, row, rule_context={**rule, "expression": "true"}) is None
+    assert spend(db_session, row, rule_context={}) is None
+    assert spend(db_session, row, rule_context=rule) == str(row.id)
+
+
 def test_changed_arguments_ask_again(
     db_session: Session, asker: models.RuntimeSession, owner: models.ManagedAgent
 ) -> None:

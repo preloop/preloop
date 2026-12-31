@@ -41,6 +41,7 @@ from preloop.services.flow_feedback_provider import (
 )
 from preloop.services.managed_credentials import tracker_credential_source
 from preloop.sync.trackers.factory import create_tracker_client
+from preloop.sync.trackers.utils import ConditionalResponse
 
 
 class ContinuationAdoptionError(ValueError):
@@ -289,6 +290,13 @@ class _BoundedReadClient:
         if method != "GET" and not (method == "POST" and path == "/graphql"):
             raise ContinuationAdoptionError("Provider preflight permits reads only")
         return await self.client._request(method, path, *args, **kwargs)
+
+    async def conditional_get(
+        self, path: str, etag: str | None, **options: Any
+    ) -> ConditionalResponse:
+        """Charge one GET and leave streamed bodies to the feedback reader."""
+        self._take()
+        return await self.client.conditional_get(path, etag, **options)
 
     async def _make_request(self, method: Any, path: str, **kwargs: Any) -> Any:
         self._take()

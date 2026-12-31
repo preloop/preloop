@@ -35,6 +35,7 @@ from sqlalchemy import event, select
 from sqlalchemy.orm import Session
 
 from .account import Account
+from .console_preference import ConsolePreference
 from .person import Person, normalize_email
 from .person_auth_identity import PersonAuthIdentity
 from .user import User
@@ -178,6 +179,10 @@ def _fill_person(session: Session, user: User, claimed: set[str]) -> None:
     person.last_active_user = user
     user.person = person
     session.add(person)
+    # Seed only a new identity, in the same flush. An existing person with no
+    # choice stays on Classic even when joining a new account.
+    # Revision zero distinguishes this default from a person's first write.
+    session.add(ConsolePreference(person=person, new_console=True))
     source = user.user_source or "local"
     provider: str | None = None
     subject: str | None = None

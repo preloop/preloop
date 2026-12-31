@@ -20,6 +20,7 @@ import {
   rollingRange,
   statusWord,
   TAB_WORDS,
+  sentenceCase,
 } from '../utils/briefing-format';
 import { formatCount } from '../utils/count-format';
 import { costLabel } from '../utils/cost-label';
@@ -337,6 +338,8 @@ export class BriefingInventory extends LitElement {
         margin-top: var(--sl-spacing-small);
       }
       .table {
+        max-width: 76rem;
+        margin-block-start: var(--sl-spacing-small);
         container-type: inline-size;
       }
       table {
@@ -352,6 +355,15 @@ export class BriefingInventory extends LitElement {
         border-top: 1px solid var(--console-hairline);
         overflow-wrap: anywhere;
       }
+      tr {
+        height: 2.75rem;
+      }
+      th button {
+        text-align: inherit;
+      }
+      td:first-child a {
+        font-weight: 500;
+      }
       th {
         font-weight: 500;
         font-size: var(--console-text-meta);
@@ -363,7 +375,7 @@ export class BriefingInventory extends LitElement {
         padding-inline-start: 0;
         white-space: normal;
         overflow-wrap: anywhere;
-        width: 25%;
+        width: 26%;
       }
       td.n,
       th.n {
@@ -441,6 +453,7 @@ export class BriefingInventory extends LitElement {
           font-size: var(--console-text-meta);
           text-align: left;
         }
+        td:nth-child(2)::before,
         td:nth-child(3)::before {
           content: attr(data-label) ' ';
         }
@@ -457,10 +470,32 @@ export class BriefingInventory extends LitElement {
         }
       }
       .placeholder {
-        height: 2rem;
-        width: 80%;
-        background: var(--sl-color-neutral-100);
-        margin-block: var(--sl-spacing-small);
+        height: 2.75rem;
+        border-top: 1px solid var(--console-hairline);
+        box-sizing: border-box;
+      }
+      .placeholder::before {
+        content: '';
+        display: block;
+        width: 25%;
+        border-bottom: 0.5rem solid var(--sl-color-neutral-200);
+        padding-top: 1rem;
+      }
+      .loading-label {
+        display: flex;
+        align-items: center;
+        height: 2.75rem;
+      }
+      @container (max-width:42rem) {
+        .placeholder {
+          height: 7rem;
+        }
+        .loading-label {
+          height: auto;
+        }
+        tr {
+          height: auto;
+        }
       }
     `,
   ];
@@ -812,8 +847,11 @@ export class BriefingInventory extends LitElement {
     if (!page)
       return this.failedRead
         ? message
-        : html`<div aria-label="Loading rows" aria-busy="true">
-            ${Array.from({ length: this.cap }, () => html`<div class="placeholder"></div>`)}
+        : html`<div class="table" aria-busy="true">
+            <div class="loading-label meta" role="status">
+              Loading ${TAB_WORDS[tab][1]}…
+            </div>
+            ${Array.from({ length: Math.min(this.cap, this.data?.details.counts?.[tab] ?? this.cap) }, () => html`<div class="placeholder"></div>`)}
           </div>`;
     if (!page.items.length)
       return html`<p class="note">No ${TAB_WORDS[tab][1]} yet.</p>`;
@@ -827,7 +865,10 @@ export class BriefingInventory extends LitElement {
         'Est. cost': 'spend',
         Failed: 'failures',
       };
-      const sort = key[label] ?? label.toLowerCase();
+      const sort =
+        label === sentenceCase(TAB_WORDS[tab][0])
+          ? 'name'
+          : (key[label] ?? label.toLowerCase());
       const active = this.sort === sort;
       return html`<th
         scope="col"
@@ -839,10 +880,10 @@ export class BriefingInventory extends LitElement {
     };
     return html`${message}
       <div class="table ${this.loading ? 'busy' : ''}">
-        <table>
+        <table aria-label=${TAB_WORDS[tab][2]}>
           <thead>
             <tr>
-              ${heading('Name')}
+              ${heading(sentenceCase(TAB_WORDS[tab][0]))}
               ${columns.map((c) => heading(c.label, c.numeric))}
             </tr>
           </thead>

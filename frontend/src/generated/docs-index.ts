@@ -2667,6 +2667,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Changing a flow safely',
       'Model eligibility',
       'Read-only native GitHub App review',
+      'Submodules in a read-only review',
       'Trigger, startup receipt and result',
       'Reproduce the reviewed diff',
       'Phase timings and effective requests',
@@ -2686,7 +2687,6 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Result readiness',
       'Review and status posted by Preloop',
       'No CI integration',
-      'Recover a failed GitHub App review',
     ],
     excerpt:
       "Restricted CI credentials (CI identities) are available in open-source Preloop for an account's human owner. Each one identifies a stable machine principal (a non-human identity that a CI job uses) bound to one project…",

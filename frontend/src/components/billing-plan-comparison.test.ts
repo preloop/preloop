@@ -868,6 +868,38 @@ describe('Billing plan comparison', () => {
       JSON.parse(calls('/plan-change-preview')[0].args[1].body)
     ).to.deep.equal({ target_plan_id: 'pro', interval: 'year' });
   });
+  it('links the included allowance to credit packs', async () => {
+    data.hosted_credit = {
+      one_time_credit_usd: 0.5,
+      lifetime_usage_usd: 0.5,
+      remaining_credit_usd: 0,
+      prepaid_credits_enabled: true,
+      extra_spending_enabled: false,
+    };
+    data.can_manage_billing = true;
+    const el = await mount();
+    await open(el);
+    await showUsage(el);
+    expect(
+      el.shadowRoot!.querySelector('a[href="#credit"]')?.textContent
+    ).to.contain('Buy credit');
+    expect(text(el)).not.to.contain('Extra spending is off');
+  });
+
+  it('displays the trial remainder even when a new month has begun', async () => {
+    data.hosted_credit = {
+      one_time_credit_usd: null,
+      lifetime_usage_usd: null,
+      remaining_credit_usd: null,
+      month_remaining_usd: 10,
+      trial_remaining_usd: 0.25,
+    };
+    const el = await mount();
+    await open(el);
+    await showUsage(el);
+    expect(text(el)).to.include('Available during this trial: $0.25');
+  });
+
   it('explains held hosted credit and disabled extra spending', async () => {
     data.hosted_credit = {
       one_time_credit_usd: 0.5,

@@ -150,11 +150,11 @@ async def test_stored_tool_args(
     assert captured["requested_timeout_seconds"] == window
 
 
-def test_default_window_is_300_seconds() -> None:
+def test_default_window_is_one_day() -> None:
     from preloop.services.approval_window import resolve_approval_window
 
     window = resolve_approval_window(requested_seconds=None)
-    assert (window.seconds, window.source) == (300, "default")
+    assert (window.seconds, window.source) == (86400, "default")
 
 
 # ---------------------------------------------------------------------------

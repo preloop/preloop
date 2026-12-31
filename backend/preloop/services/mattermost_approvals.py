@@ -35,6 +35,7 @@ from preloop.services.approval_attribution import visible_requester
 from preloop.services.approval_edit import edits_of
 from preloop.services.approval_review import note_fields
 from preloop.services.chat_approval_context import (
+    BATCH_LABEL,
     CHANGED_LABEL,
     approval_arguments,
     approval_context_for_request,
@@ -160,6 +161,8 @@ def approval_card(
             ),
             short=True,
         )
+        if facts.get(BATCH_LABEL):
+            field(BATCH_LABEL, _literal(facts[BATCH_LABEL]))
     if facts.get(CHANGED_LABEL):
         field(CHANGED_LABEL, _literal(facts[CHANGED_LABEL], 900))
     for index, arg in enumerate(args):

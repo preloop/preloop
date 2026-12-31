@@ -1465,3 +1465,33 @@ def test_decided_totals_describe_the_listed_rows(
     assert ends["avg_response_minutes"] == 2
     assert totals(tool="other_tool")["outcomes"]["approved"] == 0
     assert crud.read_counts(db_session, test_user, EVERYTHING)["outcomes"] == {}
+
+
+@pytest.mark.parametrize(
+    ("context", "expected"),
+    [
+        ({"reference_only": True}, False),
+        ({"runner_flow": {"runner": {}}}, False),
+        ({"source": "model_io_rule"}, False),
+        ({"source": "sensitive_data_rule", "target": "tool.result"}, False),
+        ({"source": "sensitive_data_rule", "target": "tool.args"}, True),
+        ({"tool_args_redacted": True}, True),
+        ({}, True),
+    ],
+)
+def test_inbox_identifies_tool_inputs_for_batch_summaries(
+    db_session: Session,
+    test_user: models.User,
+    context: dict[str, Any],
+    expected: bool,
+) -> None:
+    """Distinguish permitted tool inputs from reference and inspection metadata."""
+    request(
+        db_session,
+        test_user,
+        workflow(db_session, test_user),
+        tool_args={"items": [{"amount": 45}], "target": "tool.result"},
+        rule_context=context,
+    )
+    evidence = page(db_session, test_user)[0]["evidence"]
+    assert evidence["has_tool_arguments"] is expected

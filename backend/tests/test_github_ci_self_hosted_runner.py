@@ -198,7 +198,6 @@ def test_helm_checks_install_pinned_helm_before_rendering() -> None:
         "main-settle",
         "changes",
         "fast",
-        "recover-capacity",
         "backend-durations",
         "cancel-fast-failure",
         "ci",
@@ -411,6 +410,54 @@ def test_picker_credentials_and_fallback(
     assert outputs["private_backend"] == str(private).lower()
 
 
+@pytest.mark.parametrize(
+    ("slots", "number", "expected"),
+    [
+        ("60", "11525", ["ci-slot-05"]),
+        ("60", "11526", ["ci-slot-06"]),
+        ("1", "7", ["ci-slot-00"]),
+        ("", "11525", []),
+        ("0", "11525", []),
+        ("81", "11525", []),
+        ("060", "11525", []),
+        ("six", "11525", []),
+        ("60", "", []),
+    ],
+)
+def test_private_route_names_the_run_only_when_slots_are_configured(
+    slots: str, number: str, expected: list[str]
+) -> None:
+    """Without the repository variable the labels stay as they were."""
+    assert picker.private_route(slots, number) == [*picker.PRIVATE, *expected]
+
+
+@pytest.mark.parametrize("trusted", [True, False])
+def test_run_slot_reaches_only_trusted_private_routes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, trusted: bool
+) -> None:
+    """A slot is no way onto the private runners, and hosted labels stay plain."""
+    output = tmp_path / "output"
+    for key, value in {
+        "TRUSTED_SOURCE": str(trusted).lower(),
+        "GH_TOKEN": "workflow-token",
+        "CI_BATCH": '{"backend":2}',
+        "CI_HOSTED_MAX": "1",
+        "CI_RUN_SLOTS": "60",
+        "GITHUB_RUN_NUMBER": "61",
+        "GITHUB_OUTPUT": str(output),
+    }.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(picker, "queue_estimate", lambda token: (0, False))
+    picker.main()
+    outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+    private = ["self-hosted", "preloop-ci", "ci-slot-01"]
+    assert json.loads(outputs["routes"]) == {
+        "backend": [picker.HOSTED, private if trusted else picker.HOSTED]
+    }
+    assert outputs["overflow"] == str(trusted).lower()
+    assert outputs["private_backend"] == str(trusted).lower()
+
+
 def test_no_workflow_selects_private_pools() -> None:
     """Keep all private pools interchangeable."""
     for workflow in (REPO_ROOT / ".github/workflows").glob("*.yml"):
@@ -436,6 +483,7 @@ def test_ci_uses_fresh_batches_and_keeps_platform_specific_jobs_hosted() -> None
             "head.repo.full_name == github.repository" in step["env"]["TRUSTED_SOURCE"]
         )
         assert "dependabot[bot]" in step["env"]["TRUSTED_SOURCE"]
+        assert step["env"]["CI_RUN_SLOTS"] == "${{ vars.CI_RUN_SLOTS }}"
     assert jobs["test-cli-windows"]["runs-on"] == "windows-latest"
     for job in ("test-frontend", "test-backend"):
         assert "needs.pick-runner.outputs.routes" in jobs[job]["runs-on"]
@@ -470,7 +518,6 @@ def test_maintainer_updates_do_not_make_dependabot_pull_requests_trusted() -> No
             assert dependabot_guard in batch["CI_BATCH"]
     for name in (
         "fast",
-        "recover-capacity",
         "backend-durations",
         "cancel-fast-failure",
         "ci",

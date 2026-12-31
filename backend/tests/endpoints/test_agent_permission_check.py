@@ -150,6 +150,7 @@ def test_permission_check_accepts_source_opencode_and_stamps_marker(client, db_s
             token,
             {
                 "source": "opencode",
+                "hook_wait_seconds": 420,
                 "tool_name": "Bash",
                 "tool_input": {"command": "npm test", "description": "run tests"},
                 "session_id": "ses_abc",
@@ -176,6 +177,8 @@ def test_permission_check_accepts_source_opencode_and_stamps_marker(client, db_s
     decide.assert_awaited_once()
     kwargs = decide.await_args.kwargs
     assert kwargs["source"] == "opencode"
+    assert kwargs["hook_wait_seconds"] == 420
+    assert callable(kwargs["disconnected"])
     assert kwargs["tool_name"] == "Bash"
     assert kwargs["tool_input"]["_preloop_source"] == "opencode"
     assert kwargs["tool_input"]["command"] == "npm test"

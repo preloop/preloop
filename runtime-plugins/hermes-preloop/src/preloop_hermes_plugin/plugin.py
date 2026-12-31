@@ -523,7 +523,7 @@ class HermesPreloopPlugin:
             if not approval.get("enabled", True):
                 return None
             fail_open = _resolve_fail_open(approval)
-            self._permission_timeout_seconds()
+            timeout = self._permission_timeout_seconds()
             url = _permission_check_url(config.control_ws_url)
             if (
                 not config.bearer_token
@@ -536,6 +536,7 @@ class HermesPreloopPlugin:
 
         body: dict[str, Any] = {
             "source": "hermes",
+            "hook_wait_seconds": int(timeout - PERMISSION_HTTP_HEADROOM_SECONDS),
             "tool_name": tool_name,
             "tool_input": tool_input,
             "session_id": session_id,

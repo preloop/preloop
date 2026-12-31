@@ -1,5 +1,6 @@
 import { updateUser } from '../api';
-import { chosenUsername } from '../utils/member-name';
+import type { User } from '../types';
+import { chosenUsername, memberName } from '../utils/member-name';
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { keyed } from 'lit/directives/keyed.js';
@@ -119,6 +120,19 @@ export class PersonAccess extends LitElement {
   ];
   @property() memberId = '';
   @state() private person?: Person;
+  @state() private coworker?: Pick<
+    User,
+    'display_name' | 'email' | 'is_active'
+  >;
+
+  /** Only self and account managers may read the access summary. */
+  private get directoryOnly(): boolean {
+    return (
+      !!this.session &&
+      this.session.cache.scope.effectivePerson !== this.memberId &&
+      !hasPermission(this.session.permissions, 'manage_account')
+    );
+  }
   @state() private error = '';
   @state() private denied = false;
   @state() private first?: Call;
@@ -146,6 +160,7 @@ export class PersonAccess extends LitElement {
     if (!this.session?.enabled || !this.memberId) return;
     this.cleanup.push(
       this.session.cache.onDispose(() => {
+        this.coworker = undefined;
         this.person = this.first = undefined;
         this.denied = true;
         this.launch = null;
@@ -230,6 +245,37 @@ export class PersonAccess extends LitElement {
     const signal = (this.controller = new AbortController()).signal;
     this.error = '';
     const cache = this.session.cache;
+    if (this.directoryOnly) {
+      if (!hasPermission(this.session.permissions, 'view_users')) {
+        this.denied = true;
+        return;
+      }
+      void accessRead<User>(
+        '/users/' + encodeURIComponent(this.memberId),
+        signal
+      )
+        .then((user) => {
+          if (signal.aborted) return;
+          if (
+            user.id !== this.memberId ||
+            user.account_id !== cache.scope.account
+          ) {
+            this.denied = true;
+            return;
+          }
+          const name = memberName(user) || 'Member';
+          this.coworker = {
+            display_name: name,
+            email: user.email,
+            is_active: user.is_active,
+          };
+          document.title = pageTitle(name);
+        })
+        .catch(() => {
+          if (!signal.aborted) this.denied = true;
+        });
+      return;
+    }
     const query = { resource: 'person-access', filters: { id: this.memberId } };
     const result = cache.read<Person>(
       query,
@@ -523,6 +569,25 @@ export class PersonAccess extends LitElement {
   }
   render(): unknown {
     void this.tick;
+    if (this.directoryOnly) {
+      const member = this.coworker;
+      const shape: ConsoleRouteShape = {
+        heading: member?.display_name || 'Member',
+        crumbs: [{ label: 'People', href: '/console/people' }],
+        state: member
+          ? member.is_active
+            ? 'Active'
+            : 'Inactive'
+          : 'Member directory',
+      };
+      return html`<console-route-skeleton
+        .shape=${shape}
+        .busy=${!member && !this.denied}
+      >
+        ${this.denied ? html`<p role="alert">Member unavailable.</p>` : nothing}
+        ${member?.email && member.email !== member.display_name ? html`<p>Email · ${member.email}</p>` : nothing}
+      </console-route-skeleton>`;
+    }
     const p = this.person;
     const pager = this.pager;
     const href = '/console/people/' + this.memberId;

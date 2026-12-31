@@ -292,8 +292,15 @@ configuration. Without the feature it offers the existing upgrade action.
 Submitted client secrets and signing keys are cleared immediately and never
 repopulated from configuration reads; SCIM tokens appear once until dismissed.
 
-Email-first login is enabled only when the feature is advertised. Discovery
-can offer a local SSO start URL or return the user to existing sign-in methods.
+When `GET /api/v1/features` advertises `sso_login`, self-hosted login makes an
+anonymous, uncached `GET /api/v1/auth/sso/google` request. The server selects
+the single eligible Google Workspace connection. The client accepts only a
+relative `/api/v1/auth/sso/<uuid>/start` path without a query or fragment and
+loads it as a document on user activation. A null or invalid route, a failed
+request or a five-second timeout falls back to email discovery. Other editions
+skip this lookup. Discovery can offer a local SSO start URL or return the user
+to existing sign-in methods.
+
 Provider callback/metadata URLs and test-sign-in availability come from the
 server. Enforcement controls require a current configuration test completed by the signed-in administrator within 24 hours, a verified
 domain and an enabled connection; missing support is explained in the UI.

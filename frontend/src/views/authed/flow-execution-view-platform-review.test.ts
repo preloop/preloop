@@ -69,6 +69,18 @@ describe('incomplete platform review', () => {
     expect(section?.querySelector('img')).to.equal(null);
   });
 
+  it('says that a posted incomplete review is on the pull request', () => {
+    for (const status of ['status_only', 'skipped', 'failed']) {
+      const section = output({
+        platform_review: { status, review: 'incomplete' },
+      });
+      expect(section?.textContent).to.include('marked as incomplete');
+      expect(section?.textContent).to.include('does not count as a review');
+      expect(section?.textContent).to.not.include('Only the commit status');
+    }
+    expect(output()?.textContent).to.include('Only the commit status');
+  });
+
   it('uses the first nonempty summary, review or overview like the publisher', () => {
     for (const [fields, expected] of [
       [{ summary: 'Summary only' }, 'Summary only'],

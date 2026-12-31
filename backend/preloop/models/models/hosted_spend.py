@@ -64,6 +64,7 @@ class HostedSpendMonth(Base):
 class HostedSpendReservation(Base):
     __tablename__ = "hosted_spend_reservation"
     __table_args__ = (
+        Index("ix_hosted_spend_account_created", "account_id", "created_at"),
         UniqueConstraint(
             "account_id", "operation_key", name="uq_hosted_spend_operation"
         ),

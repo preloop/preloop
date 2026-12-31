@@ -78,6 +78,7 @@ test("deny decision blocks the tool with the supplied reason", async () => {
   assert.equal(captured.init.headers.authorization, "Bearer secret-token");
   const body = JSON.parse(captured.init.body);
   assert.equal(body.source, "openclaw");
+  assert.equal(body.hook_wait_seconds, 86400);
   assert.equal(body.tool_name, "exec");
   assert.deepEqual(body.tool_input, { cmd: "rm -rf /" });
   assert.equal(body.session_id, "sess-1");

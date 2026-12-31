@@ -1,3 +1,4 @@
+import { batchLines } from '../utils/approval-batches';
 import { chosenUsername } from '../utils/member-name';
 import { RULE_FOR_TOOL, ruleForToolHref } from '../utils/approval-question';
 import type { ApprovalRuleContext, ChangedArguments } from '../types';
@@ -129,6 +130,9 @@ export interface ApprovalEvidence extends ChangedArguments {
   tool_source?: string | null;
   server?: string | null;
   arguments: Record<string, unknown>;
+  /** False for reference records, runner consent, model and result holds. */
+  has_tool_arguments?: boolean;
+  arguments_complete?: boolean;
   reasoning?: string | null;
   inspection?: Inspection;
   rule?: string | null;
@@ -641,6 +645,17 @@ function titleOf(row: InboxRow): string {
   );
 }
 
+/** Older servers only distinguish complete arguments from protected data. */
+function inboxBatches(
+  evidence: ApprovalEvidence,
+  args: Record<string, unknown>
+): string[] {
+  const inputs = evidence.has_tool_arguments ?? evidence.arguments_complete;
+  return inputs === false || evidence.arguments?._preloop_reference === true
+    ? []
+    : batchLines(args);
+}
+
 /**
  * The second line of a request, the same on Home and in the Inbox: what the
  * title leaves out, the arguments, the rule that held it and the time left.
@@ -669,6 +684,7 @@ export function requestLine(row: InboxRow): string {
         ? all
         : argumentsBesideTitle(evidence.arguments)
     );
+    parts.push(...inboxBatches(evidence, all));
     if (args.line || !Object.keys(all).length)
       parts.push(
         (args.line || 'No arguments') +
@@ -1118,6 +1134,12 @@ export class InboxDecision extends LitElement {
         margin: 0 0 var(--sl-spacing-x-small);
         font-size: var(--console-text-meta);
         color: var(--console-meta-color);
+      }
+      .said,
+      [data-batch] {
+        overflow-wrap: anywhere;
+        max-height: 32vh;
+        overflow: auto;
       }
       .call code {
         font-family: var(--sl-font-mono);
@@ -1854,25 +1876,33 @@ export class InboxDecision extends LitElement {
       return html`<p class="call">
         ${inboxToolLabel(evidence)}, with your changes to ${this.changedNames}
       </p>`;
-    if (this.titleHasCommand(evidence)) return nothing;
     const args = visibleApprovalArguments(evidence.arguments);
-    const summary = argumentSummary(args);
-    if (!summary.hidden && !summary.shortened) return nothing;
+    const batches = inboxBatches(evidence, args);
+    const batch = batches.length
+      ? html`<p class="call" data-batch>
+          ${inboxToolLabel(evidence)} · ${batches.join(' · ')}
+        </p>`
+      : nothing;
+    if (this.titleHasCommand(evidence)) return batch;
     const command = commandLine(args);
+    if (!command && batches.length) return batch;
+    const summary = argumentSummary(args);
+    if (!summary.hidden && !summary.shortened) return batch;
     // A command of a few lines stays on screen with its title.
     const text = callCommand(args) ?? '';
     if (command && text.length <= 240 && text.split('\n').length <= 3)
-      return nothing;
+      return batch;
     return html`<p class="call">
-      ${inboxToolLabel(evidence)}:
-      <code>${command?.text ?? summary.line}</code>${
-        command?.text.endsWith('…')
-          ? ` · ${command.length.toLocaleString('en-US')} characters`
-          : !command && summary.hidden
-            ? ` · ${summary.hidden} more`
-            : nothing
-      }
-    </p>`;
+        ${inboxToolLabel(evidence)}:
+        <code>${command?.text ?? summary.line}</code>${
+          command?.text.endsWith('…')
+            ? ` · ${command.length.toLocaleString('en-US')} characters`
+            : !command && summary.hidden
+              ? ` · ${summary.hidden} more`
+              : nothing
+        }
+      </p>
+      ${batch}`;
   }
 
   /** The quiet link that opens an optional reason, beside the actions. */

@@ -387,9 +387,67 @@ describe('members-view', () => {
     localStorage.removeItem('accessToken');
   });
 
+  it('keeps expired and cancelled invitations out of the pending link', async () => {
+    localStorage.setItem('accessToken', 'local');
+    session(['view_users']);
+    sinon.stub(window, 'fetch').callsFake(async () =>
+      Response.json(
+        page([
+          { ...items[1]!, state: 'expired' },
+          { ...items[1]!, key: 'i:4', id: '4', state: 'cancelled' },
+        ])
+      )
+    );
+    const el = await mount();
+    await waitUntil(() => listText(el).includes('Expired'));
+    const shell = el.shadowRoot!.querySelector(
+      'console-route-skeleton'
+    )!.shadowRoot!;
+    expect(shell.querySelector('nav a[href$="/teams"]')).to.be.null;
+    const root = el.shadowRoot!.querySelector(
+      'console-windowed-list'
+    )!.shadowRoot!;
+    expect(
+      [...root.querySelectorAll('td.name a')].map((a) => a.getAttribute('href'))
+    ).to.eql([
+      '/console/people?state=expired',
+      '/console/people?state=history',
+    ]);
+    localStorage.removeItem('accessToken');
+  });
+
+  it('offers coworkers and teams without account management shortcuts', async () => {
+    localStorage.setItem('accessToken', 'local');
+    session(['view_users', 'view_teams']);
+    sinon.stub(window, 'fetch').callsFake(async () => Response.json(page()));
+    const el = await mount();
+    await waitUntil(() => listText(el).includes('Jane Doe'));
+    const shell = el.shadowRoot!.querySelector(
+      'console-route-skeleton'
+    )!.shadowRoot!;
+    expect(
+      [...shell.querySelectorAll('nav a')].map((a) => a.textContent)
+    ).to.eql(['Members', 'Teams', 'Roles']);
+    expect(shell.querySelector('.primary')).to.be.null;
+    expect(shell.textContent).not.to.include('Single sign-on');
+    const list = el.shadowRoot!.querySelector(
+      'console-windowed-list'
+    ) as LitElement;
+    list
+      .shadowRoot!.querySelector<HTMLButtonElement>('td.action button')!
+      .click();
+    await list.updateComplete;
+    expect(listText(el)).to.include('Support');
+    expect(listText(el)).not.to.include('Change access');
+    expect(
+      list.shadowRoot!.querySelector('td.name a')!.getAttribute('href')
+    ).to.equal('/console/people/1');
+    localStorage.removeItem('accessToken');
+  });
+
   it('shows members and invitations in one table with one primary', async () => {
     localStorage.setItem('accessToken', 't');
-    session();
+    session(['view_users', 'view_teams', 'invite_users', 'manage_account']);
     sinon
       .stub(window, 'fetch')
       .callsFake(async () => new Response(JSON.stringify(page())));
@@ -424,7 +482,7 @@ describe('members-view', () => {
 
   it('offers Resend and Cancel only on outstanding invitations', async () => {
     localStorage.setItem('accessToken', 't');
-    session();
+    session(['view_users', 'view_teams', 'invite_users', 'manage_account']);
     sinon
       .stub(window, 'fetch')
       .callsFake(async () => new Response(JSON.stringify(page())));
@@ -457,7 +515,13 @@ describe('members-view', () => {
 
   it('keeps member account and role work on the new page', async () => {
     localStorage.setItem('accessToken', 't');
-    session(['view_users', 'invite_users', 'assign_roles', 'manage_users']);
+    session([
+      'view_users',
+      'invite_users',
+      'assign_roles',
+      'manage_users',
+      'manage_account',
+    ]);
     sinon
       .stub(window, 'fetch')
       .callsFake(async () => new Response(JSON.stringify(page())));

@@ -21,7 +21,7 @@ migration), with three optional keys::
 The gateway is the enforcement point: every model request for a flow
 execution is attributed to that execution through the runtime API key's
 ``flow_execution_id`` (and to ``ApiUsage.flow_execution_id``), so before it
-forwards a request the gateway can sum what the execution has already used
+forwards a request the gateway can sum what the run has already used
 and refuse a request from a run that is already at or over its ceiling.
 
 The deliberate asymmetry: only *already spent* usage is compared, never a
@@ -400,11 +400,10 @@ def resolve_execution_limits(
 
 
 def get_execution_usage(db: Session, execution_id: Any) -> ExecutionUsage:
-    """Sum the gateway usage attributed to one execution.
+    """Sum gateway usage for the run through this execution.
 
-    Reuses the same attribution rule the execution page and the cost rollup
-    use (``crud_api_usage.get_gateway_usage_for_execution``), so the ceiling
-    is compared against exactly the number the operator sees.
+    A parked run continues with the remaining allowance. Attribution stays
+    per execution, even when the limit also covers earlier containers.
 
     Args:
         db: Database session.
@@ -414,24 +413,35 @@ def get_execution_usage(db: Session, execution_id: Any) -> ExecutionUsage:
         Token total, priced USD (``None`` when nothing was priced), and the
         request count that stands in for turns.
     """
-    from preloop.models.crud import crud_api_usage
-
-    from preloop.models.crud import crud_flow_execution
+    from preloop.models.crud import crud_api_usage, crud_flow_execution
     from preloop.models.crud import flow_conversation as conversations
+    from preloop.services.approval_park import PARK_CHAIN_KEYS
 
     execution = crud_flow_execution.get(db, id=execution_id)
-    details = execution.trigger_event_details if execution else {}
-    conversation_id = (details or {}).get("_conversation_id")
+    details = (execution.trigger_event_details or {}) if execution else {}
+    ids = [str(execution_id)]
+    conversation_id = details.get("_conversation_id")
     if conversation_id:
-        from uuid import UUID
-
-        usages = [
-            crud_api_usage.get_gateway_usage_for_execution(db, str(item))
-            for item in conversations.executions(db, UUID(conversation_id))
+        ids.extend(
+            str(item)
+            for item in conversations.executions(db, uuid.UUID(conversation_id))
+        )
+    # The snapshot is only a fast path for ordinary runs. A manual retry can
+    # copy it, so only committed park links establish budget ancestry.
+    if any(key in details for key in PARK_CHAIN_KEYS):
+        ids.extend(
+            str(item)
+            for item in crud_flow_execution.park_ancestor_ids(
+                db, execution_id=execution.id
+            )
+        )
+    # A conversation turn can also be a park continuation.
+    return _sum_usage(
+        [
+            crud_api_usage.get_gateway_usage_for_execution(db, item)
+            for item in dict.fromkeys(ids)
         ]
-    else:
-        usages = [crud_api_usage.get_gateway_usage_for_execution(db, str(execution_id))]
-    return _sum_usage(usages)
+    )
 
 
 def _optional_sum(usages: Sequence[Mapping[str, Any]], key: str) -> Optional[float]:

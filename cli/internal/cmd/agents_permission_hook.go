@@ -60,25 +60,19 @@ const approvalHookProcessHeadroomSeconds = 30
 // proxy holding the same request) gives up, so Claude Code waits are capped.
 const claudeCodeHookHostTimeoutCapSeconds = 600
 
-// approvalHookExpirePathFormat expires an approval whose hook stopped waiting.
+// approvalHookExpirePathFormat reports that a hook stopped waiting.
 const approvalHookExpirePathFormat = api.RESTPrefix + "/approvals/%s/expire"
 
 // approvalHookWaitBudgetSeconds is how long the hook waits for a decision,
 // before the HTTP headroom. The hook's own deadline is this plus
 // permissionCheckHTTPHeadroom, and the host timeout adds
 // approvalHookProcessHeadroomSeconds on top, so the hook always ends first.
-func approvalHookWaitBudgetSeconds(source string, configured int) int {
-	seconds := configured
-	if seconds <= 0 || seconds > maxApprovalWorkflowTimeoutSeconds {
-		seconds = maxApprovalWorkflowTimeoutSeconds
+func approvalHookWaitBudgetSeconds(_ string, configured int) int {
+	limit := claudeCodeHookHostTimeoutCapSeconds - approvalHookProcessHeadroomSeconds
+	if configured <= 0 || configured > limit {
+		return limit
 	}
-	if source == permissionSourceClaudeCode {
-		limit := claudeCodeHookHostTimeoutCapSeconds - approvalHookProcessHeadroomSeconds
-		if seconds > limit {
-			seconds = limit
-		}
-	}
-	return seconds
+	return configured
 }
 
 // approvalHookHostTimeoutSeconds is the timeout written into the host's hook
@@ -88,8 +82,7 @@ func approvalHookHostTimeoutSeconds(source string, configured int) int {
 	return approvalHookWaitBudgetSeconds(source, configured) + approvalHookProcessHeadroomSeconds
 }
 
-// permissionCheckHTTPHeadroom is added on top of the workflow timeout so the
-// server-side deny-on-expiry fires before the HTTP client gives up.
+// permissionCheckHTTPHeadroom lets a pending response reach the client.
 const permissionCheckHTTPHeadroom = 15 * time.Second
 
 // permissionCheckPath is the validated backend endpoint that resolves a native
@@ -121,8 +114,9 @@ type permissionCheckRequest struct {
 	// backend applies that flow's approval policy to this session only.
 	FlowExecutionID string `json:"flow_execution_id,omitempty"`
 	// ApprovalRequestID is the id the hook proposes for an approval this call
-	// creates, so it can expire that approval when its own deadline passes.
+	// creates, so it can report when the hook stops waiting.
 	ApprovalRequestID string `json:"approval_request_id,omitempty"`
+	HookWaitSeconds   int    `json:"hook_wait_seconds,omitempty"`
 	// AcceptsPromptAnswers says this CLI reads prompt_answered_by, so a setting
 	// may answer Claude Code's own prompt without a person.
 	AcceptsPromptAnswers bool `json:"accepts_prompt_answers,omitempty"`
@@ -227,6 +221,7 @@ type hookDecision struct {
 	// SystemMessage is shown to the terminal user (not the model): who
 	// decided a Preloop approval the call waited on.
 	SystemMessage string
+	Pending       bool
 	Parked        bool
 	// ReviewURL points a denial at the extension's console page instead of
 	// Approvals; set only for extension denials.
@@ -627,6 +622,9 @@ func (route permissionRoute) resolvePermissionDecision(source string, raw []byte
 		))
 	}
 
+	if resp.ReasonCode == "approval_pending" {
+		return hookDecision{Behavior: "deny", Reason: resp.Reason, SystemMessage: resp.Reason, Pending: true}
+	}
 	if resp.AskLocally && resp.TimedOut && resp.Decision == "deny" && req.AcceptsLocalPrompt {
 		return handedBackDecision(source, raw)
 	}
@@ -684,25 +682,32 @@ func startApprovalWaitNotice(baseURL string, req permissionCheckRequest, deadlin
 	return func() { timer.Stop() }
 }
 
-// approvalWaitNotice is the waiting line: the tool, the approval link and the
-// time left before the call is denied.
+// approvalWaitNotice reports the budget sent on this attempt. The route may
+// close sooner, and the HTTP and process margins are not decision time.
 func approvalWaitNotice(baseURL string, req permissionCheckRequest, deadline time.Duration) string {
-	seconds := int((deadline - permissionCheckHTTPHeadroom - approvalWaitNoticeDelay) / time.Second)
-	if seconds < 1 {
-		seconds = 1
-	}
-	ending := fmt.Sprintf("it is denied if nobody answers within %s", approvalWaitDuration(seconds))
-	if req.Source == permissionSourceClaudeCode && req.HookEventName == claudePromptHookEvent {
-		ending = "if nobody answers in time, Claude Code asks in its terminal"
-	} else if req.AcceptsLocalPrompt {
-		// The account's timeout decision is not known yet, so name both.
-		ending = fmt.Sprintf("if nobody answers within %s, %s asks you here, unless your account chose what happens then",
-			approvalWaitDuration(seconds), permissionSourceDisplayName(req.Source))
+	seconds := req.HookWaitSeconds
+	if seconds <= 0 {
+		seconds = hookWaitSeconds(deadline)
 	}
 	return fmt.Sprintf(
-		"Preloop: %s is waiting for approval. Approve or deny it at %s/console/approval/%s; %s.",
-		strings.TrimSpace(req.ToolName), strings.TrimRight(baseURL, "/"), req.ApprovalRequestID, ending,
+		"Preloop: %s is waiting for approval. Approve or deny it at %s/console/approval/%s. This call waits up to %s. It stops waiting sooner if the request closes. You can still answer while the request is open.",
+		strings.TrimSpace(req.ToolName), strings.TrimRight(baseURL, "/"), req.ApprovalRequestID, approvalWaitDuration(seconds),
 	)
+}
+
+// Round up fractional seconds so building the request does not cost a second.
+func hookWaitSeconds(deadline time.Duration) int {
+	remaining := deadline - permissionCheckHTTPHeadroom
+	return max(1, min(int((remaining+time.Second-1)/time.Second), claudeCodeHookHostTimeoutCapSeconds-approvalHookProcessHeadroomSeconds))
+}
+
+// pendingHookMessage mirrors the server instructions when only the deadline
+// report reached us. A status read cannot execute a native call.
+func pendingHookMessage(id string) string {
+	return fmt.Sprintf("Still waiting for a person. Keep checking get_approval_status(request_id='%s') while the request is open. "+
+		"Poll every 15 seconds for the first 5 minutes after the request, every minute until 1 hour, then every 5 minutes. "+
+		"Continue with other work between checks if there is any. Check once at the deadline if still pending. "+
+		"This call did not run. Only after approval, retry the exact same tool call once in this session.", id)
 }
 
 // approvalWaitDuration renders a wait as seconds under two minutes, else minutes.
@@ -710,7 +715,10 @@ func approvalWaitDuration(seconds int) string {
 	if seconds < 120 {
 		return fmt.Sprintf("%d s", seconds)
 	}
-	return fmt.Sprintf("%d min", (seconds+30)/60)
+	if seconds%60 != 0 {
+		return fmt.Sprintf("%d min %d s", seconds/60, seconds%60)
+	}
+	return fmt.Sprintf("%d min", seconds/60)
 }
 
 // approvalDecidedMessage tells the terminal who decided a held approval.
@@ -749,11 +757,9 @@ var permissionHookDeadline = permissionCheckTimeoutFor
 // approvalExpireTimeout bounds the expire call made after the deadline.
 var approvalExpireTimeout = 5 * time.Second
 
-// hookDeadlineDecision expires the held approval on the server so no surface
-// keeps offering Approve or Deny, and denies with a reason that names the
-// timeout. A decision that landed just before the expire still wins. The
-// second result is true when the server leaves the expired call to the agent's
-// own prompt.
+// hookDeadlineDecision reports the end of the wait. Only a settled decision
+// can allow this command. A pending response leaves it for a later retry.
+// The second result indicates a handoff to the agent's own prompt.
 func hookDeadlineDecision(baseURL, token string, req permissionCheckRequest, raw []byte, deadline time.Duration) (hookDecision, bool) {
 	approvalID := req.ApprovalRequestID
 	base := strings.TrimRight(baseURL, "/")
@@ -766,6 +772,9 @@ func hookDeadlineDecision(baseURL, token string, req permissionCheckRequest, raw
 	}
 	expired := expireApprovalOnServer(base, token, approvalID, waited, "", req.AcceptsUpdatedInput)
 	switch expired.Status {
+	case "pending":
+		message := pendingHookMessage(approvalID)
+		return hookDecision{Behavior: "deny", Reason: message, SystemMessage: message, Pending: true}, false
 	case "approved", "declined":
 		// Answered just before the expiry: the decision wins.
 		behavior := "deny"
@@ -810,9 +819,8 @@ type approvalExpireResult struct {
 	ArgumentChangesNote string          `json:"argument_changes_note,omitempty"`
 }
 
-// expireApprovalOnServer posts the expiry and returns the approval afterwards
-// (status "expired", or the decision that landed first). Errors return a
-// zero result.
+// expireApprovalOnServer reports the hook deadline and returns the current
+// status, including pending. Errors return a zero result.
 func expireApprovalOnServer(baseURL, token, approvalID string, waitedSeconds int, toolUseID string, acceptsUpdatedInput bool) approvalExpireResult {
 	fields := map[string]interface{}{"reason": "hook_deadline", "waited_seconds": waitedSeconds}
 	if acceptsUpdatedInput {
@@ -1281,10 +1289,6 @@ func callPermissionCheck(
 }
 
 func callPermissionCheckWithTLS(baseURL, token string, req permissionCheckRequest, timeout, tlsTimeout time.Duration) (permissionCheckResponse, error) {
-	body, err := json.Marshal(req)
-	if err != nil {
-		return permissionCheckResponse{}, fmt.Errorf("failed to encode request: %w", err)
-	}
 	if timeout <= 0 {
 		timeout = permissionCheckTimeoutFor(permissionHookCredential{})
 	}
@@ -1307,6 +1311,11 @@ func callPermissionCheckWithTLS(baseURL, token string, req permissionCheckReques
 	var resp *http.Response
 	busyRetries := 0
 	for attempt := 1; ; attempt++ {
+		req.HookWaitSeconds = hookWaitSeconds(time.Until(deadline))
+		body, err := json.Marshal(req)
+		if err != nil {
+			return permissionCheckResponse{}, fmt.Errorf("failed to encode request: %w", err)
+		}
 		var phase permissionAttempt
 		trace := phase.trace(func() func() { return startApprovalWaitNotice(baseURL, req, time.Until(deadline)) })
 		httpReq, err := http.NewRequestWithContext(httptrace.WithClientTrace(ctx, trace), http.MethodPost, endpoint, bytes.NewReader(body))
@@ -1512,7 +1521,7 @@ func renderHookDecision(source string, decision hookDecision) map[string]interfa
 		}
 		payload := map[string]interface{}{"hookSpecificOutput": specific}
 		message := decision.SystemMessage
-		if behavior == "deny" && !decision.Parked {
+		if behavior == "deny" && !decision.Parked && !decision.Pending {
 			if message == "" {
 				message = "Denied by Preloop."
 			}

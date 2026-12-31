@@ -77,6 +77,8 @@ from preloop.services.flow_failure_messages import (
     AGENT_TOOL_LOOP,
 )
 from preloop.services.flow_failure_category import (
+    FAILURE_CATEGORIES,
+    FAILURE_CATEGORY_LABELS,
     FAILURE_CATEGORY_AGENT_NO_PROGRESS,
     FAILURE_CATEGORY_AGENT_TOOL_LOOP,
     FAILURE_CATEGORY_PUBLICATION_MISSING,
@@ -803,11 +805,6 @@ def _make_json_serializable(obj: Any) -> Any:
     elif isinstance(obj, (list, tuple)):
         return [_make_json_serializable(item) for item in obj]
     return obj
-
-
-def _first_line(detail: Any) -> str:
-    """Return the headline of an error, for a one-line commit status."""
-    return next(iter(str(detail).strip().splitlines()), "")
 
 
 def _exception_message(exc: BaseException) -> str:
@@ -2302,18 +2299,12 @@ class FlowExecutionOrchestrator:
         self,
         stored_status: str,
         *,
-        error_message: Optional[str] = None,
         result: Optional[Dict[str, Any]] = None,
     ) -> None:
-        """Set the final commit status for a terminal execution.
-
-        Used by every terminal path that is not the main run (resume after a
-        worker restart, the settlement sweep), with the same wording as the
-        main run. Posts at most once per execution.
+        """Post the final commit status for a run, resume or settlement sweep.
 
         Args:
             stored_status: The execution's stored terminal status.
-            error_message: Why a failed run failed, for the description.
             result: The stored result, to describe an incomplete review.
         """
         state = "success" if stored_status == "SUCCEEDED" else "failure"
@@ -2325,8 +2316,17 @@ class FlowExecutionOrchestrator:
         if stored_status == "STOPPED":
             description = "Preloop execution was stopped"
         elif stored_status != "SUCCEEDED":
-            detail = error_message or "Unknown error"
-            description = f"Preloop review failed: {_first_line(detail)[:80]}"
+            # A gateway limit can precede a secondary agent error. Publish only
+            # fixed labels, never diagnostics or an unrecognized category key.
+            category = getattr(self.execution_log, "failure_category", None)
+            label = (
+                FAILURE_CATEGORY_LABELS.get(category)
+                if category in FAILURE_CATEGORIES
+                else None
+            )
+            description = "Preloop review failed"
+            if label:
+                description += f": {label}"
         if stored_status != "SUCCEEDED":
             incomplete = self._describe_incomplete_review(stored_status, result)
             if incomplete:
@@ -4571,6 +4571,7 @@ class FlowExecutionOrchestrator:
                 self._read_only_review_leases = [
                     *getattr(self, "_read_only_review_leases", []),
                     lease,
+                    *execution_context.pop("_submodule_leases", []),
                 ]
             fetch_ref = execution_context.get("read_only_fetch_ref")
             if isinstance(fetch_ref, str) and fetch_ref:
@@ -4618,6 +4619,96 @@ class FlowExecutionOrchestrator:
         # reach the code host.
         if getattr(self, "_repository_binding", None) is None:
             await self._attach_trigger_tracker_credentials(execution_context)
+            await self._attach_submodule_access(execution_context)
+
+    async def _attach_submodule_access(self, execution_context: Dict[str, Any]) -> None:
+        """List repositories the run may fetch as submodules.
+
+        The repositories the run clones are always allowed. This adds the rest
+        of the flow's own list, from which a triggered run clones only one
+        entry, or, for a flow that lists none and clones what triggered it, the
+        account's active projects on the triggering tracker. A change from a
+        fork gets neither: its author chose ``.gitmodules`` and need not have
+        access to those repositories.
+
+        Args:
+            execution_context: Context to extend in place, never failed.
+        """
+        from preloop.models.crud import crud_project
+        from preloop.services.submodule_access import (
+            CONTEXT_KEY,
+            MAX_CONNECTED_PROJECTS,
+            is_fork_change,
+        )
+        from preloop.utils.repo_urls import tracker_clone_url
+
+        access: Dict[str, Any] = {"advice": "list", "repositories": []}
+        execution_context[CONTEXT_KEY] = access
+        if is_fork_change(self.trigger_event_data):
+            access["advice"] = "fork"
+            return
+        account_id = self._flow_account_id()
+        config = self._effective_git_clone_config()
+        if account_id is None or not isinstance(config, dict):
+            return
+        credentials = dict(execution_context.get("git_credentials_map") or {})
+
+        async def allow(url: Optional[str], tracker_id: Any) -> None:
+            if not url or not tracker_id:
+                return
+            key = str(tracker_id)
+            if key not in credentials:
+                credentials[key] = await self._get_tracker_credentials_by_id(key) or {}
+            credential = self._build_clone_credential(url, credentials[key])
+            access["repositories"].append(
+                {
+                    "url": strip_url_credentials(url),
+                    "username": credential.username if credential else "",
+                    "token": credential.token if credential else "",
+                }
+            )
+
+        try:
+            listed = [
+                repo
+                for repo in config.get("repositories") or []
+                if isinstance(repo, dict)
+                and (repo.get("project_id") or repo.get("repository_url"))
+            ]
+            for repo in listed:
+                url, tracker_id = repo.get("repository_url"), repo.get("tracker_id")
+                if not url:
+                    project = crud_project.get(
+                        self.db, id=str(repo["project_id"]), account_id=account_id
+                    )
+                    if project is None or not project.slug:
+                        continue
+                    tracker = project.organization.tracker
+                    url, tracker_id = (
+                        tracker_clone_url(tracker, project.slug),
+                        (tracker.id),
+                    )
+                await allow(url, tracker_id)
+            tracker_id = execution_context.get("trigger_tracker_id")
+            if listed or not tracker_id:
+                return
+            projects = crud_project.list_active_for_tracker(
+                self.db,
+                tracker_id=str(tracker_id),
+                account_id=account_id,
+                limit=MAX_CONNECTED_PROJECTS + 1,
+            )
+            if len(projects) > MAX_CONNECTED_PROJECTS:
+                access["advice"] = "many"
+                return
+            for project in projects:
+                if project.slug:
+                    tracker = project.organization.tracker
+                    await allow(tracker_clone_url(tracker, project.slug), tracker.id)
+        except Exception as exc:  # noqa: BLE001 - submodules never fail a run
+            logger.warning(
+                "Could not list repositories for submodules: %s", type(exc).__name__
+            )
 
     async def prepare_host_exec_checkout_context(self) -> Optional[Dict[str, Any]]:
         """Build the clone inputs a host-exec runner needs, with credentials.
@@ -5153,13 +5244,17 @@ class FlowExecutionOrchestrator:
                 execution_context.get("trigger_event_data")
             )
 
-        from preloop.services.flow_feedback import resolve_native_checkpoint
+        from preloop.services.flow_feedback import (
+            parked_feedback_publication,
+            resolve_native_checkpoint,
+        )
         from preloop.services.model_routing import validate_native_resume_identity
 
         resume = (self.trigger_event_data or {}).get("_resume") or {}
         from preloop.services.flow_conversations import bound_resume
 
-        native = bound_resume(self.db, execution_context) or (
+        conversation = bound_resume(self.db, execution_context)
+        native = conversation or (
             resolve_native_checkpoint(
                 self.db,
                 account_id=self.flow.account_id,
@@ -5173,12 +5268,29 @@ class FlowExecutionOrchestrator:
         if resume.get("thread_id"):
             execution_context["checkpoint_resume_authorized"] = True
             execution_context["thread_id"] = resume["thread_id"]
-        elif self._is_platform_park_resume(resume):
+            if not conversation:
+                execution_context["feedback_pr_url"] = resume.get("pr_url")
+        elif (parked := self._platform_park_parent(resume)) is not None:
             # Approval-park and child-wait resumes are created by the
             # platform from a recorded decision. The parked row names this
             # execution as its resume, which a trigger payload cannot forge.
             execution_context["checkpoint_resume_authorized"] = True
             execution_context["platform_park_resume"] = True
+            publication = parked_feedback_publication(
+                self.db,
+                account_id=self.flow.account_id,
+                flow_id=self.flow.id,
+                parked=parked,
+            )
+            if publication:
+                # Bind clone, restore and push to the same branch. Keep the
+                # parked execution and session as the checkpoint source.
+                resume = {**resume, **publication}
+                execution_context["trigger_event_data"] = {
+                    **execution_context["trigger_event_data"],
+                    "_resume": resume,
+                }
+                execution_context["feedback_pr_url"] = publication["pr_url"]
         cold_handoff = bool(native and native.get("cold_handoff_authorized"))
         if cold_handoff:
             execution_context["published_branch_handoff_authorized"] = True
@@ -10004,10 +10116,12 @@ class FlowExecutionOrchestrator:
                 category=FAILURE_CATEGORY_HOOK_BINDING_INVALID,
             ) from None
 
-    def _is_platform_park_resume(self, resume: Dict[str, Any]) -> bool:
-        """Whether ``_resume`` continues a parked run the platform resumed.
+    def _platform_park_parent(
+        self, resume: Dict[str, Any]
+    ) -> models.FlowExecution | None:
+        """Return the parked execution linked to this platform resume.
 
-        True only when the execution named by ``resume["execution_id"]``
+        The link is valid only when the execution named by ``resume["execution_id"]``
         belongs to this flow and its ``resume_execution_id`` is this
         execution, or an execution this one retries (directly or through
         a short retry chain). That link is written by the park resume path when it
@@ -10018,11 +10132,11 @@ class FlowExecutionOrchestrator:
             resume: The ``_resume`` binding from the trigger event data.
 
         Returns:
-            True when the parked row links to this execution.
+            The linked parked row, or None for an unverified resume.
         """
         parked_id = resume.get("execution_id")
         if not parked_id:
-            return False
+            return None
         from preloop.models.crud import crud_flow_execution
 
         try:
@@ -10031,32 +10145,32 @@ class FlowExecutionOrchestrator:
             )
         except Exception:
             logger.warning("Could not verify the park link of resume %s", parked_id)
-            return False
+            return None
         if parked is None or str(getattr(parked, "flow_id", "")) != str(self.flow.id):
-            return False
+            return None
         linked = str(getattr(parked, "resume_execution_id", "") or "")
         if not linked:
-            return False
+            return None
         # A retry of a failed resume is a new row whose retry chain leads
         # back to the execution the parked row names.
         current: Any = self.execution_log
         for _ in range(_MAX_PARK_RESUME_RETRY_HOPS + 1):
             if str(current.id) == linked:
-                return True
+                return parked
             retry_of = getattr(current, "retry_of_execution_id", None)
             if not retry_of:
-                return False
+                return None
             try:
                 current = crud_flow_execution.get(
                     self.db, id=str(retry_of), account_id=str(self.flow.account_id)
                 )
             except Exception:
-                return False
+                return None
             if current is None or str(getattr(current, "flow_id", "")) != str(
                 self.flow.id
             ):
-                return False
-        return False
+                return None
+        return None
 
     def _park_checkpoint_stamp(self) -> Optional[tuple[uuid.UUID, datetime]]:
         """Read which workspace checkpoint this run has, holding no transaction.
@@ -13869,33 +13983,7 @@ class FlowExecutionOrchestrator:
                     await self._update_execution_log(result=merged_result)
             self._sync_runtime_session(ended_at=datetime.now(timezone.utc))
 
-            # Update commit status to success/failure
-            status_state = "success" if stored_status == "SUCCEEDED" else "failure"
-            status_description = (
-                f"Preloop review completed: {self.flow.name}"
-                if self.flow
-                else "Preloop review completed"
-            )
-            if stored_status == "STOPPED":
-                status_description = "Preloop execution was stopped"
-            elif stored_status != "SUCCEEDED":
-                detail = agent_result.get("error_message") or "Unknown error"
-                status_description = (
-                    f"Preloop review failed: {_first_line(detail)[:80]}"
-                )
-            if stored_status != "SUCCEEDED":
-                # A run that already submitted its review says so, and names
-                # the post-review step it never completed (#1683). It fails
-                # unless every post-review step completed before the stop.
-                incomplete = self._describe_incomplete_review(
-                    stored_status, merged_result
-                )
-                if incomplete:
-                    status_state, status_description = incomplete
-            await self._update_commit_status(
-                state=status_state,
-                description=status_description,
-            )
+            await self.settle_commit_status(stored_status, result=merged_result)
             await self._notify_terminal(
                 status=stored_status,
                 result=merged_result,
@@ -13950,7 +14038,7 @@ class FlowExecutionOrchestrator:
             # Update commit status to failure
             await self._update_commit_status(
                 state="failure",
-                description=f"Preloop execution failed: {str(e)[:80]}",
+                description="Preloop execution failed",
             )
 
             if self.execution_log:

@@ -78,7 +78,7 @@ curl -fsSL https://preloop.ai/install/oss | sh
 curl -fsSL https://preloop.ai/install/cli | PRELOOP_URL=http://localhost:3000 sh
 ```
 
-The console is at `http://localhost:3000`. Each person can try the new console frame from the person menu; see [Frontend](docs/architecture/frontend.md#new-console-frame-opt-in-srcviewsauthedconsole-shellts-srcutilsconsole-preferencests). For TLS, SMTP, upgrades and Kubernetes see [Install the OSS stack](https://docs.preloop.ai/self-hosting/installation/), the Helm chart in [`helm/preloop`](helm/preloop) and the [compatibility policy](docs/compatibility.md).
+The console is at `http://localhost:3000`. New users start in the [new console](docs/architecture/frontend.md#new-console-frame-srcviewsauthedconsole-shellts-srcutilsconsole-preferencests). Existing users keep their current console. Anyone can switch between New and Classic from the person menu. For TLS, SMTP, upgrades and Kubernetes see [Install the OSS stack](https://docs.preloop.ai/self-hosting/installation/), the Helm chart in [`helm/preloop`](helm/preloop) and the [compatibility policy](docs/compatibility.md).
 Public password signups can require [self-hosted ALTCHA proof of work](helm/preloop/README.md#registration-proof-of-work).
 
 More ways in: [CLI quickstart](docs/guide/quickstart-cli.md) · [scripted and unattended onboarding](docs/guide/cli.md#agents) · [Claude Code on a subscription login](docs/guide/clients/claude-code.md) · [Claude organization settings](docs/guide/clients/claude-organization.md) · [rollout through MDM](docs/operations/mdm-recipes.md)

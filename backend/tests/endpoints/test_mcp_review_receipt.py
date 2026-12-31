@@ -270,7 +270,7 @@ async def test_gitlab_approval_records_receipt_without_head(db_session, test_use
     tracker = MagicMock()
     tracker.tracker_type = "gitlab"
     tracker.approve_merge_request = AsyncMock(return_value={"id": 9})
-    tracker.create_mr_discussion = AsyncMock(return_value={"id": "d1"})
+    tracker.create_mr_note = AsyncMock(return_value={"id": "n1"})
     await _call(
         db_session,
         test_user,
@@ -283,6 +283,83 @@ async def test_gitlab_approval_records_receipt_without_head(db_session, test_use
     assert receipt.provider == "gitlab"
     assert receipt.head_sha is None
     assert receipt.provider_review_id == "9"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("with_finding", [False, True])
+async def test_gitlab_summary_with_optional_finding(
+    db_session: Session, test_user: User, with_finding: bool
+) -> None:
+    """Only the finding should require resolution, even with a same-IID issue."""
+    from preloop.sync.trackers.gitlab import GitLabTracker
+
+    _project(db_session, test_user, tracker_type="gitlab")
+    execution = _execution(db_session, test_user)
+    tracker = GitLabTracker("t", "k", {"project_id": "42"}, initialize_client=False)
+    tracker.gl = MagicMock()
+    project = tracker.gl.projects.get.return_value
+    mr = project.mergerequests.get.return_value
+    mr.notes.create.return_value.id = 31
+    body = "Review complete."
+    result = await _call(
+        db_session,
+        test_user,
+        tracker,
+        execution,
+        review_action="comment",
+        review_body=body,
+        review_comments=[
+            {"path": "example.py", "line": 7, "body": "Check empty inputs."}
+        ]
+        if with_finding
+        else None,
+    )
+    project.issues.get.assert_not_called()
+    project.mergerequests.get.assert_called_with("7")
+    mr.notes.create.assert_called_once_with({"body": body})
+    if with_finding:
+        mr.discussions.create.assert_called_once_with(
+            {"body": "**example.py:7**\n\nCheck empty inputs."}
+        )
+    else:
+        mr.discussions.create.assert_not_called()
+    mr.approve.assert_not_called()
+    assert result.pull_request_id == "31"
+    [receipt] = _receipts(db_session, test_user, execution)
+    assert receipt.provider_review_id == "31"
+    assert receipt.review_action == "comment"
+
+
+@pytest.mark.asyncio
+async def test_gitlab_notice_failure_after_approval(
+    db_session: Session, test_user: User
+) -> None:
+    """A lost note response must not replay the vote or publish a receipt."""
+    from preloop.sync.trackers.gitlab import GitLabTracker
+
+    _project(db_session, test_user, tracker_type="gitlab")
+    execution = _execution(db_session, test_user)
+    tracker = GitLabTracker("t", "k", {"project_id": "42"}, initialize_client=False)
+    tracker.gl = MagicMock()
+    tracker.approve_merge_request = AsyncMock(return_value={"id": 9})
+    mr = tracker.gl.projects.get.return_value.mergerequests.get.return_value
+    mr.notes.create.side_effect = TimeoutError("response lost")
+    with pytest.raises(HTTPException) as error:
+        await _call(
+            db_session,
+            test_user,
+            tracker,
+            execution,
+            review_action="approve",
+            review_body="Looks good.",
+        )
+    assert error.value.status_code == 502
+    assert "Do not replay" in error.value.detail
+    assert "response lost" not in error.value.detail
+    tracker.approve_merge_request.assert_awaited_once_with("7")
+    mr.notes.create.assert_called_once_with({"body": "Looks good."})
+    mr.discussions.create.assert_not_called()
+    assert not _receipts(db_session, test_user, execution)
 
 
 @pytest.mark.asyncio
@@ -623,6 +700,7 @@ async def test_gitlab_approval_rejection_has_no_receipt(
     )
     tracker.approve_merge_request = tracker.unapprove_merge_request = denied
     tracker.create_mr_discussion = AsyncMock()
+    tracker.create_mr_note = AsyncMock()
     with pytest.raises(HTTPException) as caught:
         await _call(
             db_session,
@@ -636,6 +714,7 @@ async def test_gitlab_approval_rejection_has_no_receipt(
     assert "GitLab" in caught.value.detail
     assert "private-provider-detail" not in caught.value.detail
     denied.assert_awaited_once()
+    tracker.create_mr_note.assert_not_awaited()
     tracker.create_mr_discussion.assert_not_awaited()
     assert _receipts(db_session, test_user, execution_id) == []
 
@@ -718,3 +797,146 @@ async def test_bitbucket_retry_after_denied_approval(
     [receipt] = _receipts(db_session, test_user, execution_id)
     assert receipt.review_action == "approve"
     assert receipt.provider_review_id is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("actor", "author"),
+    [(11, 11), (11, "11"), (None, 12), (11, None), (True, 12), (11, 0), (11, "bad")],
+)
+async def test_gitlab_requires_independent_actor_before_any_write(
+    db_session: Session, test_user: object, actor: object, author: object
+) -> None:
+    """A denied approval leaves findings for a separately authorized comment."""
+    from preloop.sync.trackers.gitlab import GitLabTracker
+
+    _project(db_session, test_user, tracker_type="gitlab")
+    execution = _execution(db_session, test_user)
+    with patch("preloop.sync.trackers.gitlab.gitlab.Gitlab") as constructor:
+        tracker = GitLabTracker("tracker", "test", {"project_id": "project"})
+    client = constructor.return_value
+    client.user = SimpleNamespace(id=actor, username="reviewer")
+    mr = client.projects.get.return_value.mergerequests.get.return_value
+    mr.author = {"id": author, "username": "different"}
+    mr.web_url = "https://gitlab.example.com/example/repo/-/merge_requests/7"
+    mr.discussions.create.return_value = SimpleNamespace(id="d1", notes=[])
+    finding = {"path": "example.py", "line": 7, "body": "Check empty inputs."}
+    with pytest.raises(mcp.GitLabApprovalDenied) as refusal:
+        await _call(
+            db_session,
+            test_user,
+            tracker,
+            execution,
+            review_action="approve",
+            review_body="Approved. Ready to merge.",
+            review_comments=[finding],
+            labels=["reviewed"],
+            add_reaction="eyes",
+        )
+    assert "review_action='comment'" in refusal.value.detail
+    mr.approve.assert_not_called()
+    mr.notes.create.assert_not_called()
+    mr.discussions.create.assert_not_called()
+    mr.save.assert_not_called()
+    mr.awardemojis.create.assert_not_called()
+    assert not _receipts(db_session, test_user, execution)
+
+    result = await _call(
+        db_session,
+        test_user,
+        tracker,
+        execution,
+        review_action="comment",
+        review_comments=[finding],
+    )
+    assert "review (comment)" in result.message
+    mr.discussions.create.assert_called_once_with(
+        {"body": "**example.py:7**\n\nCheck empty inputs."}
+    )
+    [receipt] = _receipts(db_session, test_user, execution)
+    assert receipt.review_action == "comment"
+    mr.approve.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["invalid", "vote", "discussion"])
+async def test_gitlab_no_replay_after_review_failure(
+    db_session: Session, test_user: object, failure: str
+) -> None:
+    """Reject malformed findings up front and never replay uncertain writes."""
+    from preloop.sync.exceptions import TrackerResponseError
+
+    _project(db_session, test_user, tracker_type="gitlab")
+    execution = _execution(db_session, test_user)
+    tracker = MagicMock(tracker_type="gitlab")
+    tracker.approve_merge_request = AsyncMock(return_value={"id": 9})
+    tracker.create_mr_discussion = AsyncMock()
+    if failure == "vote":
+        tracker.approve_merge_request.side_effect = TrackerResponseError("private")
+    if failure == "discussion":
+        tracker.create_mr_discussion.side_effect = TrackerResponseError("private")
+    with pytest.raises(HTTPException) as error:
+        await _call(
+            db_session,
+            test_user,
+            tracker,
+            execution,
+            review_action="approve",
+            review_comments=[{}]
+            if failure == "invalid"
+            else [{"path": "example.py", "line": 7, "body": "Check empty inputs."}],
+        )
+    if failure == "invalid":
+        assert error.value.status_code == 400
+        tracker.approve_merge_request.assert_not_awaited()
+    else:
+        assert error.value.status_code == 502
+        assert "Do not replay" in error.value.detail
+        assert "private" not in error.value.detail
+        tracker.approve_merge_request.assert_awaited_once()
+    assert tracker.create_mr_discussion.await_count == int(failure == "discussion")
+    assert not _receipts(db_session, test_user, execution)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [401, 403])
+@pytest.mark.parametrize("discussion", [True, False])
+async def test_gitlab_publication_denied_after_vote(
+    db_session: Session, test_user: object, status: int, discussion: bool
+) -> None:
+    """Distinguish a rejected discussion from an uncertain write after a vote."""
+    import gitlab
+
+    from preloop.sync.trackers.gitlab import GitLabTracker
+
+    _project(db_session, test_user, tracker_type="gitlab")
+    execution = _execution(db_session, test_user)
+    with patch("preloop.sync.trackers.gitlab.gitlab.Gitlab") as constructor:
+        tracker = GitLabTracker("tracker", "test", {"project_id": "project"})
+    client = constructor.return_value
+    client.user.id = 11
+    mr = client.projects.get.return_value.mergerequests.get.return_value
+    mr.author = {"id": 12}
+    post = mr.discussions.create if discussion else mr.notes.create
+    post.side_effect = gitlab.exceptions.GitlabHttpError(
+        "private", response_code=status
+    )
+    with pytest.raises(mcp.GitLabApprovalDenied) as error:
+        await _call(
+            db_session,
+            test_user,
+            tracker,
+            execution,
+            review_action="approve",
+            review_body=None if discussion else "Review",
+            review_comments=[{"path": "example.py", "line": 7, "body": "Check inputs."}]
+            if discussion
+            else None,
+        )
+    assert error.value.status_code == 403
+    assert "denied" in error.value.detail
+    assert "not confirmed" not in error.value.detail
+    assert "private" not in error.value.detail
+    mr.approve.assert_called_once()
+    post.assert_called_once()
+    assert not _receipts(db_session, test_user, execution)

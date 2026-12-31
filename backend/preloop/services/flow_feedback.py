@@ -416,6 +416,80 @@ def launch_retry_delay(policy: dict[str, Any] | None, failures: int) -> int:
     return int(min(LAUNCH_RETRY_MAX_SECONDS, base * 4 ** max(failures, 1)))
 
 
+def _reserved_feedback_thread(
+    db: Session,
+    *,
+    account_id: uuid.UUID,
+    flow_id: uuid.UUID,
+    execution_id: uuid.UUID,
+    resume: dict[str, Any],
+) -> models.FlowThread:
+    """Verify the reserved repair, prior execution and publication together."""
+    from preloop.services.report_publication import validated_git_ref
+
+    thread = crud_flow_feedback.owned_thread(
+        db,
+        thread_id=uuid.UUID(str(resume["thread_id"])),
+        account_id=account_id,
+        flow_id=flow_id,
+    )
+    if (
+        thread is None
+        or thread.active_execution_id != execution_id
+        or str(thread.latest_execution_id) != str(resume.get("execution_id"))
+    ):
+        raise ValueError("resume_failed: checkpoint binding mismatch")
+    if (
+        not validated_git_ref(thread.branch)
+        or not thread.pr_url
+        or resume.get("pr_url") != thread.pr_url
+        or resume.get("source_branch") != thread.branch
+    ):
+        raise ValueError("resume_failed: published branch binding mismatch")
+    return thread
+
+
+def parked_feedback_publication(
+    db: Session,
+    *,
+    account_id: uuid.UUID,
+    flow_id: uuid.UUID,
+    parked: models.FlowExecution,
+) -> dict[str, str] | None:
+    """Recover publication authority separately from the linked park checkpoint.
+
+    The feedback reservation stays on the first repair across repeated parks.
+    Only committed park links can connect a later checkpoint to that repair.
+    """
+    details = parked.trigger_event_details or {}
+    resume = details.get("_resume") or {}
+    thread_id = details.get("_thread_id") or resume.get("thread_id")
+    if not thread_id:
+        return None
+    repair = parked
+    if not resume.get("thread_id"):
+        ancestors = crud_flow_execution.park_ancestor_ids(db, execution_id=parked.id)
+        root = (
+            crud_flow_execution.get(db, id=ancestors[-1], account_id=str(account_id))
+            if ancestors
+            else None
+        )
+        if root is None or root.flow_id != flow_id:
+            raise ValueError("resume_failed: park binding mismatch")
+        repair = root
+        resume = (repair.trigger_event_details or {}).get("_resume") or {}
+    if resume.get("thread_id") != thread_id:
+        raise ValueError("resume_failed: park thread binding mismatch")
+    thread = _reserved_feedback_thread(
+        db,
+        account_id=account_id,
+        flow_id=flow_id,
+        execution_id=repair.id,
+        resume=resume,
+    )
+    return {"source_branch": thread.branch, "pr_url": thread.pr_url}
+
+
 def resolve_native_checkpoint(
     db: Session,
     *,
@@ -431,31 +505,18 @@ def resolve_native_checkpoint(
     """
     if not resume.get("thread_id"):
         return None
-    thread = crud_flow_feedback.owned_thread(
+    thread = _reserved_feedback_thread(
         db,
-        thread_id=uuid.UUID(str(resume["thread_id"])),
         account_id=account_id,
         flow_id=flow_id,
+        execution_id=execution_id,
+        resume=resume,
     )
-    if (
-        thread is None
-        or thread.active_execution_id != execution_id
-        or str(thread.latest_execution_id) != str(resume.get("execution_id"))
-    ):
-        raise ValueError("resume_failed: checkpoint binding mismatch")
     prior = crud_flow_execution.get(
         db, id=thread.latest_execution_id, account_id=account_id
     )
     if prior is None or prior.flow_id != flow_id:
         raise ValueError("resume_failed: checkpoint execution mismatch")
-
-    def published_branch() -> dict[str, Any]:
-        if (
-            resume.get("pr_url") != thread.pr_url
-            or resume.get("source_branch") != thread.branch
-        ):
-            raise ValueError("resume_failed: published branch binding mismatch")
-        return {"cold_handoff_authorized": True}
 
     # Explicit adoption, a publisher/repair that never stored a recoverable
     # checkpoint, or Cloud with uploads off: review continues on the published
@@ -471,7 +532,7 @@ def resolve_native_checkpoint(
         or not has_artifact_ref
         or not settings.flow_artifact_direct_upload
     ):
-        return published_branch()
+        return {"cold_handoff_authorized": True}
     from preloop.agents.cli_session import valid_session_id
 
     if not valid_session_id(
@@ -829,6 +890,8 @@ def decide(
         return "blocked", state.blocked_reason
     if state.checks_passed and state.reviews_passed and not state.blocked_reason:
         return "ready", None
+    if state.checks_passed and state.review_wait_reason:
+        return "waiting", state.review_wait_reason
     return "waiting", "review_or_ci_pending"
 
 

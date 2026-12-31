@@ -228,6 +228,26 @@ export class ConsoleReadCache {
     return entry.saved as SavedRead<T> | undefined;
   }
 
+  /** Join an opening page read without consuming the page's first answer. */
+  joinBegun<T>(
+    query: ConsoleQuery,
+    signal?: AbortSignal
+  ): Promise<T> | undefined {
+    signal?.throwIfAborted();
+    const entry = this.entries.get(this.key(query));
+    if (!entry || entry.begun === undefined || entry.outdated) return;
+    if (entry.pending) {
+      this.observe(entry, signal);
+      return entry.pending as Promise<T>;
+    }
+    if (
+      entry.saved &&
+      entry.saved.savedAt >= entry.begun &&
+      Date.now() - entry.begun < BEGUN_MS
+    )
+      return Promise.resolve(entry.saved.value as T);
+  }
+
   /** Cancel a shared request only after the last interested view leaves. */
   private observe(entry: Entry, signal?: AbortSignal): void {
     const controller = entry.controller!;

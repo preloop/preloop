@@ -48,9 +48,8 @@ const (
 	// claudePromptTailBytes bounds how much of a transcript is searched for
 	// the pending call. The call was written just before the hook started.
 	claudePromptTailBytes = 8 << 20
-	// claudePromptWaitSeconds is the longest approval window a server grants
-	// by default. The approval route's own timeout ends the wait before this.
-	claudePromptWaitSeconds = 30 * 24 * 60 * 60
+	// A prompt can outlive its hook. Leave time to report the handoff.
+	claudePromptWaitSeconds = claudeCodeHookHostTimeoutCapSeconds - approvalHookProcessHeadroomSeconds
 	claudePromptHostTimeout = claudePromptWaitSeconds + approvalHookProcessHeadroomSeconds
 )
 
@@ -170,11 +169,14 @@ func (route permissionRoute) resolveClaudePrompt(raw []byte) hookDecision {
 	}
 	waited := 0
 	if errors.Is(result.err, errPermissionWaitExpired) {
-		waited = maxApprovalWorkflowTimeoutSeconds // the most the expire call accepts
+		waited = claudePromptWaitSeconds
 	}
-	// Nobody waits for this approval any more, so no surface may offer it. An
-	// answer that landed first still counts.
+	// A decision that landed before the handoff still counts.
 	last := expireApprovalOnServer(baseURL, cred.Token, req.ApprovalRequestID, waited, local.id(), req.AcceptsUpdatedInput)
+	if last.Status == "pending" {
+		message := pendingHookMessage(req.ApprovalRequestID)
+		return hookDecision{Behavior: "deny", Pending: true, Reason: message, SystemMessage: message}
+	}
 	if last.ApprovalOutcome != nil && (last.Status == "approved" || last.Status == "declined") {
 		decision := "deny"
 		if last.Status == "approved" {
@@ -203,6 +205,9 @@ func claudePromptDecision(resp permissionCheckResponse) hookDecision {
 	}
 	if resp.NativeHookReleased || resp.Parked {
 		return pass
+	}
+	if resp.ReasonCode == "approval_pending" {
+		return hookDecision{Behavior: "deny", Pending: true, Reason: resp.Reason, SystemMessage: resp.Reason, OperatorNote: pass.OperatorNote}
 	}
 	if resp.TimedOut {
 		pass.SystemMessage = "Nobody answered this prompt in Preloop in time. Answer it here."
@@ -604,10 +609,10 @@ func writeClaudePromptRoute(out io.Writer, client *api.Client, baseURL, agentID 
 		return
 	}
 	timeout := route.TimeoutSeconds
-	if timeout <= 0 {
-		timeout = 300
+	window := "inherited"
+	if timeout > 0 {
+		window = approvalWaitDuration(timeout)
 	}
-	window := approvalWaitDuration(timeout)
 	if timeout >= 7200 && timeout%3600 == 0 {
 		window = fmt.Sprintf("%d h", timeout/3600)
 	}
@@ -615,14 +620,14 @@ func writeClaudePromptRoute(out io.Writer, client *api.Client, baseURL, agentID 
 	if route.Prompts == "rules" {
 		asked = "The rest is asked in Preloop."
 	}
-	say(asked+" Approval route: %s, timeout %s. After that the approval expires and Claude Code asks in the terminal.", firstNonEmptyString(name, id), window)
+	say(asked+" Approval route: %s, timeout %s. The hook waits up to %s or until the request closes.", firstNonEmptyString(name, id), window, approvalWaitDuration(claudePromptWaitSeconds))
 	if route.Prompts != "" {
 		say("Why: %s. Change %s", decides, change)
 	}
 	if !*route.Enforced {
 		say("Native approvals are off. That still approves other calls automatically and does not affect these prompts.")
 	}
-	say("Until then a background agent's prompt can be answered only in Preloop, not in the terminal.")
+	say("Answer a background prompt only in Preloop. If the hook has returned, the agent must ask again after approval.")
 	say("Change the timeout at %s/console/inbox/approval-routes?edit_workflow=%s (12 hours = 43200 seconds). It applies to every approval on that route.", base, url.QueryEscape(id))
 }
 

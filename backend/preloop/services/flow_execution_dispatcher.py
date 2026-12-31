@@ -55,7 +55,7 @@ async def authorize_dispatched_run(execution_id: uuid.UUID | str) -> None:
     from preloop.services import builtin_conversation as agent
 
     # Recovery and resume must recheck the private binding even in OSS.
-    private_rollout = agent.everyone()
+    private_rollout = agent.private_rollout()
     if not private_rollout and get_authorizer() is None:
         return
 

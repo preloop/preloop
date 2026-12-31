@@ -32,6 +32,7 @@ from preloop.config import settings
 from preloop.models import crud, models
 from preloop.models.crud.platform_review_publication import CLAIM_STALE_AFTER
 from preloop.models.models.platform_review_publication import (
+    REVIEW_INCOMPLETE,
     STATE_FAILED,
     STATE_POSTED,
     STATE_PUBLISHING,
@@ -52,6 +53,7 @@ from preloop.services.publication_credentials import (
     validate_publication_tracker,
 )
 from preloop.services.trusted_publisher import PublicationError, PublicationLease
+from preloop.utils.platform_review_marker import review_marker
 
 logger = logging.getLogger(__name__)
 
@@ -98,6 +100,7 @@ _SHA_RE = re.compile(r"^[0-9a-f]{40}([0-9a-f]{24})?$")
 #: Length caps of the rendered review.
 MAX_BODY_CHARS = 60000
 MAX_SUMMARY_CHARS = 4000
+MAX_INCOMPLETE_REASON_CHARS = 1000
 MAX_FINDINGS = 50
 MAX_FINDING_TITLE_CHARS = 200
 MAX_FINDING_BODY_CHARS = 2000
@@ -1758,14 +1761,6 @@ def structured_findings(
     return findings, max(total - len(findings), 0)
 
 
-def review_marker(execution_id: Any, head_sha: str, nonce: str) -> str:
-    """Hidden first line that lets a retry recognise its own review."""
-    return (
-        f"<!-- preloop-platform-review v1 execution={execution_id} "
-        f"head={head_sha} nonce={nonce} -->"
-    )
-
-
 def execution_url(execution_id: Any) -> str:
     """Console URL of an execution, built from server configuration only."""
     return f"{settings.preloop_url.rstrip('/')}/console/flows/executions/{execution_id}"
@@ -1834,6 +1829,7 @@ def render_review(
     inline: Mapping[str, set[int]],
     pinned_files: bool = False,
     schema: Mapping[str, Any] | None = None,
+    incomplete: bool = False,
 ) -> tuple[str, list[dict[str, Any]]]:
     """Build the review body and inline comments from a validated result.
 
@@ -1852,17 +1848,38 @@ def render_review(
         inline: Diff lines per file; a finding becomes an inline comment only
             when its path and line are in it.
         schema: The flow's ``result_schema``, for the order of extra fields.
+        incomplete: The reviewer reported that it could not finish. The body
+            says first that it does not count as a review, then why, and
+            calls the findings provisional.
 
     Returns:
         ``(body, comments)`` for GitHub's "create a review".
     """
     findings, omitted = structured_findings(result, schema)
     comments: list[dict[str, Any]] = []
-    parts = [
-        review_marker(execution_id, head_sha, nonce),
-        f"### Preloop review: {plain_text(verdict, 64, single_line=True)}",
-        f"Reviewed commit `{head_sha}`. This review covers that commit only.",
-    ]
+    shown_verdict = plain_text(verdict, 64, single_line=True)
+    parts = [review_marker(execution_id, head_sha, nonce, incomplete=incomplete)]
+    if incomplete:
+        parts += [
+            "### Incomplete Preloop review: this does not count as a review",
+            f"No verdict is recorded for commit `{head_sha}`. Preloop posts what "
+            "the reviewer found so that it is not lost.",
+            "**Why it is incomplete**",
+            "The run ended, but the reviewer reported that it could not finish "
+            f"the review (verdict: {shown_verdict}).",
+        ]
+        why = plain_text(
+            _first_text(result, ("reason", "error", "message")),
+            MAX_INCOMPLETE_REASON_CHARS,
+        )
+        parts.append(
+            _quote(why) if why else "What it wrote about this is in the text below."
+        )
+    else:
+        parts += [
+            f"### Preloop review: {shown_verdict}",
+            f"Reviewed commit `{head_sha}`. This review covers that commit only.",
+        ]
     if pinned_files:
         parts.append(
             "A separate compatibility check covered only the administrator-selected files at pinned dependency commits."
@@ -1871,7 +1888,10 @@ def render_review(
         _first_text(result, ("summary", "review", "overview")), MAX_SUMMARY_CHARS
     )
     if summary:
-        parts += ["**Summary**", _quote(summary)]
+        parts += [
+            "**What the reviewer wrote**" if incomplete else "**Summary**",
+            _quote(summary),
+        ]
     raw_checked = result.get("checked", result.get("checks"))
     checked = [
         plain_text(item, MAX_CHECKED_ITEM_CHARS, single_line=True)
@@ -1883,7 +1903,14 @@ def render_review(
     checked = [item for item in checked if item][:MAX_CHECKED_ITEMS]
     checked_block = "\n".join(f"- {item}" for item in checked)[:12000]
     total = len(findings) + omitted
-    parts.append(f"**Findings ({total})**" if total else "**Findings:** none reported")
+    heading = "Provisional findings" if incomplete else "Findings"
+    parts.append(
+        f"**{heading} ({total})**" if total else f"**{heading}:** none reported"
+    )
+    if incomplete and total:
+        parts.append(
+            "No completed review confirmed these. Check each one before acting on it."
+        )
     used = sum(len(part) + 2 for part in parts) + len(checked_block)
     rendered = 0
     for index, finding in enumerate(findings, start=1):
@@ -1917,7 +1944,12 @@ def render_review(
         parts += ["**What was checked**", checked_block]
     parts.append(
         f"Execution: {execution_url(execution_id)}\n\n"
-        "Posted by Preloop from the validated result of a read-only review run."
+        + (
+            "Posted by Preloop from a read-only review run that did not complete."
+            if incomplete
+            else "Posted by Preloop from the validated result of a read-only "
+            "review run."
+        )
     )
     return "\n\n".join(parts)[:MAX_BODY_CHARS], comments
 
@@ -1936,6 +1968,60 @@ class PublicationPlan:
     verdict: str | None
     #: Why no review is planned; None when one is.
     reason: str | None
+    #: No review is planned, but what the reviewer found is posted as a comment
+    #: that says it is incomplete. It changes nothing else in the plan.
+    incomplete: bool = False
+
+
+def _incomplete_review_postable(
+    flow: Any,
+    execution: Any,
+    integrity: Mapping[str, Any] | None,
+    evidence: Mapping[str, Any] | None,
+    evidence_floor: str,
+) -> bool:
+    """Whether a failed run holds an incomplete review that may be posted.
+
+    Only a reviewer that finished normally and answered ``verdict: error``
+    qualifies. The answer must pass every check a completed review passes
+    (schema, bound commit, inspection, narrative, evidence), except the one
+    that rejects it for saying that it did not finish. Crashes, limits,
+    timeouts and integrity failures stay status-only.
+
+    Args:
+        flow: The execution's flow.
+        execution: A terminal execution.
+        integrity: The controller's integrity outcome.
+        evidence: Stored tool-evidence counts.
+        evidence_floor: The flow's evidence level.
+
+    Returns:
+        True when a comment marked as incomplete may be posted.
+    """
+    result = getattr(execution, "result", None)
+    stored = getattr(execution, "result_schema_validation", None)
+    schema = getattr(flow, "result_schema", None)
+    return (
+        getattr(execution, "status", None) == "FAILED"
+        and getattr(execution, "failure_category", None) == "agent_reported_failure"
+        and isinstance(result, Mapping)
+        and result.get("verdict") == "error"
+        and result.get("success") is not True
+        and isinstance(stored, Mapping)
+        and stored.get("valid") is True
+        and isinstance(schema, Mapping)
+        and getattr(flow, "validate_result", True) is True
+        and validate_result_document(result, schema).get("valid") is True
+        and bool(
+            plain_text(
+                _first_text(result, ("summary", "review", "overview")),
+                MAX_SUMMARY_CHARS,
+            )
+        )
+        and isinstance(integrity, Mapping)
+        and list(integrity.get("reasons") or []) == ["review_declared_incomplete"]
+        and evidence_satisfied(evidence, evidence_floor)
+    )
 
 
 def plan_publication(
@@ -1962,6 +2048,10 @@ def plan_publication(
     tool-evidence counts (``evidence``) are checked after the result is
     otherwise postable. A miss is ``evidence_incomplete`` and uses the same
     neutral status as an integrity refusal.
+
+    A run whose reviewer answered ``verdict: error`` gets no review either.
+    The plan is then ``incomplete`` when the answer may be posted as a
+    comment that says so; the status and ``reason`` are the same either way.
 
     Args:
         flow: The execution's flow.
@@ -2055,6 +2145,10 @@ def plan_publication(
             ),
             verdict=None,
             reason=reason,
+            incomplete=reason == "run_not_succeeded"
+            and _incomplete_review_postable(
+                flow, execution, integrity, evidence, _block_evidence_level(block)
+            ),
         )
     action = (block.get("verdict_actions") or {}).get(verdict, "comment")
     return PublicationPlan(
@@ -2542,9 +2636,21 @@ async def _post_review(
     Returns:
         Column values to record on the publication row.
     """
-    assert plan.review_action is not None and plan.verdict is not None
-    event = REVIEW_EVENTS[plan.review_action]
-    marker = review_marker(execution.id, binding.head_sha, row.nonce)
+    if plan.incomplete:
+        # Always a plain comment, whatever the flow maps the verdict to.
+        action, verdict = "comment", str(execution.result["verdict"])
+    else:
+        assert plan.review_action is not None and plan.verdict is not None
+        action, verdict = plan.review_action, plan.verdict
+    recorded = {
+        "review_state": REVIEW_INCOMPLETE if plan.incomplete else STATE_POSTED,
+        "review_action": action,
+        **({"review_reason": plan.reason} if plan.incomplete else {}),
+    }
+    event = REVIEW_EVENTS[action]
+    marker = review_marker(
+        execution.id, binding.head_sha, row.nonce, incomplete=plan.incomplete
+    )
     pull = await github.pull()
     from preloop.services.execution_refinalize import refinalization_mark
 
@@ -2583,21 +2689,23 @@ async def _post_review(
                 and _is_bot(existing)
             ):
                 return {
-                    "review_state": STATE_POSTED,
-                    "review_action": plan.review_action,
+                    **recorded,
                     "review_id": str(existing.get("id")),
                     "body_digest": _digest(existing["body"]),
                     "_verify": None,
                 }
     body, comments = render_review(
         execution.result,
-        verdict=plan.verdict,
+        verdict=verdict,
         execution_id=execution.id,
         head_sha=binding.head_sha,
         nonce=row.nonce,
         pinned_files=bool(getattr(binding, "context_grant_id", None)),
-        inline=diff_lines(await github.files()),
+        # Inline comments open threads that a person must resolve and that do
+        # not say they are provisional: an incomplete review has none.
+        inline={} if plan.incomplete else diff_lines(await github.files()),
         schema=schema,
+        incomplete=plan.incomplete,
     )
     payload: dict[str, Any] = {
         "commit_id": binding.head_sha,
@@ -2631,8 +2739,7 @@ async def _post_review(
         raise PlatformReviewError("readback_mismatch", check="review_absent")
     digest = _digest(body)
     return {
-        "review_state": STATE_POSTED,
-        "review_action": plan.review_action,
+        **recorded,
         "review_id": review_id,
         "body_digest": digest,
         "_verify": {"event": event, "digest": digest},
@@ -2764,6 +2871,7 @@ async def _confirm_recorded_review(
             pinned_files=bool(getattr(binding, "context_grant_id", None)),
             inline={},
             schema=schema if isinstance(schema, Mapping) else None,
+            incomplete=row.review_state == REVIEW_INCOMPLETE,
         )
         digests = {_digest(current)}
     await _confirm_review(
@@ -2977,9 +3085,10 @@ async def _publish_claimed(
         # Only an explicit call reaches here again; the permission may have
         # been approved on the App installation since.
         row = record(db, row=row, status_state=None, status_reason=None)
-    want_review = plan.review_action is not None and row.review_state is None
+    posts_review = plan.review_action is not None or plan.incomplete
+    want_review = posts_review and row.review_state is None
     want_status = plan.status_value is not None and row.status_state is None
-    if plan.review_action is None and row.review_state is None:
+    if not posts_review and row.review_state is None:
         row = record(db, row=row, review_state=STATE_SKIPPED, review_reason=plan.reason)
     if plan.status_value is None and row.status_state is None:
         row = record(
@@ -3004,7 +3113,7 @@ async def _publish_claimed(
     confirm_review = (
         owed
         and not want_review
-        and row.review_state == STATE_POSTED
+        and row.review_state in (STATE_POSTED, REVIEW_INCOMPLETE)
         and bool(row.review_id)
     )
     confirm_status = (
@@ -3089,7 +3198,17 @@ async def _publish_claimed(
                     # is about to be posted; a refusal writes the status on
                     # the bound commit either way.
                     failures = check_live_preconditions(pre, await github.pull())
-                    if failures:
+                    if failures and plan.incomplete:
+                        # The status of an incomplete run never depended on
+                        # the live pull request; only the comment is dropped.
+                        want_review = False
+                        row = record(
+                            db,
+                            row=row,
+                            review_state=STATE_SKIPPED,
+                            review_reason="precondition_failed",
+                        )
+                    elif failures:
                         raise PreconditionFailedError(failures)
                 if want_review:
                     try:
@@ -3113,7 +3232,7 @@ async def _publish_claimed(
                         posted = "_verify" in values
                         verify = values.pop("_verify", None)
                         row = record(db, row=row, **values)
-                        if posted:
+                        if posted and not plan.incomplete:
                             _record_receipt(db, row, binding=binding)
                         if verify is not None:
                             await _confirm_review(
@@ -3175,12 +3294,16 @@ async def _publish_claimed(
         # The review is posted and recorded; the publication stays open so
         # that a publish call can add the status once the App may set it.
         raise PlatformReviewError("statuses_permission_missing")
-    wrote = STATE_POSTED in (row.review_state, row.status_state)
+    wrote = (
+        row.review_state in (STATE_POSTED, REVIEW_INCOMPLETE)
+        or row.status_state == STATE_POSTED
+    )
     if row.review_state == STATE_POSTED:
         state = STATE_POSTED
     elif row.status_state == STATE_POSTED:
         # A commit status without a review (the run did not produce a
-        # postable verdict, or the head moved) is never called ``posted``.
+        # postable verdict, or the head moved) is never called ``posted``,
+        # not even when a comment marked as incomplete went with it.
         state = STATE_STATUS_ONLY
     else:
         state = STATE_SKIPPED
@@ -3188,12 +3311,20 @@ async def _publish_claimed(
         db,
         row=row,
         state=state,
-        reason=row.review_reason
+        # An incomplete run stays "did not succeed", also when its comment was
+        # left out for another reason (``review_reason``).
+        reason=(plan.reason if plan.incomplete else row.review_reason)
         or (row.status_reason if row.status_reason != "not_configured" else None),
         retryable=False,
         next_attempt_at=None,
         readback_check=None,
-        posted_at=datetime.now(timezone.utc).replace(tzinfo=None) if wrote else None,
+        # A later explicit call writes nothing more for an incomplete run.
+        posted_at=(
+            (row.posted_at if plan.incomplete else None)
+            or datetime.now(timezone.utc).replace(tzinfo=None)
+        )
+        if wrote
+        else None,
     )
 
 
@@ -3392,6 +3523,7 @@ async def publish_platform_review(
     # for the caller, who may want to check again before posting.
     automatic_retry = mode == MODE_AUTOMATIC
     was_posted = row.review_state == STATE_POSTED
+    was_incomplete = row.review_state == REVIEW_INCOMPLETE
     outcome = "success"
     details: dict[str, Any] = {}
     try:
@@ -3448,6 +3580,13 @@ async def publish_platform_review(
     if not was_posted:
         current = store.get_for_execution(db, execution_id=str(execution.id))
         posted_now = current is not None and current.review_state == STATE_POSTED
+        if (
+            current is not None
+            and current.review_state == REVIEW_INCOMPLETE
+            and not was_incomplete
+        ):
+            # Not a delivered review, so ``posted_by`` stays none.
+            details["review"] = REVIEW_INCOMPLETE
     posted_by = (
         (POSTED_MANUALLY if explicit else POSTED_AUTOMATICALLY)
         if posted_now
@@ -3736,6 +3875,9 @@ def platform_review_projection(
         a review posted before the record existed. ``tool_evidence``, when
         requested, is the count summary of the stored records. Contains no
         credential, no provider response and no evidence values.
+        ``review`` is ``incomplete`` when a comment marked as incomplete was
+        posted: it is not a review, so ``status`` is not ``posted`` and
+        ``posted_by`` is ``none``.
         ``readback_check`` names the last comparison that failed
         (``review_body``, ``status_absent``, and the other read-back checks).
         It can stay set when a later attempt fails for another reason while
@@ -4025,7 +4167,7 @@ async def preview_refinalized_publication(
     if row is not None:
         if row.review_state == STATE_POSTED:
             return refused("already_posted")
-        if row.review_state == STATE_SKIPPED:
+        if row.review_state in (STATE_SKIPPED, REVIEW_INCOMPLETE):
             return refused(row.review_reason or row.reason or "review_already_decided")
         if row.state == STATE_SKIPPED or (
             row.state == STATE_FAILED and not row.retryable

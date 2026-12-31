@@ -392,6 +392,8 @@ describe('Add descriptors', () => {
     const { pages, actions } = launchers(access());
     for (const [query, href] of Object.entries({
       users: '/console/people',
+      coworkers: '/console/people',
+      directory: '/console/people',
       policies: '/console/rules',
       overview: '/console',
       cost: '/console/spend',
@@ -419,6 +421,8 @@ describe('Add descriptors', () => {
     const reader = launchers(access(['view_runtime_sessions']));
     for (const query of [
       'users',
+      'coworkers',
+      'directory',
       'policies',
       'budget',
       'connections',
@@ -581,8 +585,10 @@ describe('Add descriptors', () => {
     const member = access(['view_users']);
     member.capability = allowed.capability;
     expect(
-      findGroups('access', launchers(member).pages, [])[0].results[0].href
-    ).to.equal('/console/people/access');
+      findGroups('access', launchers(member).pages, []).flatMap((group) =>
+        group.results.map((row) => row.href)
+      )
+    ).not.to.include('/console/people/access');
     const { pages, actions } = launchers(allowed);
     for (const [query, path] of Object.entries({
       access: 'people/access',
@@ -1690,8 +1696,102 @@ describe('launchers in the console shell', () => {
     ).to.deep.equal([]);
   });
 
+  for (const reason of [
+    'admins_only',
+    'forbidden',
+    'rollout',
+    'no_access',
+    'account_off',
+    'no_model',
+  ]) {
+    it(`keeps Find without Chat for a member denied by ${reason}`, async () => {
+      const { currentConsoleSession } = await import('../console-session');
+      (window as any).BRAND_CONFIG.docs_url = 'https://example.com/docs';
+      grants = ['view_agents', 'view_policies'];
+      features = { policies_console: true, preloop_agent: true };
+      const read = fetchStub.withArgs(sinon.match(/\/agent\/eligibility$/));
+      read.callsFake(async () =>
+        reason === 'forbidden'
+          ? new Response(null, { status: 403 })
+          : Response.json({
+              available: false,
+              reason,
+              can_manage: false,
+              can_choose_model: false,
+            })
+      );
+      const el = await mount(true);
+      await waitUntil(() => read.called, 'checked membership');
+      await waitUntil(
+        () => currentConsoleSession()?.agentOffered === false,
+        'withdrew setup prompts'
+      );
+      expect(
+        el.shadowRoot!.querySelector(
+          'preloop-agent-panel, [data-testid=agent-indicator]'
+        )
+      ).to.equal(null);
+      const find = findIn(el)!;
+      expect(
+        find.shadowRoot!.querySelector('.trigger .grow')?.textContent
+      ).to.equal('Find');
+      const bar = el.shadowRoot!.querySelector('console-bottom-bar')!;
+      expect(
+        bar.shadowRoot!.querySelector('button span')?.textContent
+      ).to.equal('Find');
+      await find.open();
+      const input = find.shadowRoot!.querySelector('input')!;
+      input.value = 'help';
+      input.dispatchEvent(new Event('input'));
+      await find.updateComplete;
+      expect(find.shadowRoot!.querySelector('[role=option]')).to.exist;
+      expect(
+        find.shadowRoot!.querySelector(
+          '[data-testid=find-ask], [data-testid=find-ask-unavailable]'
+        )
+      ).to.equal(null);
+    });
+  }
+
+  it('keeps admin setup when the account is off', async () => {
+    features = { policies_console: true, preloop_agent: true };
+    fetchStub
+      .withArgs(sinon.match(/\/agent\/eligibility$/))
+      .callsFake(async () =>
+        Response.json({
+          available: false,
+          reason: 'account_off',
+          can_manage: true,
+        })
+      );
+    const el = await mount(true);
+    await waitUntil(() => !!findIn(el)?.ask, 'setup offered');
+  });
+
+  it('recovers from a failed eligibility read when Find opens', async () => {
+    features = { policies_console: true, preloop_agent: true };
+    const read = fetchStub.withArgs(sinon.match(/\/agent\/eligibility$/));
+    read.onFirstCall().rejects(new TypeError('Network unavailable'));
+    read.callsFake(async () =>
+      Response.json({ available: true, reason: 'available' })
+    );
+    const el = await mount(true);
+    await waitUntil(() => read.called && !!findIn(el)?.ask, 'retry possible');
+    await findIn(el)!.open();
+    await waitUntil(() => read.calledTwice && !!findIn(el)?.ask, 'retried');
+  });
+
   it('offers Find and keyboard chat to members without flow permissions', async () => {
     grants = ['view_ai_models', 'view_policies'];
+    fetchStub
+      .withArgs(sinon.match(/\/agent\/eligibility$/))
+      .callsFake(async () =>
+        Response.json({
+          available: true,
+          reason: 'available',
+          can_manage: false,
+        })
+      );
     features = { policies_console: true, preloop_agent: true };
     const el = await mount(true);
     const find = findIn(el)! as unknown as {
@@ -1726,7 +1826,10 @@ describe('launchers in the console shell', () => {
       expect(box.right).to.be.at.most(width);
     }
     button.click();
-    await waitUntil(() => panel.open, 'panel opened');
+    await waitUntil(
+      () => panel.open && panel.access?.available === true,
+      'eligible panel opened'
+    );
     panel.close();
     expect(el.shadowRoot!.activeElement).to.equal(button);
   });
@@ -1759,9 +1862,9 @@ describe('launchers in the console shell', () => {
       open(): Promise<void>;
       close(): void;
     };
-    await waitUntil(() => find.ask, 'Ask offered');
+    await waitUntil(() => !!find.askUnavailable, 'daily notice');
     await find.open();
-    await waitUntil(() => !find.ask, 'Ask withdrawn');
+    expect(find.ask).to.equal(false);
     expect(find.askUnavailable).to.contain('is used up');
     expect(find.askUnavailable).to.match(
       /It resets at \d{1,2}:\d{2}( [AP]M)? \S+?\./

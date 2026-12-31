@@ -537,7 +537,7 @@ def _claim(
     waiting = crud.warm_workspace(db, flow, user.id)
     if waiting is None or waiting.id != row.id:
         return None
-    if not agent.everyone():
+    if not agent.private_rollout():
         try:
             from_thread.run(
                 FlowTriggerService(db)._authorize_flow_run,
@@ -771,7 +771,7 @@ def _panel_thread(
     host = state["panel_flow_id"] or state["history_flow_id"]
     if not policy or not host or host != policy.flow_id:
         raise HTTPException(404, "Conversation unavailable.")
-    if not agent.everyone() and not state["can_end"]:
+    if not agent.private_rollout() and not state["can_end"]:
         raise HTTPException(403, "Flow execution permission required.")
     row = crud.get(db, conversation_id, user.account_id, lock=True)
     if not row or row.owner_user_id != user.id or row.flow_id != host:
@@ -893,7 +893,7 @@ def _send(
     if private:
         # Before anything waits in line for an answer the day cannot pay for.
         agent.require_room(db, current_user, row, body.message)
-    if not (session and flow.builtin_agent and agent.everyone()):
+    if not (session and flow.builtin_agent and agent.private_rollout()):
         try:
             from_thread.run(
                 FlowTriggerService(db)._authorize_flow_run,

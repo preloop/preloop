@@ -101,6 +101,7 @@ import {
   navOwner,
   navigationFoot,
   navigationTree,
+  showPeopleAccess,
   type NavAccess,
   type NavEntry,
 } from '../../components/console-navigation';
@@ -154,7 +155,7 @@ import {
 } from '../../utils/console-nav-choice';
 import { getConsoleReaderIdentity } from '../../utils/console-auth-identity';
 import { pageTitle } from '../../utils/page-title';
-import { agentDayNotice } from '../../components/agent-day';
+import { agentOffer } from '../../components/agent-day';
 import {
   askPreloopAgent,
   clearPendingAsk,
@@ -374,8 +375,11 @@ export class ConsoleShell extends LitElement {
   /** Opaque membership and permission revision for the open launchers. */
   @state() private _scope = '';
   @state() private _agentStatus: AgentStatus = 'idle';
-  /** Why the agent takes no words today, as read when Find opened. */
-  @state() private _agentDay = { scope: '', notice: '' };
+  private _agentCache?: ConsoleReadCache;
+  private _agentRead = 0;
+  /** Keep Chat out of the header and Find until the initial check settles. */
+  @state() private _agentDenied?: boolean;
+  @state() private _agentNotice = '';
   @state() private _catalogue?: ActionCatalogue;
   private readonly _actions = new ActionCatalogueStore();
   @state() private _actionCache?: ConsoleReadCache;
@@ -1505,9 +1509,17 @@ export class ConsoleShell extends LitElement {
       session && sameScope(session.cache.scope, scope)
         ? session.cache
         : new ConsoleReadCache(scope);
+    const agentCache = this._agentEnabled() ? cache : undefined;
+    if (this._agentCache !== agentCache) {
+      this._agentCache = agentCache;
+      this._agentDenied = undefined;
+      this._agentNotice = '';
+      if (agentCache) void this._checkAgentOffer();
+    }
     setConsoleSession({
       enabled: this._newFrame,
       agentOffered: this._agentOffered(),
+      peopleAccess: showPeopleAccess(this._navAccess()),
       mcpCodeMode: this.features.mcp_code_mode === true,
       permissions: this._permissions ?? null,
       waiting:
@@ -1665,19 +1677,31 @@ export class ConsoleShell extends LitElement {
   private _refreshFindActions(): void {
     void this._refreshActions();
     void this._checkActivityHome();
-    void this._checkAgentDay();
+    void this._checkAgentOffer();
   }
 
-  /** Find must not take words the agent would only refuse. */
-  private async _checkAgentDay(): Promise<void> {
-    if (!this._agentOffered()) return;
-    const scope = this._scope;
-    const notice = await agentDayNotice();
-    if (scope === this._scope) this._agentDay = { scope, notice };
-  }
-
-  private _agentDayNotice(): string {
-    return this._agentDay.scope === this._scope ? this._agentDay.notice : '';
+  /** Recheck when Find opens, even if a previous rollout excluded this member. */
+  private async _checkAgentOffer(): Promise<void> {
+    const cache = this._agentCache;
+    if (!cache || cache.disposed) return;
+    const read = ++this._agentRead;
+    const offer = await agentOffer();
+    const session = currentConsoleSession();
+    if (
+      read !== this._agentRead ||
+      cache.disposed ||
+      cache !== this._agentCache ||
+      cache !== session?.cache ||
+      !this.isConnected
+    )
+      return;
+    this._agentNotice = offer?.notice ?? '';
+    this._agentDenied = offer ? !offer.offered : (this._agentDenied ?? false);
+    if (!offer || session.agentOffered === offer.offered) return;
+    setConsoleSession({ ...session, agentOffered: offer.offered });
+    // Routed pages also offer Ask and setup help from the current session.
+    if (this.firstElementChild instanceof LitElement)
+      this.firstElementChild.requestUpdate();
   }
 
   private _forms(catalogue?: ActionCatalogue): {
@@ -3941,6 +3965,7 @@ export class ConsoleShell extends LitElement {
           ${
             this._newFrame && !this._windowMode
               ? html`<console-bottom-bar
+                  .findOnly=${this._agentDenied === true}
                   @focusin=${this._onBarFocus}
                   .owner=${navOwner(this._currentPath, this._currentSearch)}
                   .waiting=${this._newFrameBadge}
@@ -3956,12 +3981,11 @@ export class ConsoleShell extends LitElement {
     `;
   }
 
-  /**
-   * The Preloop agent is offered only in the new frame, outside session
-   * windows, when this instance reports it. The server still decides per
-   * person and account; the panel shows why it cannot answer.
-   */
   private _agentOffered(): boolean {
+    return this._agentEnabled() && !this._agentDenied;
+  }
+
+  private _agentEnabled(): boolean {
     return (
       this._newFrame &&
       !this._windowMode &&
@@ -3977,14 +4001,15 @@ export class ConsoleShell extends LitElement {
    */
   private _agentUnavailableReason(): string {
     if (!this._newFrame || this._windowMode || !this._featuresLoaded) return '';
-    if (this._agentOffered()) return this._agentDayNotice();
+    if (this._agentDenied) return '';
+    if (this._agentOffered()) return this._agentNotice;
     if (this._featuresUnavailable)
       return 'Could not check whether the Preloop agent is available.';
     return 'The Preloop agent is not turned on for this Preloop instance.';
   }
 
   private _renderAgentIndicator(): TemplateResult | typeof nothing {
-    if (!this._agentOffered()) return nothing;
+    if (!this._agentEnabled() || this._agentDenied !== false) return nothing;
     const [icon, label] = {
       idle: ['chat-dots', 'Chat'],
       working: ['hourglass-split', 'Working'],
@@ -4151,6 +4176,7 @@ export class ConsoleShell extends LitElement {
     const planAvailable = navigation?.children.home?.includes('plan') ?? false;
     return html`${this._renderNavigationToggle()}<console-find-dialog
         slot="find"
+        .findOnly=${this._agentDenied === true}
         .account=${currentConsoleSession()?.cache.scope.account ?? ''}
         @find-open=${(event: CustomEvent<string>) => {
           this._findTarget = { href: event.detail, scope: this._scope };
@@ -4168,7 +4194,7 @@ export class ConsoleShell extends LitElement {
         }
         .canStartSession=${canStartRunnerSession(this._permissions)}
         .launch=${this._launch}
-        ?ask=${this._agentOffered() && !this._agentDayNotice()}
+        ?ask=${this._agentEnabled() && this._agentDenied === false && !this._agentNotice}
         askUnavailable=${this._agentUnavailableReason()}
         @refresh-actions=${this._refreshFindActions}
         scope=${this._scope}

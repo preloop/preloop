@@ -326,7 +326,7 @@ The Sessions page opts into the observer's `serverOrdered` and
 `mobileListDetail` properties. Other hosts retain activity ordering and stacked
 phone panes. Toolbar actions use a separate slot from the live result count.
 
-In the opt-in frame, the session case keeps Live, Replay and Optimize in one
+In the new console, the session case keeps Live, Replay and Optimize in one
 view. Opening Optimize reads the retained turns, prior results and applied
 changes. Only Generate starts an analysis. The server scopes each job to the
 reader, frozen turn selection and model. Apply rebuilds the proposed settings
@@ -413,14 +413,15 @@ width and sets `--console-main-offset` to 0; the page keeps its maximum width an
 stays centred. The width moves only after a click, with the console motion
 tokens.
 
-### New console frame (opt-in, `src/views/authed/console-shell.ts`, `src/utils/console-preferences.ts`)
+### New console frame (`src/views/authed/console-shell.ts`, `src/utils/console-preferences.ts`)
 
-Each person can switch to the new console frame from the person menu
-(`console-frame-switch`). The choice is stored per person, never per browser,
-and the old frame stays the default. The router and shell share one in-memory
-read of the choice, profile and features. Only a verified member who opted
-in starts the navigation and account label reads. The opening page can reuse
-a matching account response once.
+New identities start in New on every installation, including Cloud. The
+server saves that preference when creating the person. Joining an account
+keeps the existing preference, including an unset choice that opens Classic.
+People can switch either way from the person menu (`console-frame-switch`).
+The router and shell share one in-memory read of the choice, profile and
+features. Only a verified member using New starts the navigation and account
+label reads. The opening page can reuse a matching account response once.
 
 After the server confirms the new console, the browser keeps a small hint for
 that person and account (`preloop.console.frame`). The next visit opens the

@@ -5,19 +5,21 @@ from uuid import UUID
 
 from sqlalchemy import ForeignKey, String, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .base import Base
+from .person import Person
 
 
 class ConsolePreference(Base):
-    """The frame a person explicitly chose across all their memberships."""
+    """The initial or chosen frame shared by all memberships of one person."""
 
     __tablename__ = "console_preference"
 
     person_id: Mapped[UUID] = mapped_column(
         ForeignKey("person.id", ondelete="CASCADE"), unique=True
     )
+    person: Mapped[Person] = relationship()
     new_console: Mapped[bool | None]
     revision: Mapped[int] = mapped_column(default=0, server_default="0")
 

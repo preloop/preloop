@@ -45,6 +45,7 @@ test("approval carries real session identity and honors explicit denial", async 
       assert.equal(init.headers.Authorization, "Bearer test-token");
       assert.deepEqual(JSON.parse(init.body), {
         source: "pi",
+        hook_wait_seconds: 585,
         tool_name: "Bash",
         tool_input: { command: "echo hi" },
         session_id: "session-a",

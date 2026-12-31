@@ -284,9 +284,7 @@ class Routing:
             and not human.approver_team_ids
             and len(self.deciders) >= required
         )
-        seconds = resolve_approval_window(
-            requested_seconds=flow.timeout_seconds, account=self.account
-        ).seconds
+        seconds = resolve_approval_window(workflow=flow, account=self.account).seconds
         labels = sorted(self.dependencies.get(flow.id, [])) if include_usage else []
         hidden = len(eligible) - len(names)
         if hidden:

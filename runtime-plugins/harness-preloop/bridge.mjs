@@ -107,9 +107,8 @@ export class Bridge {
         /\/control\/ws$/,
         "/permission-check",
       );
-      const timeout = AbortSignal.timeout(
-        this.config.approval_timeout_ms || 600_000,
-      );
+      const timeoutMs = this.config.approval_timeout_ms || 600_000;
+      const timeout = AbortSignal.timeout(timeoutMs);
       const response = await this.fetch(url.toString(), {
         method: "POST",
         headers: {
@@ -119,6 +118,10 @@ export class Bridge {
         signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
         body: JSON.stringify({
           source: this.config.runtime,
+          hook_wait_seconds: Math.max(
+            1,
+            Math.min(86400, Math.floor(timeoutMs / 1000) - 15),
+          ),
           tool_name: canonicalToolName(name),
           tool_input: {
             ...input,

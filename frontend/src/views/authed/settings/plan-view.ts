@@ -399,7 +399,9 @@ export class PlanView extends LitElement {
         ? 'No card required. The Free plan does not expire.'
         : subscription.cancel_at_period_end
           ? `Ends on ${this._periodEnd()}.`
-          : `Renews on ${this._periodEnd()}.`;
+          : subscription.status === 'trialing'
+            ? `Trial ends on ${this._periodEnd()}.`
+            : `Renews on ${this._periodEnd()}.`;
       return { label: 'Your plan', disabled: true, note };
     }
 
@@ -434,7 +436,7 @@ export class PlanView extends LitElement {
       return {
         label: `Choose ${plan.name}`,
         disabled: true,
-        note: 'Only a billing owner or account administrator can change this subscription.',
+        note: 'Ask the billing owner or a billing manager to change the plan.',
       };
     }
 
@@ -464,7 +466,10 @@ export class PlanView extends LitElement {
     return upgrade
       ? {
           label: `Upgrade to ${plan.name}`,
-          note: `${unlocks}Applies immediately, with credit for the unused time. The next step shows the exact amount.`,
+          note:
+            options.current_subscription.status === 'trialing'
+              ? `${unlocks}Applies immediately. Nothing due today. Billing starts when your trial ends on ${this._periodEnd()}.`
+              : `${unlocks}Applies immediately, with credit for the unused time. The next step shows the exact amount.`,
         }
       : {
           label: `Switch to ${plan.name}`,
@@ -563,6 +568,35 @@ export class PlanView extends LitElement {
     window.location.assign(url);
   }
 
+  private _seatAction() {
+    const o = this._options;
+    const addon = o?.current_plan?.seat_addon;
+    if (!o?.current_subscription || !addon || this._trialExpired(o))
+      return nothing;
+    const used =
+      (o.current_usage.active_users ?? 0) +
+      (o.current_usage.pending_invitations ?? 0);
+    if (used >= addon.max_users)
+      return html`<span
+        >All seats are taken.
+        ${o.can_manage_billing ? 'Compare plans below.' : 'Ask a billing manager to change plans.'}</span
+      >`;
+    if (!o.can_manage_billing)
+      return html`<span>Ask a billing manager to invite another person.</span>`;
+    const annual = o.current_subscription.interval === 'year';
+    const rate = annual
+      ? addon.price_per_user_annually
+      : addon.price_per_user_monthly;
+    const href = isNewConsole()
+      ? '/console/people/invitations?dialog=invite'
+      : '/console/settings/invitations?dialog=invite';
+    return html`<span
+      ><a data-testid="add-seat" href=${href}>Add a seat</a> by inviting
+      someone. Each seat beyond the included seats costs
+      $${rate}/${annual ? 'year' : 'month'}.</span
+    >`;
+  }
+
   private _renderCurrentPlanLine() {
     const id = this._currentPlanId();
     const name = id === 'free' ? 'Free' : this._options?.current_plan?.name;
@@ -582,6 +616,7 @@ export class PlanView extends LitElement {
             ? 'Unavailable'
             : 'Checking your account…'
       }
+      ${this._seatAction()}
     </div>`;
   }
 
@@ -735,10 +770,15 @@ export class PlanView extends LitElement {
         padding: 3rem 0;
       }
 
+      .current-plan a {
+        margin-inline-start: 0.3em;
+        color: var(--sl-color-primary-600);
+        text-decoration: underline;
+      }
       .current-plan {
         display: flex;
         flex-wrap: wrap;
-        gap: var(--sl-spacing-small);
+        gap: var(--sl-spacing-small, 0.75rem);
         align-items: baseline;
       }
 

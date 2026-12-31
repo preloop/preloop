@@ -179,14 +179,23 @@ def _models(read: Read, w: pulse.Window) -> dict[str, Any]:
         facts[key] = sum(known) if known else None
     # Apart, so the totals stay index-only: only the failed rows are read for
     # whose call it was.
+    bucket = func.date_trunc(w.granularity, USAGE.timestamp)
     failures = read.db.execute(
         select(
+            bucket.label("at"),
             func.count().label("failed"),
             func.count().filter(USAGE.status_code == 429).label("rate_limited"),
-        ).where(model_scope(read, w), failed_request_condition())
-    ).one()
-    facts["failed"], facts["rate_limited"] = failures
+        )
+        .where(model_scope(read, w), failed_request_condition())
+        .group_by(bucket)
+    ).all()
+    failed = {row.at: row.failed for row in failures}
+    facts["failed"] = sum(failed.values())
+    facts["rate_limited"] = sum(row.rate_limited for row in failures)
     by_time = {row["bucket"]: row for row in rows}
+    facts["failed_series"] = [
+        failed.get(t, 0) if t in by_time else None for t in w.starts
+    ]
     for key, gap in (
         ("requests", None),
         ("dollars", "unpriced"),
@@ -741,7 +750,13 @@ def gateway(read: Read) -> Result:
         facts = _models(read, read.window)
         planes["model"] = {
             k: facts[k]
-            for k in ("requests", "failed", "rate_limited", "requests_series")
+            for k in (
+                "requests",
+                "failed",
+                "rate_limited",
+                "requests_series",
+                "failed_series",
+            )
         }
         if facts["failed"]:
             planes["model"]["failures"] = _failures(read)

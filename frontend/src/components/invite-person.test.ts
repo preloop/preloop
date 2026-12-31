@@ -64,6 +64,7 @@ function stubApi(
   options: {
     rbac?: boolean;
     sendStatus?: number;
+    planId?: string;
     delayed?: Promise<Response>;
     emailSent?: boolean;
     mail?: boolean;
@@ -87,7 +88,12 @@ function stubApi(
       if (options.delayed) return options.delayed;
       if (options.sendStatus === 402)
         return json(
-          { detail: { code: 'seat_limit_reached', plan_id: 'free' } },
+          {
+            detail: {
+              code: 'seat_limit_reached',
+              plan_id: options.planId ?? 'free',
+            },
+          },
           402
         );
       return options.sendStatus && options.sendStatus >= 400
@@ -379,7 +385,7 @@ describe('invite-person', () => {
     expect(el.roleLimit).to.equal('This role cannot connect agents.');
   });
 
-  it('offers the system Developer role for own-agent setup', async () => {
+  it('explains access before selection and offers Developer for own agents', async () => {
     localStorage.setItem('accessToken', 'local');
     stubApi();
     const el = await openDialog();
@@ -392,6 +398,26 @@ describe('invite-person', () => {
     el['roles'] = [...roles, developer];
     el.requestUpdate();
     await el.updateComplete;
+    expect(root(el).querySelector('input[name="role"]:checked')).to.be.null;
+    const meaning = (role: string): string =>
+      root(el)
+        .querySelector(`input[value="${role}"]`)!
+        .closest('label')!
+        .querySelector('small')!.textContent!;
+    expect(meaning('developer')).to.include('manages their own agents');
+    expect(meaning('developer')).to.include(
+      'Cannot run flows or decide approvals'
+    );
+    expect(meaning('member')).to.include('Executor');
+    expect(meaning('member')).to.include('runs flows, views costs');
+    expect(meaning('member')).to.include(
+      'decide requests routed to them or their team'
+    );
+    expect(meaning('member')).to.include('no people or teams are named');
+    expect(meaning('approver')).to.include(
+      'Same Executor permissions as Member'
+    );
+    expect(meaning('approver')).to.include('selected approval route');
     await fillPerson(el, 'Developer');
     expect(el.roleLimit).to.equal('');
     expect(
@@ -597,6 +623,16 @@ describe('invite-person', () => {
     expect(writes).to.be.empty;
   });
 
+  it('offers plan changes instead of a second trial on a paid plan', async () => {
+    stubApi({ sendStatus: 402, planId: 'pro' });
+    const el = await review();
+    await el.send();
+    await el.updateComplete;
+    expect(root(el).querySelector('.error a')?.getAttribute('href')).to.contain(
+      '/plan'
+    );
+    expect(root(el).textContent).not.to.include('Start Team trial');
+  });
   for (const status of [402, 503]) {
     it(`requires explicit retry after refusal and stops on uncertainty (${status})`, async () => {
       const writes = stubApi({ sendStatus: status });
@@ -606,9 +642,7 @@ describe('invite-person', () => {
       expect(root(el).textContent).to.include('Step 3 of 4');
       expect(writes.length).to.equal(1);
       if (status === 402) {
-        expect(root(el).textContent)
-          .to.include('Start Team trial')
-          .and.include('Inviting teammates needs the Team plan');
+        expect(root(el).textContent).to.include('Ask a billing manager');
         expect(root(el).activeElement?.getAttribute('role')).to.equal('alert');
       } else expect(root(el).textContent).to.include('Check People');
       await el.send();
@@ -727,12 +761,7 @@ describe('invite-person', () => {
     expect(
       root(el).querySelectorAll('sl-button[variant="primary"]').length
     ).to.equal(1);
-    // Every label states what it means.
     expect(root(el).textContent).to.contain('Billing depends on owner rights.');
-    expect(root(el).textContent).to.contain('Cannot change rules.');
-    expect(root(el).textContent).to.contain(
-      'decides on held calls routed to them'
-    );
 
     primary(el).click();
     await el.updateComplete;

@@ -33,6 +33,7 @@ from preloop.services.approval_review import (
     policy_review,
 )
 from preloop.services.chat_approval_context import (
+    BATCH_LABEL,
     CHANGED_LABEL,
     approval_context_for_request,
     recorded_member,
@@ -193,6 +194,8 @@ def call_blocks(
     if shorten(headline, 150) != headline:
         section(headline)
     section(who + "\nTool " + " · ".join(filter(None, [tool, facts.get("Server")])))
+    if facts.get(BATCH_LABEL):
+        section(f"{BATCH_LABEL}\n{facts[BATCH_LABEL]}")
     if facts.get(CHANGED_LABEL):
         section(f"{CHANGED_LABEL}\n{facts[CHANGED_LABEL]}")
     args = approval_arguments(request)

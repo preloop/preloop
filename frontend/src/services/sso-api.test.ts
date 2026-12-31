@@ -1,6 +1,6 @@
 import { expect } from '@open-wc/testing';
 import sinon from 'sinon';
-import { discoverSso, localSsoUrl, ssoApi } from './sso-api';
+import { discoverSso, googleSsoStart, localSsoUrl, ssoApi } from './sso-api';
 import { invalidateApiCaches } from '../api';
 
 describe('SSO API safety', () => {
@@ -9,6 +9,42 @@ describe('SSO API safety', () => {
     invalidateApiCaches();
     localStorage.clear();
   });
+  it('only accepts a bare relative Google start route from an anonymous lookup', async () => {
+    const start = '/api/v1/auth/sso/11111111-2222-4333-8444-555555555555/start';
+    localStorage.setItem('accessToken', 'synthetic-stored-token');
+    const fetch = sinon.stub(window, 'fetch');
+    fetch.resolves(Response.json({ sso_url: start }));
+    expect(await googleSsoStart()).to.equal(start);
+    expect(fetch.firstCall.args[0]).to.equal('/api/v1/auth/sso/google');
+    expect(fetch.firstCall.args[1]).to.include({
+      method: 'GET',
+      credentials: 'omit',
+      cache: 'no-store',
+      redirect: 'error',
+    });
+    expect(fetch.firstCall.args[1]?.headers).to.be.undefined;
+    for (const value of [
+      null,
+      [start],
+      `${location.origin}${start}`,
+      `//example.com${start}`,
+      `/other/..${start}`,
+      start.replace('11111111', 'bad'),
+      start.replace('start', 'START'),
+      start + '/',
+      start + '?',
+      start + '?next=/',
+      start + '#',
+      start + '#fragment',
+      start + '\n',
+    ]) {
+      fetch.resolves(Response.json({ sso_url: value }));
+      expect(await googleSsoStart(), String(value)).to.equal(null);
+    }
+    fetch.resolves(new Response('invalid'));
+    expect(await googleSsoStart()).to.equal(null);
+  });
+
   it('rejects cross-origin, script, credentialed and non-SSO redirects', () => {
     for (const value of [
       'https://evil.example/api/v1/auth/sso/start',

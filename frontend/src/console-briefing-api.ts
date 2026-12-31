@@ -188,6 +188,7 @@ export interface ActivityDetails {
   personal?: boolean;
   histogram?: Record<'calls' | 'errors' | 'work', (number | null)[]> & {
     total?: (number | null)[];
+    sessions?: (number | null)[];
     failed_runs?: (number | null)[];
   };
 }
@@ -248,6 +249,7 @@ export interface GatewayPlane {
   /** What most failed requests have in common, largest group first. */
   failures?: (FailureGroup & { model?: string | null })[];
   requests_series?: (number | null)[];
+  failed_series?: (number | null)[];
   endpoints: string[];
   docs: string;
   limits?: {

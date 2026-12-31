@@ -11,7 +11,7 @@ import {
   type Destination,
 } from './rule-matches';
 import { currentConsoleSession } from '../console-session';
-import { isNewConsole } from '../utils/console-preferences';
+import { validRouteWindow } from './answer-window';
 import { confirmDialog } from './confirm-dialog';
 import { savedBesideDraft } from './saved-beside-draft';
 import { FormDraft } from '../controllers/form-draft';
@@ -84,7 +84,8 @@ export interface ApprovalWorkflow {
   approver_team_ids?: string[];
   close_on_decline?: boolean;
   approvals_required?: number;
-  timeout_seconds?: number;
+  timeout_seconds?: number | null;
+  expired_unanswered_30d?: number;
   timeout_decision?: 'decline' | 'approve';
   /** False while nobody chose timeout_decision and it is only the default. */
   timeout_decision_set?: boolean;
@@ -138,7 +139,7 @@ interface TypedRoute {
   name: string;
   description: string;
   type: string;
-  timeout: number;
+  timeout: number | null;
   unanswered: 'decline' | 'approve';
   questions: QuestionDefaults;
   alerts?: NotificationPolicy | null;
@@ -276,7 +277,7 @@ export class ApprovalWorkflowDialog extends LitElement {
   @state() private _name = '';
   @state() private _description = '';
   @state() private _approvalType = 'standard';
-  @state() private _timeoutSeconds = 300;
+  @state() private _timeoutSeconds: number | null = null;
   @state() private _timeoutDecision: 'decline' | 'approve' = 'decline';
   @state() private _alerts: NotificationPolicy | null = null;
   @state() private _questionDefaults: QuestionDefaults = 'account';
@@ -449,7 +450,7 @@ export class ApprovalWorkflowDialog extends LitElement {
       }
 
       .workflow-type-row {
-        grid-template-columns: minmax(0, 3fr) minmax(0, 1fr);
+        grid-template-columns: minmax(0, 1fr);
       }
 
       @media (max-width: 520px) {
@@ -623,8 +624,12 @@ export class ApprovalWorkflowDialog extends LitElement {
         ],
         [
           'Timeout',
-          duration(saved.timeout_seconds || 300),
-          duration(this._timeoutSeconds),
+          saved.timeout_seconds
+            ? duration(saved.timeout_seconds)
+            : 'Account setting',
+          this._timeoutSeconds
+            ? duration(this._timeoutSeconds)
+            : 'Account setting',
         ],
         [
           'If nobody answers',
@@ -754,7 +759,7 @@ export class ApprovalWorkflowDialog extends LitElement {
       this._slackId = destination?.connection_id || '';
       this._slackChannel = destination?.channel_id || '';
       this._slackDms = destination?.dms ?? true;
-      this._timeoutSeconds = this.policy.timeout_seconds || 300;
+      this._timeoutSeconds = this.policy.timeout_seconds ?? null;
       this._timeoutDecision = this.policy.timeout_decision ?? 'decline';
       this._alerts = this.policy.notification_policy ?? null;
       this._questionDefaults = questionDefaults(this.policy);
@@ -792,7 +797,7 @@ export class ApprovalWorkflowDialog extends LitElement {
     this._approvalType = 'standard';
     this._slackId = this._slackChannel = '';
     this._slackDms = true;
-    this._timeoutSeconds = 300;
+    this._timeoutSeconds = null;
     this._timeoutDecision = 'decline';
     this._alerts = null;
     this._questionDefaults = 'account';
@@ -820,10 +825,7 @@ export class ApprovalWorkflowDialog extends LitElement {
 
   private _isFormValid(): boolean {
     if (!this._name.trim()) return false;
-    if (
-      this.reviewed &&
-      (!Number.isInteger(this._timeoutSeconds) || this._timeoutSeconds <= 0)
-    )
+    if (!validRouteWindow(this._timeoutSeconds, this.policy?.timeout_seconds))
       return false;
 
     switch (this._approvalType) {
@@ -1675,19 +1677,35 @@ DENY if:
             </div>
 
             <div class="form-field">
-              <label class="form-label">Timeout (seconds)</label>
+              <label class="form-label">Time to answer (seconds)</label>
               <sl-input
                 aria-label="Timeout in seconds"
                 type="number"
-                min="30"
-                help-text=${isNewConsole() && this._timeoutSeconds > 0 ? `${this._timeoutSeconds} seconds is ${duration(this._timeoutSeconds)}.` : ''}
-                .value=${String(this._timeoutSeconds)}
-                @sl-input=${(e: any) =>
-                  (this._timeoutSeconds = this.reviewed
-                    ? Number(e.target.value)
-                    : parseInt(e.target.value) || 300)}
+                min=${this._timeoutSeconds === this.policy?.timeout_seconds ? Math.min(300, this._timeoutSeconds ?? 300) : 300}
+                max="2592000"
+                placeholder="Use account setting"
+                .value=${String(this._timeoutSeconds ?? '')}
+                @sl-input=${(e: Event) => {
+                  const value = (e.target as HTMLInputElement).value;
+                  this._timeoutSeconds = value === '' ? null : Number(value);
+                }}
               ></sl-input>
             </div>
+          </div>
+          <div class="form-field">
+            <small
+              >Leave blank to inherit, or set 5 minutes to 30 days. A flow can
+              override this route.</small
+            >
+            ${
+              this.open
+                ? html`<answer-window
+                    .seconds=${this._timeoutSeconds}
+                    .editable=${this._hasGrant('manage_account') && this._hasGrant('manage_policies')}
+                  ></answer-window>`
+                : null
+            }
+            ${this.policy?.expired_unanswered_30d != null ? html`<small>${this.policy.expired_unanswered_30d} expired unanswered on this route among requests made in the last 30 days.</small>` : null}
           </div>
 
           <sl-divider></sl-divider>

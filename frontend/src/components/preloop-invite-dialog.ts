@@ -1,3 +1,5 @@
+import { invitationLimit } from '../services/plan-limit';
+import { consoleHref } from '../console-route-aliases';
 import { LitElement, html, css } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import {
@@ -88,6 +90,11 @@ export class PreloopInviteDialog extends LitElement {
         gap: var(--sl-spacing-small);
       }
 
+      .error-alert a {
+        margin-inline-start: 0.3em;
+        color: var(--sl-color-primary-600);
+        text-decoration: underline;
+      }
       .error-alert {
         display: block;
         overflow-wrap: anywhere;
@@ -154,6 +161,7 @@ export class PreloopInviteDialog extends LitElement {
   private unsentInvites: FailedInvite[] = [];
 
   @state() private teamRequired = false;
+  @state() private planLimit = false;
   private closeTimer?: number;
   /** Whether the teams and roles have been asked for. */
   private dataRequested = false;
@@ -281,6 +289,7 @@ export class PreloopInviteDialog extends LitElement {
       if (!current()) return;
       if (message) {
         this.teamRequired = false;
+        this.planLimit = false;
         this.error = message;
       }
     } catch (error) {
@@ -311,6 +320,7 @@ export class PreloopInviteDialog extends LitElement {
       this.selectedTeamIds = [];
       this.emailsText = '';
       this.teamRequired = false;
+      this.planLimit = false;
       this.error = null;
       this.successMessage = null;
       this.failedInvites = [];
@@ -386,6 +396,7 @@ export class PreloopInviteDialog extends LitElement {
       teams === null &&
       (this.selectedTeamIds.length ||
         this.teamRequired ||
+        this.planLimit ||
         typeof features.features.rbac !== 'boolean')
     )
       throw new Error('Could not verify access options.');
@@ -576,6 +587,7 @@ export class PreloopInviteDialog extends LitElement {
       if (!this.current(generation)) return;
       this.error = null;
       this.teamRequired = false;
+      this.planLimit = false;
       this.successMessage = null;
       const previousCreations = this.created.size;
       const failed: FailedInvite[] = [];
@@ -607,15 +619,25 @@ export class PreloopInviteDialog extends LitElement {
             this.unconfirmed = [...this.unconfirmed, email];
             return;
           }
-          if (result.reason.detail?.required_plan === 'team') {
-            this.teamRequired = true;
-          }
+          const limit =
+            result.reason.status === 402
+              ? invitationLimit(
+                  result.reason.detail,
+                  hasPermission(
+                    this.owner?.permissions ?? null,
+                    'manage_billing'
+                  )
+                )
+              : undefined;
+          if (limit?.trial) this.teamRequired = true;
+          else if (limit) this.planLimit = true;
           failed.push({
             email: emails[index],
             reason:
-              result.reason instanceof Error && result.reason.message
+              limit?.message ??
+              (result.reason instanceof Error && result.reason.message
                 ? result.reason.message
-                : 'Failed to send',
+                : 'Failed to send'),
           });
         }
       });
@@ -721,6 +743,7 @@ export class PreloopInviteDialog extends LitElement {
                   >
                     <sl-icon slot="icon" name="exclamation-octagon"></sl-icon>
                     ${this.error}
+                    ${this.planLimit ? html`<a href=${consoleHref('/console/settings/plan')}>Compare plans</a>` : ''}
                     ${
                       this.failedInvites.length > 0
                         ? html`<ul class="failure-list">

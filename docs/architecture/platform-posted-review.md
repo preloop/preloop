@@ -78,7 +78,7 @@ Inline comments come only from structured findings in the result.
 
 | Actor | Credential | Can write to GitHub |
 | --- | --- | --- |
-| Container, model, approval hook | read lease: `contents: read` on one repository | no |
+| Container, model, approval hook | read lease: `contents: read` on one repository; one more for each [submodule](../guide/flows/restricted-ci.md#submodules-in-a-read-only-review) the base commit uses | no |
 | CI identity (the caller's CI key) | Preloop CI key | no; it can ask Preloop to publish its own execution |
 | Control plane, publication step | publish lease, see below | one review, one commit status |
 
@@ -104,7 +104,8 @@ publication attempt:
 
 ## What is posted
 
-Only fields of the stored result, and only when all of these hold:
+Only fields of the stored result, and only when all of these hold (one
+exception: [incomplete reviews](#incomplete-reviews)):
 
 - the execution is `SUCCEEDED`;
 - the result passed the schema gate when it was captured;
@@ -264,6 +265,36 @@ cannot authorize a later write.
 `platform_review.source` is `tracker_event` or `restricted_ci`.
 `posted_by` stays `automatic` or `manual`.
 
+## Incomplete reviews
+
+A run whose reviewer finished normally and answered `verdict: error` is
+`FAILED` with `agent_reported_failure`. `plan_publication` plans no review for
+it, and the status is `incomplete_state`. When the plan is also `incomplete`,
+the result is posted as a `COMMENT` review whose first visible line says that
+it does not count as a review. `verdict_actions` and `verdict_states` are not
+consulted, and there are no inline comments, because their threads would have
+to be resolved and do not say that they are provisional.
+
+The plan is `incomplete` only when the result passes the schema now and at
+capture, has a non-empty narrative, meets the evidence level, and integrity
+evaluation rejects it for `review_declared_incomplete` and nothing else. An
+unread diff, another commit, a degenerate text, a crash, a limit or a timeout
+stays status-only. The target checks, escaping, size limits, nonce adoption
+and read-back are those of a completed review.
+
+Readers must not take it for a review:
+
+- the row keeps `state` `status_only` (`skipped` without a commit status) and
+  `reason` `run_not_succeeded`; only `review_state` is `incomplete`. Readers of
+  delivered reviews require `posted` in both columns.
+- no `review_publication_receipt` is written, and `posted_by` stays `none`.
+- its hidden first line carries `outcome=incomplete`. Reconciliation of
+  implementation threads, `get_pull_request.head_reviews` and the repository's
+  own review trigger skip a bot review that starts with it.
+
+There is no setting: `platform_review` is the consent to post what a review
+run found, and `enabled`, `mode` and `project_ids` apply unchanged.
+
 ## Exact commit
 
 The review is created with `commit_id` equal to the bound head. The status is
@@ -288,7 +319,7 @@ was not reviewed.
 - `status.incomplete_state` (`error` or `failure`, optional): set with the
   neutral description "Review did not complete; no verdict for this commit"
   when the run stopped, failed or returned no valid result, so a required
-  status is not left waiting forever. Without it nothing is posted for such
+  status is not left waiting forever. Without it no status is set for such
   runs.
 - No `pending` status is set at trigger time. All writes stay on the
   completion path; a required context that has not reported shows as
@@ -396,13 +427,14 @@ is recorded as a completion fact on the execution and projected as
 | `pending` | not attempted yet | not attempted yet | none |
 | `publishing` | attempt in flight | attempt in flight | none |
 | `posted` | posted | posted, or not configured | none |
-| `status_only` | none, by rule | posted | `run_not_succeeded`, `result_not_valid`, `verdict_unmapped`, `head_moved`, `pull_request_closed` |
-| `skipped` | none | none | same reasons, when no status applies |
+| `status_only` | none, by rule, or `incomplete` | posted | `run_not_succeeded`, `result_not_valid`, `verdict_unmapped`, `head_moved`, `pull_request_closed` |
+| `skipped` | none, or `incomplete` | none | same reasons, when no status applies |
 | `failed` | see `review` | see `commit_status` | the failure |
 
 `posted` always means a review is on the pull request. A run that did not
 succeed and only received the `incomplete_state` status reads `status_only`
-with `review: "skipped"`, never `posted`.
+with `review: "skipped"`, never `posted`. With an incomplete review it reads
+`review: "incomplete"`.
 
 ## Failure isolation
 
@@ -465,7 +497,7 @@ reading.
 | 5 | The result names another pull request, repository or commit | target only from the binding; unknown result fields are not read | `test_result_naming_another_pull_request_is_ignored`, `test_publish_request_cannot_name_a_target` |
 | 6 | Shared flow: project A's run or key posts on, or reads, project B | binding, per-repository lease, principal-owned queries | `test_two_projects_on_one_shared_flow_never_cross`, `test_ci_identity_cannot_publish_another_principals_execution` |
 | 7 | A verdict lands on a commit that was not reviewed | `commit_id` and status SHA from the binding; moved head skips the review | `test_moved_head_skips_the_review_and_keeps_the_status_on_the_reviewed_sha`, `test_closed_pull_request_gets_no_review`, `test_pull_request_identity_mismatch_is_refused` |
-| 8 | An invalid, stopped or failed run posts a verdict | plan requires SUCCEEDED, stored validity and re-validation | `test_invalid_stopped_and_failed_runs_post_no_verdict`, `test_stored_result_that_no_longer_matches_the_schema_is_not_posted`, `test_incomplete_run_posts_nothing_without_incomplete_state` |
+| 8 | An invalid, stopped or failed run posts a verdict; an incomplete review is taken for a review | plan requires SUCCEEDED, stored validity and re-validation | `test_invalid_stopped_and_failed_runs_post_no_verdict`, `test_stored_result_that_no_longer_matches_the_schema_is_not_posted`, `test_incomplete_run_posts_nothing_without_incomplete_state`; `test_platform_review_incomplete.py` |
 | 9 | Retries, restarts or republish calls duplicate the review | claim row, recorded writes, nonce adoption | `test_duplicate_delivery_and_republish_post_once`, `test_live_claim_blocks_a_concurrent_attempt`, `test_lost_response_after_posting_is_adopted_not_reposted`, `test_review_with_a_foreign_marker_is_not_adopted` |
 | 10 | What GitHub holds differs from what was sent | read-back of actor, target and content; a lag is retried, a present difference is final and an explicit call can repair a record whose provider state matches | `test_read_back_mismatch_is_recorded_and_never_cleared_by_a_retry`, `test_present_difference_stays_final`, `test_review_that_stays_invisible_is_pending_then_verified`, `test_explicit_repair_of_a_different_body_stays_failed` |
 | 11 | A posting failure corrupts or hides the review result | isolation, bounded retry, explicit recovery | `test_posting_failure_leaves_status_and_result_untouched_then_recovers`, `test_automatic_retries_are_bounded`, `test_unexpected_error_during_publication_is_recorded_not_raised`, `test_completion_path_swallows_a_publication_crash` |

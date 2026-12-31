@@ -175,6 +175,7 @@ def test_gateway(
     gateway = client.get(endpoint)
     model = gateway.json()["details"]["planes"]["model"]
     assert model["endpoints"] == ["/openai/v1", "/anthropic/v1", "/google/v1"]
+    assert sum(n or 0 for n in model["failed_series"]) == 1
     assert model["failed"] == model["rate_limited"] == 1
     assert model["limits"][0]["requests_limit"] == 10
     assert "out-of-range" not in gateway.text and "private-value" not in gateway.text
@@ -477,6 +478,7 @@ def test_model_buckets_cover_only_the_requested_interval(
         "tokens": 18,
         "dollars": 2.5,
         "requests_series": [1, 1, *empty, 1],
+        "failed_series": [0, 1, *empty, 0],
         "dollars_series": [0, None, *empty, 2.5],
         "tokens_series": [11, None, *empty, 7],
     }

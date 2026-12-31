@@ -26,7 +26,7 @@ from typing import (
     Union,
 )
 from sqlalchemy.orm import Session
-from urllib.parse import urlparse, urlunparse
+from urllib.parse import unquote, urlparse, urlunparse
 from sqlalchemy.exc import SQLAlchemyError
 
 from fastapi import HTTPException
@@ -1120,13 +1120,41 @@ def _find_issue_by_identifier(db: Session, identifier: str, account_id: str) -> 
     raise IssueNotFoundError(f"Issue not found: {identifier}")
 
 
+def _validate_gitlab_issue_target(issue: Issue, target: str) -> None:
+    """Check the synced issue against the URL before reading or writing it."""
+    from preloop.services.issue_lookup import _tracker_host
+
+    parsed = parse_issue_url(target)
+    if (
+        not parsed
+        or not parsed.project
+        or parsed.path_word not in ("issues", "work_items")
+    ):
+        return
+    tracker = issue.project.organization.tracker
+    if tracker.tracker_type != "gitlab":
+        if "/-/" in unquote(urlparse(target).path):
+            raise IssueNotFoundError("Expected a GitLab issue project.")
+        return
+    root = _relative_url_root(tracker)
+    root = f"/{root}".removesuffix("/api/v4").strip("/")
+    project = (issue.project.slug or issue.project.identifier).casefold()
+    expected = f"{root}/{project}" if root else project
+    if (
+        parsed.host != _tracker_host(tracker)
+        or parsed.project.casefold() != expected
+        or not (issue.key or "").endswith(f"#{parsed.number}")
+    ):
+        raise IssueNotFoundError("GitLab issue URL does not match the synced issue.")
+
+
 async def _find_or_sync_issue(db: Session, identifier: str, current_user: Any) -> Issue:
     """Read a synced issue, fetching a qualified database miss from its tracker."""
     from preloop.services.issue_lookup import IssueNotFoundOnTracker, sync_missing_issue
     from preloop.sync.exceptions import TrackerIssueIsPullRequestError
 
     try:
-        return await run_db_off_loop(
+        issue = await run_db_off_loop(
             lambda: _find_issue_by_identifier(db, identifier, current_user.account_id),
             session=db,
         )
@@ -1149,7 +1177,9 @@ async def _find_or_sync_issue(db: Session, identifier: str, current_user: Any) -
             raise
         if issue is None:
             raise missing
-        return issue
+    if identifier.strip().startswith("http"):
+        _validate_gitlab_issue_target(issue, identifier.strip())
+    return issue
 
 
 def _issue_web_url(issue_obj: Any, preloop_url: str) -> str:
@@ -1387,7 +1417,7 @@ def _review_receipt_repository(
     return given or (f"{owner}/{repo}" if owner and repo else None) or slug
 
 
-async def _check_github_approval_summary(
+async def _check_approval_summary(
     db: Session,
     user: Any,
     body: str | None,
@@ -1395,7 +1425,7 @@ async def _check_github_approval_summary(
     number: Any,
     tracker: Any,
 ) -> None:
-    """Require a fresh approval or verify this flow's prior approval on GitHub."""
+    """Require a matching approval before publishing a marked Approved summary."""
     if (
         not body
         or "<!-- preloop-review:" not in body
@@ -1405,6 +1435,12 @@ async def _check_github_approval_summary(
     ):
         return
     execution_id = _review_receipt_execution_id(db, user)
+    if not execution_id and (tracker.tracker_type or "").lower() == "gitlab":
+        raise HTTPException(
+            status_code=409,
+            detail="No verified run for this GitLab approval summary. "
+            "Do not claim approval or repeat a submitted review.",
+        )
     if not execution_id:
         return
 
@@ -1413,6 +1449,28 @@ async def _check_github_approval_summary(
         managed_github_reviewer,
         normalize_repository,
     )
+
+    if (tracker.tracker_type or "").lower() == "gitlab":
+        # GitLab receipts identify the MR, not the approved head. Never
+        # substitute another run's approval for a missing verdict.
+        receipts = crud_review_publication_receipt.list_for_execution(
+            db, account_id=user.account_id, execution_id=execution_id
+        )
+        for row in reversed(receipts):
+            if (
+                row.provider == "gitlab"
+                and row.repository == normalize_repository(repository)
+                and str(row.pull_request) == str(number)
+            ):
+                if row.review_action.lower() == "approve":
+                    return
+                break
+        raise HTTPException(
+            status_code=409,
+            detail="No confirmed GitLab approval for this run and MR. Report the "
+            "actual review status without claiming approval or merge readiness. "
+            "Do not repeat a submitted review.",
+        )
 
     execution = crud_flow_execution.get_without_workspace(
         db, id=execution_id, account_id=user.account_id
@@ -2028,6 +2086,8 @@ async def update_issue(
                 detail="Cannot update issue in tracker: Missing external identifier.",
             )
 
+        if tracker_client.tracker_type == "gitlab" and not issue_obj.key:
+            raise HTTPException(400, "Missing GitLab issue key.")
         issue_repo_id = issue_obj.key if issue_obj.key else issue_obj.external_id
         issue_number = (
             issue_obj.key.split("#")[-1]
@@ -2663,7 +2723,11 @@ async def add_comment(
                 pr_mr_number = bb["pr_number"]
                 project_path = bb["project_path"]
                 logger.info(f"Detected Bitbucket PR: {project_path}#{pr_mr_number}")
-        elif platform == "gitlab" and "/merge_requests/" in target:
+        elif (
+            platform == "gitlab"
+            and "/merge_requests/" in urlparse(target).path
+            and not parse_issue_url(target)
+        ):
             is_merge_request = True
             # Ignores trailing pages (/diffs) and fragments (#note_1).
             mr = _parse_pr_key_from_url(_normalize_url(target))
@@ -2671,11 +2735,11 @@ async def add_comment(
                 pr_mr_number = mr["pr_number"]
                 project_path = mr["project_path"]
                 logger.info(f"Detected GitLab MR: {project_path}!{pr_mr_number}")
-    # GitLab's own merge request reference: group/sub/project!123
-    elif re.match(r"^[^\s!#]+![0-9]+$", target):
+    # GitLab's own merge request reference: group/sub/project!123 or !123.
+    elif re.fullmatch(r"[^\s!#]*![1-9][0-9]*", target):
         is_merge_request = True
+        platform = "gitlab"
         project_path, pr_mr_number = target.rsplit("!", 1)
-        logger.info(f"Detected GitLab MR reference: {project_path}!{pr_mr_number}")
     # Parse slug format for PRs/MRs: owner/repo#123 or repo#123. An Azure
     # Boards key has the same shape and takes the issue path below.
     elif "#" in target and not _azure_work_item_target(
@@ -2713,13 +2777,6 @@ async def add_comment(
                 project_path = pr_mr_number = None
             except IssueIsPullRequestError:
                 pass  # Continue through the PR comment path below.
-            except IssueMissingOnTrackerError as exc:
-                # GitLab gives issues and merge requests separate IID spaces.
-                if (
-                    not candidates
-                    or candidates[0].organization.tracker.tracker_type != "gitlab"
-                ):
-                    raise HTTPException(404, str(exc)) from exc
             except IssueAmbiguousError as exc:
                 raise HTTPException(409, str(exc)) from exc
             except IssueNotFoundError as exc:
@@ -2728,7 +2785,21 @@ async def add_comment(
     # Handle PR/MR comments separately
     if is_pull_request or is_merge_request or (project_path and pr_mr_number):
         # Find the project
-        if project_path:
+        if is_merge_request:
+            if not pr_mr_number:
+                raise HTTPException(400, "Invalid GitLab merge request reference.")
+            project_obj = _find_pr_project(
+                db, current_user, _parse_pr_identifier(target), target
+            )
+            if target.startswith("http"):
+                from preloop.services.issue_lookup import _tracker_host
+
+                if (
+                    _tracker_host(project_obj.organization.tracker)
+                    != urlparse(target).netloc.lower()
+                ):
+                    raise HTTPException(404, "GitLab project host does not match.")
+        elif project_path:
             project_obj = crud_project.get_by_slug_or_identifier(
                 db,
                 slug_or_identifier=project_path,
@@ -2759,9 +2830,30 @@ async def add_comment(
         tracker_client = await get_tracker_client(
             project_obj.organization_id, project_obj.id, db, current_user
         )
-        if (tracker_client.tracker_type or "").lower() == "github":
-            await _check_github_approval_summary(
-                db, current_user, comment, project_path, pr_mr_number, tracker_client
+        if is_merge_request and tracker_client.tracker_type != "gitlab":
+            raise HTTPException(400, "Expected a GitLab merge request project.")
+        if tracker_client.tracker_type == "gitlab" and not is_merge_request:
+            # Short project#IID references and review arguments must never
+            # convert an issue into a merge request.
+            if not pr_mr_number or not re.fullmatch(r"[1-9][0-9]*", pr_mr_number):
+                raise HTTPException(400, "Invalid GitLab issue reference.")
+            await _require_issue_edit(db=db, current_user=current_user)
+            if path is not None or in_reply_to is not None:
+                raise HTTPException(400, "Use a GitLab !IID for review comments.")
+        if is_merge_request or (tracker_client.tracker_type or "").lower() == "github":
+            await _check_approval_summary(
+                db,
+                current_user,
+                comment,
+                _review_receipt_repository(
+                    _resolved_project_path(project_path, project_obj),
+                    None,
+                    None,
+                    project_obj,
+                )
+                or "",
+                pr_mr_number,
+                tracker_client,
             )
         # Release the read transaction before the external tracker request.
         db.close()
@@ -2973,7 +3065,10 @@ async def add_comment(
                         )
 
                 logger.info(f"Adding comment to {target_id} via tracker client")
-                created_comment = await tracker_client.add_comment(target_id, comment)
+                reference = target_id
+                if platform == "gitlab":
+                    reference = f"!{target_id}" if is_merge_request else f"#{target_id}"
+                created_comment = await tracker_client.add_comment(reference, comment)
                 logger.info(f"Successfully added comment to {target_id}")
 
                 return AddCommentResponse(
@@ -3024,6 +3119,11 @@ async def add_comment(
             issue_obj.project.organization_id, issue_obj.project_id, db, current_user
         )
 
+        if tracker_client.tracker_type == "gitlab":
+            if path is not None or in_reply_to is not None:
+                raise HTTPException(400, "Use a GitLab !IID for review comments.")
+            if not issue_obj.key or "#" not in issue_obj.key:
+                raise HTTPException(400, "Missing GitLab issue key.")
         if not issue_obj.external_id and not issue_obj.key:
             logger.error(
                 f"Cannot add comment to {target}: Missing external_id and key."
@@ -3234,10 +3334,11 @@ async def get_pull_request(
 class GitLabApprovalDenied(HTTPException):
     """The upstream integration cannot apply this approval change."""
 
-    def __init__(self) -> None:
+    def __init__(self, detail: str | None = None, status_code: int = 403) -> None:
         super().__init__(
-            status_code=403,
-            detail=(
+            status_code=status_code,
+            detail=detail
+            or (
                 "GitLab denied the approval change. Check the connected account's "
                 "API permissions, approval eligibility and any reauthentication "
                 "requirement before retrying."
@@ -3252,14 +3353,57 @@ async def _change_gitlab_approval(
     from preloop.sync.exceptions import (
         TrackerAuthenticationError,
         TrackerPermissionError,
+        TrackerResponseError,
     )
+    from preloop.sync.trackers.gitlab import GitLabApprovalIndependenceError
 
     try:
         if approve:
             return await tracker.approve_merge_request(pr_number)
         return await tracker.unapprove_merge_request(pr_number)
+    except GitLabApprovalIndependenceError as exc:
+        raise GitLabApprovalDenied(
+            f"{exc} No approval or comments were posted. Do not retry approval. "
+            "Submit findings separately with review_action='comment' and a neutral "
+            "body. Report comment only. An independent GitLab approval is required.",
+            status_code=409,
+        ) from None
     except (TrackerAuthenticationError, TrackerPermissionError):
         raise GitLabApprovalDenied() from None
+    except TrackerResponseError:
+        raise GitLabApprovalDenied(
+            "GitLab approval change was not confirmed. Check the MR before "
+            "taking further action. Do not replay this review.",
+            status_code=502,
+        ) from None
+
+
+async def _post_gitlab_review_note(
+    tracker: Any, mr_iid: str, body: str, *, discussion: bool = False
+) -> dict[str, Any]:
+    """Post ordinary notices or resolvable findings without replaying the vote."""
+    from preloop.sync.exceptions import (
+        TrackerAuthenticationError,
+        TrackerError,
+        TrackerPermissionError,
+    )
+
+    kind = "discussion" if discussion else "review note"
+    post = tracker.create_mr_discussion if discussion else tracker.create_mr_note
+    try:
+        return await post(mr_iid=mr_iid, body=body)
+    except (TrackerAuthenticationError, TrackerPermissionError):
+        raise GitLabApprovalDenied(
+            f"GitLab denied the {kind}. Check the connected account's API "
+            "permissions and inspect the MR for earlier writes. Do not replay "
+            "the whole review."
+        ) from None
+    except TrackerError:
+        raise GitLabApprovalDenied(
+            f"GitLab {kind} delivery was not confirmed. Check the MR for "
+            "partial publication and permissions. Do not replay this review.",
+            status_code=502,
+        ) from None
 
 
 @_with_tool_db
@@ -3525,6 +3669,25 @@ async def update_pull_request(
         if review_action:
             review_action_lower = review_action.lower()
 
+            # Validate every finding before a GitLab vote or discussion can land.
+            for idx, comment in enumerate(review_comments or []):
+                if not isinstance(comment, dict):
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"review_comments[{idx}] must be an object, "
+                        f"got {type(comment).__name__}",
+                    )
+                missing = [
+                    key for key in ("path", "body", "line") if key not in comment
+                ]
+                if missing:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"review_comments[{idx}] is missing required "
+                        f"field(s): {', '.join(missing)}. "
+                        "Each comment must have 'path', 'line', and 'body'.",
+                    )
+
             if platform == "github":
                 # Map review_action to GitHub event
                 event_map = {
@@ -3562,31 +3725,6 @@ async def update_pull_request(
                         "or review_comments to be provided.",
                     )
 
-                # Validate review_comments structure if provided
-                if review_comments:
-                    for idx, rc in enumerate(review_comments):
-                        if not isinstance(rc, dict):
-                            raise HTTPException(
-                                status_code=400,
-                                detail=f"review_comments[{idx}] must be an object, "
-                                f"got {type(rc).__name__}",
-                            )
-                        missing_fields = []
-                        if "path" not in rc:
-                            missing_fields.append("path")
-                        if "body" not in rc:
-                            missing_fields.append("body")
-                        # line is required for inline comments
-                        if "line" not in rc:
-                            missing_fields.append("line")
-                        if missing_fields:
-                            raise HTTPException(
-                                status_code=400,
-                                detail=f"review_comments[{idx}] is missing required "
-                                f"field(s): {', '.join(missing_fields)}. "
-                                "Each comment must have 'path', 'line', and 'body'.",
-                            )
-
                 # GitHub COMMENT reviews require a non-empty body
                 # If review_comments are provided without a body, use a default
                 effective_body = review_body or ""
@@ -3623,8 +3761,8 @@ async def update_pull_request(
                     )
                     result_id = approval_result.get("id")
                     if review_body:
-                        await tracker_client.create_mr_discussion(
-                            mr_iid=pr_number, body=review_body
+                        await _post_gitlab_review_note(
+                            tracker_client, mr_iid=pr_number, body=review_body
                         )
                     logger.info(f"Successfully approved MR {pr_number}")
 
@@ -3637,7 +3775,9 @@ async def update_pull_request(
 
                     # Add a comment explaining the change request
                     if review_body:
-                        await tracker_client.create_mr_discussion(
+                        await _post_gitlab_review_note(
+                            tracker_client,
+                            discussion=True,
                             mr_iid=pr_number,
                             body=f"**Changes Requested**\n\n{review_body}",
                         )
@@ -3651,15 +3791,12 @@ async def update_pull_request(
                             detail="review_action='comment' requires either review_body "
                             "or review_comments to be provided.",
                         )
-                    # Add a comment
+                    # Findings in review_comments get their own threads below.
                     if review_body:
-                        logger.info(f"Adding comment to GitLab MR {pr_number}")
-                        discussion_result = await tracker_client.create_mr_discussion(
-                            mr_iid=pr_number,
-                            body=review_body,
+                        note = await _post_gitlab_review_note(
+                            tracker_client, mr_iid=pr_number, body=review_body
                         )
-                        result_id = discussion_result.get("id")
-                        logger.info(f"Successfully added comment to MR {pr_number}")
+                        result_id = note.get("id")
                 else:
                     raise HTTPException(
                         status_code=400,
@@ -3670,29 +3807,6 @@ async def update_pull_request(
                 # Handle inline review comments for GitLab
                 gitlab_review_id = result_id
                 if review_comments:
-                    # Validate review_comments structure
-                    for idx, comment in enumerate(review_comments):
-                        if not isinstance(comment, dict):
-                            raise HTTPException(
-                                status_code=400,
-                                detail=f"review_comments[{idx}] must be an object, "
-                                f"got {type(comment).__name__}",
-                            )
-                        missing_fields = []
-                        if "path" not in comment:
-                            missing_fields.append("path")
-                        if "body" not in comment:
-                            missing_fields.append("body")
-                        if "line" not in comment:
-                            missing_fields.append("line")
-                        if missing_fields:
-                            raise HTTPException(
-                                status_code=400,
-                                detail=f"review_comments[{idx}] is missing required "
-                                f"field(s): {', '.join(missing_fields)}. "
-                                "Each comment must have 'path', 'line', and 'body'.",
-                            )
-
                     # GitLab inline diff comments require position data (base_sha, start_sha,
                     # head_sha) which we don't have access to. Instead, create general
                     # discussions that reference the file/line in the body text.
@@ -3701,7 +3815,9 @@ async def update_pull_request(
                         "(inline diff positioning not available)"
                     )
                     for comment in review_comments:
-                        await tracker_client.create_mr_discussion(
+                        await _post_gitlab_review_note(
+                            tracker_client,
+                            discussion=True,
                             mr_iid=pr_number,
                             body=f"**{comment['path']}:{comment['line']}**\n\n"
                             f"{comment['body']}",
@@ -4503,9 +4619,20 @@ async def update_comment(
     tracker_client = await get_tracker_client(
         project_obj.organization_id, project_obj.id, db, current_user
     )
-    if (tracker_client.tracker_type or "").lower() == "github":
-        await _check_github_approval_summary(
-            db, current_user, body, project_path, pr_mr_number, tracker_client
+    if (tracker_client.tracker_type or "").lower() in {"github", "gitlab"}:
+        await _check_approval_summary(
+            db,
+            current_user,
+            body,
+            _review_receipt_repository(
+                _resolved_project_path(project_path, project_obj),
+                None,
+                None,
+                project_obj,
+            )
+            or "",
+            pr_mr_number,
+            tracker_client,
         )
     # Client configuration is materialized; provider I/O needs no DB checkout.
     db.close()

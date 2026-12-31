@@ -1,7 +1,7 @@
 """Index the foreign keys to a run that a flow delete has to look up.
 
 Revision ID: 20270321_run_reference_idx
-Revises: 20270319_notification_delivery
+Revises: 20270321_hosted_window
 
 Deleting a run makes PostgreSQL look for the rows that point at it, once per
 run and per key. These keys had no index led by their column, so each lookup
@@ -17,7 +17,7 @@ from alembic import op
 from preloop.models.concurrent_index_ddl import concurrent_index_ddl
 
 revision = "20270321_run_reference_idx"
-down_revision = "20270319_notification_delivery"
+down_revision = "20270321_hosted_window"
 branch_labels = None
 depends_on = None
 

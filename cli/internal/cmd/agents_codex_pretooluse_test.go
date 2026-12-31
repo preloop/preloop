@@ -163,7 +163,7 @@ func TestCodexInstallBothHooksAndOffboard(t *testing.T) {
 	}
 }
 
-func TestApprovalReonboardPreservesShorterBudget(t *testing.T) {
+func TestApprovalReonboardPreservesBudgetAndCapsHostTimeout(t *testing.T) {
 	home := t.TempDir()
 	testenv.SetHome(t, home)
 	agent := AgentConfig{Name: "Codex CLI", ConfigPath: filepath.Join(home, ".codex", "config.toml")}
@@ -180,7 +180,7 @@ func TestApprovalReonboardPreservesShorterBudget(t *testing.T) {
 	doc := readJSONDoc(t, path)
 	for _, event := range []string{"PreToolUse", "PermissionRequest"} {
 		hook := doc["hooks"].(map[string]interface{})[event].([]interface{})[0].(map[string]interface{})["hooks"].([]interface{})[0].(map[string]interface{})
-		if hook["timeout"] != float64(630) {
+		if hook["timeout"] != float64(600) {
 			t.Errorf("%s deadline=%v", event, hook["timeout"])
 		}
 	}

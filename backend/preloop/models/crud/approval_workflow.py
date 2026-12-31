@@ -1,6 +1,7 @@
 """CRUD operations for ApprovalWorkflow model."""
 
 import re
+from datetime import datetime, timedelta
 from typing import Any, Collection, Dict, List, Optional, Set, Union
 from uuid import UUID, uuid4, uuid5
 
@@ -66,6 +67,27 @@ def generated_consent_route(account_id: UUID | str) -> Any:
     )
 
 
+def expired_by_route(db: Session, account_id: UUID) -> dict[UUID, int]:
+    """Count unanswered expirations in the last 30 days using the status index."""
+    row = models.ApprovalRequest
+    return dict(
+        db.execute(
+            select(row.approval_workflow_id, func.count())
+            .where(
+                row.account_id == account_id,
+                row.status == "expired",
+                row.requested_at >= datetime.utcnow() - timedelta(days=30),
+                or_(
+                    row.responses.is_(None),
+                    func.jsonb_typeof(row.responses) == "null",
+                    row.responses == [],
+                ),
+            )
+            .group_by(row.approval_workflow_id)
+        ).all()
+    )
+
+
 def workflow_label(workflow: models.ApprovalWorkflow) -> str:
     """Return a readable destination in request details and previews."""
     return (
@@ -91,7 +113,7 @@ def member_route(account_id: UUID, member_id: UUID) -> models.ApprovalWorkflow:
         approval_mode="standard",
         approver_user_ids=[member_id],
         approvals_required=1,
-        timeout_seconds=300,
+        timeout_seconds=None,
         timeout_decision="decline",
         is_default=False,
     )

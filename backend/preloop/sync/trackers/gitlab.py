@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional, Union, Tuple
 from typing_extensions import Literal
 
 import asyncio
+import re
 import gitlab
 import requests
 from sqlalchemy.orm import Session
@@ -25,8 +26,6 @@ from .base import BaseTracker
 from .utils import (
     request_failure,
     is_not_found_error,
-    is_authentication_error,
-    is_conflict_error,
     async_retry,
     HTTP_STATUS_UNAUTHORIZED,
     HTTP_STATUS_NOT_FOUND,
@@ -51,6 +50,67 @@ from preloop.schemas.tracker_models import (
     ProjectMetadata,
     TrackerConnection,
 )
+
+
+class GitLabApprovalIndependenceError(TrackerPermissionError):
+    """The authenticated user and MR author are not verifiably distinct."""
+
+
+def _gitlab_user_id(value: object) -> str | None:
+    """Normalize positive GitLab IDs without coercing booleans or floats."""
+    if type(value) is int and value > 0:
+        return str(value)
+    if isinstance(value, str) and value.isascii() and value.isdecimal():
+        return value.lstrip("0") or None
+    return None
+
+
+def gitlab_review_wait_reason(
+    mr: dict[str, Any], approvals: dict[str, Any], minimum: int | None
+) -> str | None:
+    """Return None only when GitLab and the independent vote floor agree.
+
+    GitLab can expose a boolean verdict without either counter. That verdict
+    alone cannot establish independence or an explicit zero-vote requirement.
+    """
+    unknown = "review_requirements_unknown"
+    pending = "independent_review_pending"
+    if not isinstance(approvals, dict):
+        return unknown
+    for key in ("approvals_required", "approvals_left"):
+        if key in approvals and (type(approvals[key]) is not int or approvals[key] < 0):
+            return unknown
+    if minimum is not None and (type(minimum) is not int or minimum < 0):
+        return unknown
+    approved = approvals.get("approved")
+    if "approved" in approvals and type(approved) is not bool:
+        return unknown
+    left = approvals.get("approvals_left")
+    if approved is False or (left is not None and left > 0):
+        return pending
+    if left is None and approved is not True:
+        return unknown
+
+    required = approvals.get("approvals_required")
+    if left == 0 and required == 0 and minimum in (None, 0):
+        return None
+    author = mr.get("author")
+    author_id = _gitlab_user_id(author.get("id") if isinstance(author, dict) else None)
+    votes = approvals.get("approved_by")
+    if not author_id or not isinstance(votes, list):
+        return unknown
+    voters = {
+        actor
+        for vote in votes
+        if isinstance(vote, dict)
+        and isinstance(user := vote.get("user"), dict)
+        and (actor := _gitlab_user_id(user.get("id")))
+        and actor != author_id
+    }
+    if not voters and required is None and not minimum and approved is None:
+        return unknown
+    floor = max(minimum or 1, required or 1)
+    return None if len(voters) >= floor else pending
 
 
 def _discussion_notes(discussion: Any) -> List[Any]:
@@ -86,6 +146,14 @@ def _review_from_system_note(note: Any) -> Optional[Dict[str, str]]:
     ):
         return None
     return {"user_id": str(author["id"]), "submitted_at": str(submitted_at)}
+
+
+def _issue_iid(reference: str) -> str:
+    """Accept only an issue key or project-local issue IID."""
+    match = re.fullmatch(r"(?:[^:!#?\s]*#)?([1-9][0-9]*)", reference)
+    if not match:
+        raise TrackerResponseError("Expected a GitLab issue key or IID")
+    return match[1]
 
 
 class GitLabTracker(BaseTracker):
@@ -636,7 +704,7 @@ class GitLabTracker(BaseTracker):
         """Update an existing GitLab issue.
 
         Args:
-            issue_id: Issue IID or ID.
+            issue_id: Issue key or IID.
             issue_data: Updated issue data.
 
         Returns:
@@ -646,13 +714,7 @@ class GitLabTracker(BaseTracker):
         if not project_id:
             raise TrackerResponseError("Project ID not found in connection details")
 
-        # Extract issue IID from various formats
-        issue_iid = issue_id
-        if "#" in issue_id:
-            issue_iid = issue_id.split("#")[-1]
-        if "/" in issue_iid:
-            issue_iid = issue_iid.split("/")[-1]
-
+        issue_iid = _issue_iid(issue_id)
         project = await self._make_request(self.gl.projects.get, project_id)
         issue = await self._make_request(project.issues.get, issue_iid)
 
@@ -691,47 +753,23 @@ class GitLabTracker(BaseTracker):
         """Add a comment to a GitLab issue or merge request.
 
         Args:
-            issue_id: Issue IID or MR IID.
+            issue_id: Issue key or IID, or an explicit !IID merge request reference.
             comment: Comment text.
 
         Returns:
             Created comment.
         """
-        project_id = self.connection_details.get("project_id")
-        if not project_id:
-            raise TrackerResponseError("Project ID not found in connection details")
-
-        # Extract IID from various formats
-        iid = issue_id
-        if "#" in issue_id:
-            iid = issue_id.split("#")[-1]
-        if "/" in iid:
-            iid = iid.split("/")[-1]
-
-        project = await self._make_request(self.gl.projects.get, project_id)
-
-        # Try to get as merge request first, fall back to issue
-        resource = None
-        resource_type: str
-        try:
-            resource = await self._make_request(project.mergerequests.get, iid)
-            resource_type = "merge_request"
-        except Exception:
-            # Not a merge request, try as issue
-            try:
-                resource = await self._make_request(project.issues.get, iid)
-                resource_type = "issue"
-            except Exception as e:
-                raise TrackerResponseError(
-                    f"Could not find issue or merge request with IID {iid}: {e}"
-                )
-
-        # Create the comment (note)
-        note_dict = {"body": comment}
-        note = await self._make_request(resource.notes.create, note_dict)
-
-        # Parse and return the comment
-        url_fragment = "issues" if resource_type == "issue" else "merge_requests"
+        # Issue calls use the base tracker's issue-ID contract. An MR must
+        # retain its explicit ! marker, even when both resources exist.
+        mr = re.fullmatch(r"[^:!#?\s]*!([1-9][0-9]*)", issue_id)
+        iid = mr[1] if mr else _issue_iid(issue_id)
+        project = await self._make_request(self.gl.projects.get, self._get_project_id())
+        manager = project.mergerequests if mr else project.issues
+        resource = await self._make_request_no_retry(manager.get, iid)
+        note = await self._make_request_no_retry(
+            resource.notes.create, {"body": comment}
+        )
+        url_fragment = "merge_requests" if mr else "issues"
         return IssueComment(
             id=str(note.id),
             body=note.body,
@@ -943,11 +981,15 @@ class GitLabTracker(BaseTracker):
         return issue_list_with_comments
 
     async def register_project_webhook(
-        self, db: Session, project: Project, webhook_url: str, secret: str
+        self,
+        db: Session,
+        project: Project,
+        webhook_url: str,
+        secret: str,
+        *,
+        repair_existing: bool = True,
     ) -> bool:
-        """
-        Register a webhook for the given GitLab project.
-        """
+        """Register a project webhook, reserving event repairs for explicit checks."""
         hook_attrs = {
             "url": webhook_url,
             "token": secret,
@@ -962,25 +1004,32 @@ class GitLabTracker(BaseTracker):
         }
 
         try:
-            gitlab_project = await self._make_request(
+            gitlab_project = await self._make_request_no_retry(
                 self.gl.projects.get, project.identifier
             )
-            existing_hooks = await self._make_request(
+            existing_hooks = await self._make_request_no_retry(
                 gitlab_project.hooks.list, all=True
             )
             for h in existing_hooks:
                 if h.url == webhook_url:
-                    if any(
+                    if repair_existing and any(
                         getattr(h, key, None) is False
                         for key in hook_attrs
                         if key.endswith("_events")
                     ):
-                        await self._make_request(
+                        await self._make_request_no_retry(
                             gitlab_project.hooks.update, h.id, hook_attrs
                         )
                     return True
 
-            hook = await self._make_request(gitlab_project.hooks.create, hook_attrs)
+            try:
+                hook = await self._make_request_no_retry(
+                    gitlab_project.hooks.create, hook_attrs
+                )
+            except TrackerResponseError as exc:
+                if exc.status_code == HTTP_STATUS_CONFLICT:
+                    return True
+                raise
             crud_webhook.create(
                 db,
                 obj_in={
@@ -1001,14 +1050,10 @@ class GitLabTracker(BaseTracker):
             )
             return True
         except TrackerResponseError as e:
-            if str(HTTP_STATUS_CONFLICT) in str(e):  # Conflict
-                logger.warning(
-                    "GitLab project webhook already exists: project_id=%s",
-                    project.identifier,
-                )
-                return True
             logger.error(
-                f"Failed to create project webhook for GitLab project '{project.identifier}': {type(e).__name__}"
+                "GitLab webhook registration failed for project %s (HTTP %s)",
+                project.identifier,
+                e.status_code,
             )
             return False
         except Exception as e:
@@ -1056,7 +1101,7 @@ class GitLabTracker(BaseTracker):
                 "Retrieving GitLab group for webhook: org_id=%s",
                 organization.identifier,
             )
-            group = await self._make_request(
+            group = await self._make_request_no_retry(
                 self.gl.groups.get, organization.identifier
             )
 
@@ -1072,15 +1117,16 @@ class GitLabTracker(BaseTracker):
                             organization.identifier,
                         )
                         return True
-            except Exception as e:
-                # Check if this is a 404 error indicating group hooks not supported
-                if is_not_found_error(e):
+            except TrackerResponseError as e:
+                if e.status_code == HTTP_STATUS_NOT_FOUND:
                     logger.info(
                         f"Listing group hooks for GitLab group '{organization.identifier}' failed with 404. Assuming group hooks are not supported (e.g., GitLab CE)."
                     )
                     return "group_hooks_not_supported"
                 logger.error(
-                    f"Error listing group hooks for GitLab group '{organization.identifier}': {type(e).__name__}"
+                    "Failed to list hooks for GitLab group %s (HTTP %s)",
+                    organization.identifier,
+                    e.status_code,
                 )
                 return False  # Other errors during list are a failure
 
@@ -1112,29 +1158,17 @@ class GitLabTracker(BaseTracker):
                     },
                 )
                 return True
-            except Exception as e:
-                # Check for various error conditions
-                if is_conflict_error(e):  # Conflict
-                    logger.warning(
-                        "GitLab group webhook already exists: org_id=%s",
-                        organization.identifier,
-                    )
+            except TrackerResponseError as e:
+                if e.status_code == HTTP_STATUS_CONFLICT:
                     return True
-                elif is_not_found_error(e):  # Not Found on create
-                    logger.warning(
-                        f"Creating group hook for GitLab group '{organization.identifier}' failed with 404. Assuming group hooks are not supported (e.g., GitLab CE)."
-                    )
+                if e.status_code == HTTP_STATUS_NOT_FOUND:
                     return "group_hooks_not_supported"
-                elif is_authentication_error(e):
-                    logger.error(
-                        f"GitLab authentication failed (401) creating group hook for '{organization.identifier}'."
-                    )
-                    raise TrackerAuthenticationError("GitLab authentication failed")
-                else:
-                    logger.error(
-                        f"Failed to create group webhook for GitLab group '{organization.identifier}': {type(e).__name__}"
-                    )
-                    return False
+                logger.error(
+                    "Failed to create webhook for GitLab group %s (HTTP %s)",
+                    organization.identifier,
+                    e.status_code,
+                )
+                return False
 
         except TrackerAuthenticationError:
             raise
@@ -1549,9 +1583,10 @@ class GitLabTracker(BaseTracker):
         if not project_id:
             raise TrackerResponseError("Project ID not found in connection details")
 
+        iid = _issue_iid(issue_id)
         try:
             project = await self._make_request(self.gl.projects.get, project_id)
-            issue = await self._make_request(project.issues.get, issue_id)
+            issue = await self._make_request(project.issues.get, iid)
         except gitlab.exceptions.GitlabGetError as e:
             if e.response_code == HTTP_STATUS_NOT_FOUND:
                 raise TrackerResponseError(
@@ -2182,7 +2217,21 @@ class GitLabTracker(BaseTracker):
             mr_id = str(getattr(mr, "id", mr_iid))
             mr_identity_iid = getattr(mr, "iid", mr_iid)
 
-            # Approve the merge request
+            # python-gitlab populates user from GET /user during auth().
+            # A project token may also have opened this MR, and some hosts
+            # accept that token's own vote.
+            actor = _gitlab_user_id(getattr(self.gl.user, "id", None))
+            author = getattr(mr, "author", None)
+            author_id = _gitlab_user_id(
+                author.get("id") if isinstance(author, dict) else None
+            )
+            if not actor or not author_id or actor == author_id:
+                raise GitLabApprovalIndependenceError(
+                    "The connected GitLab user is the MR author."
+                    if actor and actor == author_id
+                    else "Could not verify the GitLab user and MR author IDs."
+                )
+
             approval = await self._make_request_no_retry(mr.approve)
 
             return {
@@ -2356,6 +2405,21 @@ class GitLabTracker(BaseTracker):
             )
             raise TrackerResponseError(f"Failed to get MR discussions: {e}")
 
+    async def create_mr_note(self, mr_iid: str, body: str) -> Dict[str, Any]:
+        """Post a non-resolvable note directly to a merge request.
+
+        Args:
+            mr_iid: Merge request IID within the configured project.
+            body: Review notice or summary.
+
+        Returns:
+            The created note's ID for the publication receipt.
+        """
+        project = await self._make_request(self.gl.projects.get, self._get_project_id())
+        mr = await self._make_request(project.mergerequests.get, mr_iid)
+        note = await self._make_request_no_retry(mr.notes.create, {"body": body})
+        return {"id": str(note.id)}
+
     async def update_mr_note(
         self, mr_iid: str, note_id: str, body: str
     ) -> Dict[str, Any]:
@@ -2497,7 +2561,7 @@ class GitLabTracker(BaseTracker):
                     discussion_data["position"]["old_line"] = position["old_line"]
 
             # Create the discussion
-            discussion = await self._make_request(
+            discussion = await self._make_request_no_retry(
                 mr.discussions.create, discussion_data
             )
 
@@ -2541,6 +2605,8 @@ class GitLabTracker(BaseTracker):
                 ],
             }
 
+        except (TrackerAuthenticationError, TrackerPermissionError):
+            raise
         except Exception as e:
             logger.error(
                 f"Error creating MR discussion for MR {mr_iid}: {type(e).__name__}"
