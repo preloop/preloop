@@ -126,8 +126,10 @@ CEL conditions on access rules ship in OSS.
 The server and CLI send separate POST requests to `preloop.ai`.
 
 **Server** (`/api/v1/version`). The body includes `instance_uuid` (a random
-instance ID), `version`, `edition` and `metadata`. The metadata copies the
-instance record, which can include `version_check` (`latest_version`,
+instance ID), `version`, `edition` and `metadata`. An Enterprise server also
+sends `product_version`, its Enterprise release, because updates are compared
+with that. The metadata holds only the fields named here. It can include
+`version_check` (`latest_version`,
 `update_available`, `update_url`, `changelog_url` and `checked_at`) and the
 timestamp recording delivery of the install marker
 (`install_completed_emitted_at`). It also includes `install_completed: true`

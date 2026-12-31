@@ -158,12 +158,13 @@ def _load_release_version(
 
 
 def _load_product_version(server_version: str, manifest: Path | None = None) -> str:
-    """The installed product release, for display only.
+    """The installed product release.
 
     An edition image ships its release manifest at ``/app/EE-RELEASE.json``
     next to the bundled open-source package; its ``version`` is what the
     operator installed. Without a readable manifest this is the package
-    version. Client compatibility and update checks keep ``SERVER_VERSION``.
+    version. Client compatibility keeps ``SERVER_VERSION``. An Enterprise
+    installation compares updates with this version.
 
     Args:
         server_version: The open-source package version.

@@ -434,6 +434,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The daily version check sends a fixed list of metadata fields. Other values
+  stored on the instance record stay in the installation.
+- Enterprise installations report their Enterprise release in the version check
+  and compare updates with it, so a new Enterprise release is announced even
+  when the core version did not change. A final release is not offered a release
+  candidate. Nothing changes for open-source installations.
+
 - **An incomplete pull request review is posted, marked as incomplete.** When
   the reviewer finishes but answers verdict `error`, Preloop posts what it
   wrote and found as a plain comment that first says it does not count as a

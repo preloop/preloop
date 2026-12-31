@@ -803,7 +803,8 @@ platform, and `X-Client-Version` with its version.
 
 The server has its own check-in with `preloop.ai`. Its POST body includes
 `instance_uuid` (a random instance ID), `version`, `edition` and `metadata`.
-The metadata copies the instance record, which can include `version_check`
+An Enterprise server also sends `product_version`, its Enterprise release.
+The metadata holds only the fields named here. It can include `version_check`
 (`latest_version`, `update_available`, `update_url`, `changelog_url` and
 `checked_at`) and the timestamp recording delivery of the install marker
 (`install_completed_emitted_at`). It also includes
