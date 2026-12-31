@@ -343,6 +343,54 @@ export class MCPServerForm extends LitElement {
         font: inherit;
         cursor: pointer;
       }
+      .catalog-actions {
+        display: grid;
+        grid-auto-columns: minmax(0, 1fr);
+        grid-auto-flow: column;
+        gap: var(--sl-spacing-small);
+        margin-bottom: var(--sl-spacing-medium);
+      }
+      .catalog-actions button {
+        grid-template-columns: minmax(0, 1fr);
+        padding: var(--sl-spacing-small);
+        overflow-wrap: anywhere;
+      }
+      .catalog-actions strong {
+        display: flex;
+        align-items: center;
+        gap: var(--sl-spacing-x-small);
+      }
+      .catalog-actions .initial {
+        color: var(--sl-color-primary-600);
+        font: 600 1rem var(--sl-font-mono);
+      }
+      .catalog-choices.compact {
+        grid-template-columns: repeat(auto-fill, minmax(min(100%, 9rem), 1fr));
+      }
+      .categories + .compact {
+        margin-top: var(--sl-spacing-small);
+      }
+      .compact .catalog-card {
+        grid-template-columns: 1.75rem minmax(0, 1fr);
+        gap: var(--sl-spacing-x-small);
+        align-content: center;
+        align-items: center;
+        padding: var(--sl-spacing-small);
+        min-height: 48px;
+        overflow-wrap: anywhere;
+      }
+      .compact .initial {
+        grid-row: auto;
+        line-height: 1.75rem;
+        border-radius: var(--sl-border-radius-small);
+        background: var(--console-hover-tint);
+      }
+      .catalog-facts {
+        display: grid;
+        gap: var(--sl-spacing-x-small);
+        color: var(--console-meta-color);
+        overflow-wrap: anywhere;
+      }
       a.catalog-card {
         text-decoration: none;
       }
@@ -429,7 +477,7 @@ export class MCPServerForm extends LitElement {
         font-size: var(--console-text-body, 14px);
         margin: 0.75rem 0 0;
       }
-      .catalog-note + sl-select {
+      .catalog-facts + sl-select {
         margin-top: var(--sl-spacing-medium);
       }
       .catalog-connect {
@@ -653,19 +701,7 @@ export class MCPServerForm extends LitElement {
                 ${
                   this.guidedConnection
                     ? html`
-                        ${
-                          entry
-                            ? html`<p class="catalog-note">
-                                ${entry.description}
-                                <a
-                                  href=${entry.docs_url}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  >Setup guide</a
-                                >
-                              </p>`
-                            : ''
-                        }
+                        ${entry ? this._catalogDetails(entry) : ''}
                         ${
                           entry &&
                           !this.server &&
@@ -994,34 +1030,38 @@ export class MCPServerForm extends LitElement {
     return {
       custom: 'Custom server',
       customNote: 'Connect using an MCP URL.',
-      missing: 'Connect it by its address below.',
       unavailable:
         'The catalog is unavailable. You can still add a custom server.',
     };
   }
 
-  /** The main tools, split by what a call can do, and how old the list is. */
-  protected _toolFacts(entry: api.CatalogServer, limit = Infinity) {
+  /** Keep all catalog facts available on the selected server, including samples. */
+  protected _catalogDetails(entry: api.CatalogServer, link = 'Setup guide') {
     const tools = entry.tools ?? [];
-    if (!tools.length) return '';
     const line = (label: string, access: 'read' | 'change') => {
       const names = tools
         .filter((tool) => tool.access === access)
         .map((tool) => tool.name);
-      if (!names.length) return '';
-      const more = names.length - limit;
-      return html`<small data-access=${access}
-        >${label}
-        <span class="tool-names"
-          >${names.slice(0, limit).join(', ')}${more > 0 ? ` +${more}` : ''}</span
-        ></small
-      >`;
+      return names.length
+        ? html`<small data-access=${access}
+            >${label} <span class="tool-names">${names.join(', ')}</span></small
+          >`
+        : nothing;
     };
-    return html`${line('Reads', 'read')}${line('Can change', 'change')}
+    return html`<div class="catalog-facts">
+      <p class="catalog-note">
+        ${entry.description}
+        <a href=${entry.docs_url} target="_blank" rel="noopener noreferrer"
+          >${link}</a
+        >
+      </p>
       <small
-        >Main
-        tools${entry.tools_as_of ? ` as of ${catalogDate(entry.tools_as_of)}` : ''}</small
-      >`;
+        >${entry.publisher ? `Run by ${entry.publisher} · ` : ''}${signInWords(entry.auth_type)}</small
+      >
+      ${entry.sample ? html`<small>Sample · A public server to try things with. ${entry.publisher || 'A third party'} operates this server independently of Preloop.</small>` : nothing}
+      ${line('Reads', 'read')}${line('Can change', 'change')}
+      ${tools.length ? html`<small>Main tools${entry.tools_as_of ? ` as of ${catalogDate(entry.tools_as_of)}` : ''}</small>` : nothing}
+    </div>`;
   }
 
   protected _renderCatalog() {
@@ -1040,11 +1080,50 @@ export class MCPServerForm extends LitElement {
     );
     const connectedMatches = connected.filter((server) => {
       const entry = this._catalog.find((item) => item.url === server.url);
-      return `${server.name} ${entry?.name || ''} ${entry?.description || ''}`
-        .toLowerCase()
-        .includes(search);
+      return (
+        server.name.toLowerCase().includes(search) ||
+        (entry && matchesCatalog(entry, search))
+      );
     });
+    const customLink = html`<button
+      type="button"
+      class="link"
+      data-testid="no-match-custom"
+      @click=${() => this._pickCatalog(null)}
+    >
+      ${this.catalogWords.custom}
+    </button>`;
     return html`<section class="catalog" data-testid="mcp-catalog">
+      <div class="catalog-actions">
+        <button
+          type="button"
+          class="catalog-card"
+          data-catalog-id="custom"
+          @click=${() => this._pickCatalog(null)}
+        >
+          <strong
+            ><span class="initial" aria-hidden="true">+</span
+            >${this.catalogWords.custom}</strong
+          >
+          <small>${this.catalogWords.customNote}</small>
+        </button>
+        ${
+          this.offersRestApi
+            ? html`<button
+                type="button"
+                class="catalog-card"
+                data-catalog-id="rest-api"
+                @click=${() => (this.addingRestApi = true)}
+              >
+                <strong
+                  ><span class="initial" aria-hidden="true">{}</span>REST
+                  API</strong
+                >
+                <small>Use OpenAPI or enter operations by hand.</small>
+              </button>`
+            : ''
+        }
+      </div>
       <sl-input
         name="catalog_search"
         label="Find a server"
@@ -1098,17 +1177,19 @@ export class MCPServerForm extends LitElement {
                                 Show ${found.length} in other categories
                               </button>`
                           : html`No server here matches
-                            “${this._search.trim()}”.
-                            ${this.catalogWords.missing}`
+                            “${this._search.trim()}”. `
                   }
+                  ${this._catalogLoaded ? customLink : nothing}
                 </p>`
               : ''
           }
-          <div class="catalog-choices">
+          <div class="catalog-choices compact">
             ${matches.map(
               (item) =>
                 html`<button
                   class="catalog-card"
+                  type="button"
+                  aria-description=${item.description}
                   data-catalog-id=${item.id}
                   @click=${() => this._pickCatalog(item)}
                 >
@@ -1116,39 +1197,8 @@ export class MCPServerForm extends LitElement {
                   ><strong
                     >${item.name}${item.sample ? html` <sl-badge class="sample" pill variant="neutral">Sample</sl-badge>` : ''}</strong
                   >
-                  <small>${item.description}</small
-                  ><small
-                    >${item.publisher ? `Run by ${item.publisher} · ` : ''}${signInWords(item.auth_type)}</small
-                  >
-                  ${item.sample ? html`<small>A public server to try things with. ${item.publisher || 'A third party'} runs it, not us.</small>` : ''}
-                  ${this._toolFacts(item, 3)}
                 </button>`
             )}
-            <button
-              class="catalog-card"
-              data-catalog-id="custom"
-              @click=${() => this._pickCatalog(null)}
-            >
-              <span class="initial" aria-hidden="true">+</span
-              ><strong>${this.catalogWords.custom}</strong>
-              <small>${this.catalogWords.customNote}</small>
-            </button>
-            ${
-              this.offersRestApi
-                ? html`<button
-                    class="catalog-card"
-                    data-catalog-id="rest-api"
-                    @click=${() => (this.addingRestApi = true)}
-                  >
-                    <span class="initial" aria-hidden="true">{}</span
-                    ><strong>REST API</strong>
-                    <small
-                      >No MCP server needed. Use an OpenAPI document or enter
-                      operations by hand.</small
-                    >
-                  </button>`
-                : ''
-            }
           </div>
         </sl-tab-panel>
         <sl-tab-panel name="connected">
@@ -1180,8 +1230,9 @@ export class MCPServerForm extends LitElement {
                       </a>`
                   )}
                 </div>`
-              : html`<p>
+              : html`<p role="status">
                   ${this.connectionsNotice || (connected.length ? 'No matching connections.' : 'No servers connected yet.')}
+                  ${search && !this.connectionsNotice ? customLink : nothing}
                 </p>`
           }
         </sl-tab-panel>
