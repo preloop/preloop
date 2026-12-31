@@ -38,6 +38,9 @@ from preloop.services.chat_approval_context import (
     BATCH_LABEL,
     CHANGED_LABEL,
     approval_arguments,
+    call_title,
+    formatted_argument,
+    rule_reason,
     approval_context_for_request,
     escape_chat_markdown,
     shorten,
@@ -154,12 +157,17 @@ def approval_card(
         for label, value in note_fields(request.tool_args or {}):
             field(label, _literal(value, 4000))
     else:
-        field(
-            "Tool",
-            _literal(
-                " · ".join(filter(None, [facts.get("Tool"), facts.get("Server")])), 400
-            ),
-            short=True,
+        headline = call_title(facts.get("Tool", ""))
+        caller = facts.get("Agent") or facts.get("API key")
+        if caller:
+            field("Asked by", _literal(caller))
+        if facts.get("Agent reason"):
+            field("Agent reason", _literal(facts["Agent reason"], 500))
+        facts["Explanation"] = rule_reason(
+            {
+                "rule_name": (request.rule_context or {}).get("rule_name"),
+                "explanation": facts.get("Explanation"),
+            }
         )
         if facts.get(BATCH_LABEL):
             field(BATCH_LABEL, _literal(facts[BATCH_LABEL]))
@@ -173,11 +181,18 @@ def approval_card(
             hidden.append(arg.name)
             if not arg.value:
                 continue
-        preview = shorten(arg.value, 300)
+        formatted, code = formatted_argument(arg)
+        if "hidden, open in Preloop" in formatted and arg.name not in hidden:
+            hidden.append(arg.name)
+        preview = shorten(formatted, 300)
         title = shorten(arg.name, 60)
-        if preview != arg.value or title != arg.name:
+        if preview != formatted or title != arg.name:
             shortened.append(arg.name)
         value = _literal(preview) or '""'
+        if code:
+            # A literal fence in an argument cannot close the code block.
+            literal = preview.replace("@", "@\u200b").replace("`", "`\u200b")
+            value = f"```\n{literal}\n```"
         # Field titles are rendered as plain text.
         field(
             title.replace("@", "@\u200b"),
@@ -191,11 +206,12 @@ def approval_card(
     for label, limit in (
         ("Statements", 1500),
         ("Requests", 1500),
+        ("Tool", 200),
+        ("Server", 200),
         ("Rule", 200),
         ("Explanation", 300),
-        ("Agent reason", 500),
     ):
-        if facts.get(label):
+        if facts.get(label) and not (note and label in {"Tool", "Server"}):
             field(label, _literal(facts[label], limit))
     if request.expires_at:
         notice = getattr(request, "timeout_approval_notice", None)

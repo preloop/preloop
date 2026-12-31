@@ -104,6 +104,9 @@ async def test_note_approval_lifecycle(
 
     with (
         patch(
+            "preloop.services.approval_helper.wait_tick", AsyncMock(return_value=40.0)
+        ),
+        patch(
             "preloop.services.dynamic_fastmcp_http.get_current_user_context",
             return_value=caller,
         ),
@@ -154,9 +157,11 @@ async def test_note_approval_lifecycle(
         )
         service = ApprovalService(approval_db, "https://example.com")
         if decision == "rate_limited":
-            for _ in range(2):
+            # An identical retry joins the original request. Only distinct
+            # messages count towards the pending request limit.
+            for index in range(2):
                 more = json.loads(
-                    await note_tool.fn(text="Report progress.", alias="worker")
+                    await note_tool.fn(text=f"Report step {index}.", alias="worker")
                 )
                 assert more["status"] == "pending_approval", more
             limited = json.loads(

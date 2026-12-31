@@ -1798,9 +1798,9 @@ DENY if:
               ></sl-switch>
             </div>
             <small style="color: var(--console-meta-color);">
-              When enabled, tool calls return immediately and agents poll for
-              approval status. Recommended for CLI clients (Claude Code, Codex
-              CLI) to avoid timeouts.
+              Replayable calls and each status check wait up to 40 seconds or
+              the blocking limit, whichever is shorter. If the request stays
+              open, the agent must keep checking. The deadline stays the same.
             </small>
           </div>
 

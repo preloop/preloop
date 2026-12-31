@@ -206,10 +206,11 @@ async def test_slack_button_to_console_audit(
     )[0]
     await process_one(f.db, real_app)
     method, message = calls.pop()
-    assert method == "chat.postMessage" and "count: 2" in str(message)
-    assert f"{caller} wants to run sample_tool" in message["blocks"][0]["text"]["text"]
+    assert method == "chat.postMessage" and "*count*\\n2" in str(message)
+    assert message["blocks"][0]["text"]["text"] == "Sample tool"
+    assert caller in str(message["blocks"])
     assert "keep-private" not in str(message)
-    assert "count: 2" not in message["text"]
+    assert "*count*\\n2" not in message["text"]
     assert "<!date^" in str(message) and "{ago}" in str(message)
     if with_dm:
         await process_one(f.db, real_app)
@@ -371,7 +372,7 @@ async def test_slack_button_to_console_audit(
     assert caller in interim["text"] and caller in str(interim["blocks"])
     assert method == "chat.update"
     label = "Approving…" if decision == "approve" else "Denying…"
-    assert label in str(interim["blocks"]) and "count: 2" in str(interim["blocks"])
+    assert label in str(interim["blocks"]) and "*count*\\n2" in str(interim["blocks"])
     assert all(block["type"] != "actions" for block in interim["blocks"])
     assert (await callback(submission)).status_code == 200
     assert not calls
@@ -481,7 +482,7 @@ async def test_channel_delivery_rechecks_account(
 
 
 def test_display_arguments_independently_of_condition() -> None:
-    """Show unrelated values and compact JSON while hiding nested content."""
+    """Show unrelated values and indented JSON while hiding nested content."""
     from preloop.services.slack_approvals import approval_message
 
     request = models.ApprovalRequest(
@@ -502,10 +503,11 @@ def test_display_arguments_independently_of_condition() -> None:
     message, _ = approval_message(request, uuid4(), [])
     assert "unpublished note" not in message["text"]
     text = str(message["blocks"])
-    assert "title · compared by the rule: example phrase" in text
+    assert "*title · compared by the rule*\\nexample phrase" in text
     assert "3" in text
     assert "unpublished note" in text and "internal memo" not in text
-    assert 'items · compared by the rule: [{"count":3,' in text
+    assert "items · compared by the rule" in text
+    assert '    "count": 3,' in text
 
 
 def test_slack_says_that_a_polled_call_runs_when_its_agent_asks_again() -> None:
@@ -602,10 +604,8 @@ def test_slack_decline_reason_and_api_key_attribution(visible: bool) -> None:
         approval, uuid4(), ["Example approver"], api_key_name="Automation"
     )
     assert not pending
-    assert (
-        "API key Automation wants to run review_sample"
-        in message["blocks"][0]["text"]["text"]
-    )
+    assert message["blocks"][0]["text"]["text"] == "Review sample"
+    assert "Asked by API key Automation" in str(message["blocks"])
     summary = message["blocks"][-2]["elements"][0]
     assert summary["type"] == "plain_text"
     assert ("Reason: Above the allowed amount <!channel>" in summary["text"]) is visible
@@ -1076,3 +1076,102 @@ def test_park_expiry_wakes_chat(fixture_db: SimpleNamespace) -> None:
     f.db.expire_all()
     assert request.status == "expired"
     assert all(row.next_attempt_at <= datetime.utcnow() for row in copies)
+
+
+@pytest.mark.parametrize("reason", ["true", " Review changes ", True])
+def test_literal_call_details_and_safe_json(reason: str | bool) -> None:
+    """The message and form show literal arguments in decision order."""
+    from preloop.services.slack_approvals import approval_message, review_modal
+    from preloop.services.mattermost_approvals import approval_card
+
+    literal = "<!channel> <@U012345> ``` *bold* <https://example.com|link>"
+    request = models.ApprovalRequest(
+        id=uuid4(),
+        status="pending",
+        tool_name="execute_sql",
+        agent_reasoning=literal,
+        server_name="Warehouse",
+        tool_args={
+            "query": "SELECT 1",
+            "command": literal,
+            "script": "print(2)",
+            "items": json.dumps([{"count": 2, "body": "withheld"}]),
+            "project": "Example",
+            "priority": "High",
+            "code": "withheld",
+            literal: literal,
+        },
+        rule_context={"rule_name": "Review changes", "expression": reason},
+        approval_workflow=models.ApprovalWorkflow(approval_type="standard"),
+    )
+    message, _ = approval_message(request, uuid4(), [])
+    modal = review_modal(request, "receipt", None, None)
+    for surface in (message, modal):
+        blocks = surface["blocks"]
+        assert blocks[0]["text"]["text"] == "Execute SQL"
+        assert str(blocks).count("execute_sql") == 1
+        assert "withheld" not in str(blocks) and "Why" not in str(blocks)
+        assert (
+            str(blocks).index("Agent reason")
+            < str(blocks).index("SELECT")
+            < str(blocks).index("Warehouse")
+        )
+        code = [
+            el["elements"][0]["text"]
+            for b in blocks
+            if b["type"] == "rich_text"
+            for el in b["elements"]
+            if el["type"] == "rich_text_preformatted"
+        ]
+        assert code[:3] == ["SELECT 1", literal, "print(2)"]
+        assert '\n    "count": 2' in code[3]
+        fields = next(block["fields"] for block in blocks if "fields" in block)
+        assert [f["text"] for f in fields] == ["*project*\nExample", "*priority*\nHigh"]
+        for block in blocks:
+            for item in block.get("fields", []) + block.get("elements", []):
+                if item["type"] == "mrkdwn":
+                    assert literal not in item["text"]
+    _, attachment, _ = approval_card(request)
+    fields = {field["title"]: field["value"] for field in attachment["fields"]}
+    assert "Explanation" not in fields and "withheld" not in str(fields)
+    assert fields["command"].count(chr(96) * 3) == 2
+    assert "@U012345" not in str(fields)
+    assert '\n    "count": 2' in fields["items"]
+
+
+@pytest.mark.parametrize(
+    "args", [{"script": "📦" * 25000}, {f"k{i}": "x!" for i in range(120)}]
+)
+def test_rich_text_bounds(args: dict[str, str]) -> None:
+    """Oversize calls keep actions and cannot be approved from a partial form."""
+    from preloop.services.slack_approvals import approval_message, review_modal
+
+    request = models.ApprovalRequest(
+        id=uuid4(),
+        status="pending",
+        tool_name="run_script",
+        tool_args=args,
+        approval_workflow=models.ApprovalWorkflow(approval_type="standard"),
+    )
+    message, _ = approval_message(request, uuid4(), [])
+    modal = review_modal(request, "receipt", None, None)
+    assert "submit" not in modal and "Open case to decide" in str(modal)
+    assert [button["action_id"] for button in message["blocks"][-1]["elements"]] == [
+        "review",
+        "decline",
+        "open",
+    ]
+    for surface, maximum in ((message, 50), (modal, 100)):
+        assert len(surface["blocks"]) <= maximum
+        for block in surface["blocks"]:
+            if "text" in block:
+                assert len(block["text"]["text"].encode("utf-16-le")) <= 6000
+            if block["type"] == "rich_text":
+                for section in block["elements"]:
+                    assert (
+                        sum(
+                            len(el["text"].encode("utf-16-le"))
+                            for el in section["elements"]
+                        )
+                        <= 4000
+                    )

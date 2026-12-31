@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import UUID, uuid4
@@ -39,6 +40,9 @@ from preloop.services.chat_approval_context import (
     recorded_member,
     shorten,
     approval_arguments,
+    call_title,
+    formatted_argument,
+    rule_reason,
 )
 from preloop.services.approval_attribution import visible_requester
 from preloop.services.chat_assistant import ChatBroker
@@ -139,6 +143,57 @@ def _read_ref(value: str) -> tuple[UUID, int]:
     return UUID(receipt), int(version or 0)
 
 
+def _text_size(item: Any) -> int:
+    """Count UTF-16 units across nested rich text, fields and context blocks."""
+    if isinstance(item, list):
+        return sum(_text_size(child) for child in item)
+    if isinstance(item, dict):
+        return sum(_text_size(item.get(key)) for key in ("text", "elements", "fields"))
+    return len(item.encode("utf-16-le")) // 2 if isinstance(item, str) else 0
+
+
+def _detail(
+    blocks: list[dict[str, Any]], label: str, value: str, *, code: bool = False
+) -> None:
+    """Style literal text without passing any of it through Slack markup."""
+    elements = []
+    for text, bold in ((label, True), (value, False)):
+        while text and len(blocks) <= 90:
+            # Stay under 2,000 units even for preformatted text and emoji.
+            piece = text[:1900]
+            if _text_size(piece) > 1900:
+                piece = piece[:950]
+            text = text[len(piece) :]
+            element: dict[str, Any] = {"type": "text", "text": piece}
+            if bold:
+                element["style"] = {"bold": True}
+            elements.append(
+                {
+                    "type": "rich_text_preformatted"
+                    if code and not bold
+                    else "rich_text_section",
+                    "elements": [element],
+                }
+            )
+            if text or not bold or not value:
+                blocks.append({"type": "rich_text", "elements": elements})
+                elements = []
+
+
+def _metadata(blocks: list[dict[str, Any]], label: str, value: str) -> None:
+    """Pair a constant label with literal small print."""
+    if value:
+        blocks.append(
+            {
+                "type": "context",
+                "elements": [
+                    {"type": "mrkdwn", "text": f"*{label}*"},
+                    plain(shorten(value, 2900)),
+                ],
+            }
+        )
+
+
 def call_blocks(
     request: models.ApprovalRequest,
     api_key_name: str | None,
@@ -191,34 +246,46 @@ def call_blocks(
             True,
         )
 
-    if shorten(headline, 150) != headline:
-        section(headline)
-    section(who + "\nTool " + " · ".join(filter(None, [tool, facts.get("Server")])))
-    if facts.get(BATCH_LABEL):
-        section(f"{BATCH_LABEL}\n{facts[BATCH_LABEL]}")
-    if facts.get(CHANGED_LABEL):
-        section(f"{CHANGED_LABEL}\n{facts[CHANGED_LABEL]}")
+    headline = call_title(tool)
+    blocks[0]["text"] = plain(shorten(headline, 150))
+    blocks.append({"type": "context", "elements": [plain(shorten(who, 2000))]})
+    for label in ("Agent reason", BATCH_LABEL, CHANGED_LABEL):
+        if facts.get(label):
+            _detail(blocks, label, facts[label])
     args = approval_arguments(request)
     review = len(args) > 8 or any(a.withheld or a.shortened for a in args)
     for arg in args if full else args[:8]:
         if arg.withheld and not arg.value and not full:
             continue
-        label = (arg.name if full else shorten(arg.name, 300)) + (
-            " · compared by the rule" if arg.compared else ""
-        )
-        value = arg.value
+        label = (arg.name if full else shorten(arg.name, 300)) or "Argument"
+        if arg.compared:
+            label += " · compared by the rule"
+        value, code = formatted_argument(arg)
         if arg.withheld and not value:
             value = "Not shown in Slack. Open case to read it."
         elif arg.withheld:
             value += " · Content not shown in Slack. Open case to read it."
-        if not full and len(value) > 300:
-            value = f"{value[:300]}… ({len(value):,} characters)"
-        if len(arg.name) <= 30 and len(value) <= 40 and "\n" not in value:
+        if "hidden, open in Preloop" in value:
+            review = True
+        if not full and _text_size(value) > 300:
+            review = True
+            value = f"{shorten(value, 301)} ({len(value):,} characters)"
+        # Section fields support two columns but no rich text. Only simple
+        # words and numbers can enter markup. Everything else stays literal.
+        if (
+            not code
+            and len(arg.name) <= 30
+            and len(value) <= 40
+            and re.fullmatch(r"[a-zA-Z0-9 -]+", arg.name)
+            and re.fullmatch(r"[a-zA-Z0-9 -]+", value)
+        ):
             if "fields" not in blocks[-1] or len(blocks[-1]["fields"]) == 10:
                 blocks.append({"type": "section", "fields": []})
-            blocks[-1]["fields"].append(plain(label + ": " + value))
+            blocks[-1]["fields"].append(
+                {"type": "mrkdwn", "verbatim": True, "text": f"*{label}*\n{value}"}
+            )
         else:
-            section(label + ": " + value)
+            _detail(blocks, label, value or '""', code=code)
         if len(blocks) > 90:
             break
     if not full:
@@ -229,25 +296,26 @@ def call_blocks(
             section("Arguments not shown in Slack: " + ", ".join(hidden))
     for label in ("Statements", "Requests"):
         if facts.get(label):
-            section(label + "\n" + facts[label])
+            _detail(blocks, label, facts[label], code=True)
     context = request.rule_context or {}
-    why = context.get("explanation") or context.get("expression")
+    why = rule_reason(context)
     if why and not context.get("explanation"):
         compared = ", ".join(
             f"{a.name} is {a.value}"
             for a in args
-            if a.compared and not a.withheld and len(a.value) <= 40
+            if a.compared
+            and not a.withheld
+            and len(a.value) <= 40
+            and not formatted_argument(a)[1]
         )
         if compared:
             why = f"{why} matched: {compared}."
-    if facts.get("Rule") or why:
-        section(
-            ("Rule\n" + facts.get("Rule", "Access rule"))
-            + ("\nWhy\n" + str(why) if why else "")
-        )
-    if facts.get("Agent reason"):
-        section("Agent reason\n" + facts["Agent reason"])
-    consequence = f"Approving lets {agent} run {tool} once. Denying prevents this call."
+    for label in ("Tool", "Server", "Rule"):
+        _metadata(blocks, label, facts.get(label, ""))
+    _metadata(blocks, "Why", why)
+    if full and request.expires_at:
+        _metadata(blocks, "Deadline", f"{request.expires_at:%Y-%m-%d %H:%M} UTC")
+    consequence = "Approving allows this call once. Denying prevents it."
     return blocks, headline, who, consequence, review
 
 
@@ -272,10 +340,7 @@ def review_modal(
     }
     remaining = 40000
     for i, block in enumerate(blocks):
-        size = sum(
-            len(item["text"].encode("utf-16-le")) // 2
-            for item in block.get("fields", [block.get("text")])
-        )
+        size = _text_size(block)
         if i >= 90 or size > remaining:
             if i >= 90 or remaining < 200:
                 modal["blocks"].pop()
@@ -394,7 +459,7 @@ def approval_message(
             final[0] += " by " + ", ".join(deciders)[:500]
         else:
             final.append(", ".join(deciders)[:500])
-    timing = [plain(asked)] if asked else []
+    timing = [plain(shorten(asked, 2000))] if asked else []
     deadline_text = ""
     notice = None
     timestamp = request.expires_at if status == "pending" else request.resolved_at

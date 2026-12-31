@@ -234,16 +234,32 @@ class TestRegisteredToolBehaviour:
         )
         other_replay.assert_not_awaited()
 
+    @pytest.mark.parametrize(
+        ("source", "legacy_hook", "question"),
+        [
+            ("agent", False, False),
+            ("mcp", False, False),
+            ("builtin", False, True),
+            (None, True, False),
+            (None, False, True),
+        ],
+    )
     async def test_pending_poll_counts_private_declines(
-        self, mcp_server: DynamicFastMCP
+        self,
+        mcp_server: DynamicFastMCP,
+        source: str | None,
+        legacy_hook: bool,
+        question: bool,
     ) -> None:
-        """Surface recorded votes without sending internal comments to the caller."""
+        """Only built-in questions can deliver an answer on a later turn."""
         tool = await mcp_server.get_tool("get_approval_status")
         row = models.ApprovalRequest(
             id=uuid4(),
             account_id=uuid4(),
             status="pending",
-            tool_name="example",
+            tool_name="ask_user",
+            rule_context={"tool_source": source} if source else {},
+            tool_args={"_preloop_source": "native"} if legacy_hook else {},
             responses=[{"decision": "declined", "comment": "private example"}],
         )
         result = MagicMock()
@@ -276,6 +292,8 @@ class TestRegisteredToolBehaviour:
         message = json.loads(payload)["message"]
         assert "every 15 seconds" in message
         assert "while the request is open" in message
+        assert ("Do not finish your turn" in message) is not question
+        assert ("Nothing will wake you up" in message) is not question
         assert "100 seconds" not in message
 
     async def test_approval_replay_honours_flow_tool_aliases(

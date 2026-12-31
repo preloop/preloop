@@ -366,6 +366,58 @@ class ApprovalArgument:
         return len(self.value) > 300 or len(self.name) > 300
 
 
+def call_title(tool: str) -> str:
+    """Humanize simple identifiers without inferring an action from arguments."""
+    if not re.fullmatch(r"[a-z][a-z0-9]*(?:[_-][a-z0-9]+)*", tool):
+        return "Review tool call"
+    words = re.split("[_-]", tool)
+    return " ".join(
+        word.upper()
+        if word in {"api", "sql", "http", "url", "mcp"}
+        else word.capitalize()
+        if index == 0
+        else word
+        for index, word in enumerate(words)
+    )
+
+
+def rule_reason(context: dict[str, Any]) -> str:
+    """Skip unconditional matches and explanations that repeat the rule."""
+    rule = str(context.get("rule_name") or "").strip().casefold()
+    for key in ("explanation", "expression"):
+        reason = str(context.get(key) or "").strip()
+        if reason and reason.casefold() not in ("true", rule):
+            return reason
+    return ""
+
+
+def formatted_argument(arg: ApprovalArgument) -> tuple[str, bool]:
+    """Format the filtered preview, applying content masking to encoded JSON too."""
+    value = arg.value
+    if value.lstrip().startswith(("{", "[")):
+        try:
+            parsed, end = json.JSONDecoder().raw_decode(value.lstrip())
+            suffix = value.lstrip()[end:]
+            if not suffix.strip() or suffix.startswith(" ("):
+                safe = _hide_content(
+                    redact_dict(redact_agent_config({"value": parsed}))["value"]
+                )
+                pretty = json.dumps(safe, ensure_ascii=False, indent=2)
+                pretty.encode("utf-8")
+                return pretty + suffix, True
+        except (ValueError, RecursionError):
+            # Incomplete JSON is still a literal argument.
+            pass
+    return value, bool(
+        "\n" in value
+        or re.search(
+            r"(?:^|[_-])(command|cmd|bash|shell|script|query|sql|statement|source|code|python|javascript|snippet|argv)s?(?:$|[_-])",
+            arg.name,
+            re.IGNORECASE,
+        )
+    )
+
+
 def _only_referenced(request: models.ApprovalRequest) -> bool:
     """Whether the stored arguments are masked or a reference."""
     context = request.rule_context or {}

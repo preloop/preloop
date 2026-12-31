@@ -131,6 +131,9 @@ async def test_the_question_stays_open_when_the_wait_ends(
     payload = json.loads(said)
     [row] = requests(approval_db_engine, asked)
     assert payload["status"] == "question_open"
+    assert "continuation" in payload["message"]
+    assert "Do not finish your turn" not in payload["message"]
+    assert "Nothing will wake" not in payload["message"]
     assert payload["request_id"] == str(row.id)
     assert str(row.id) in payload["message"]
     assert "get_approval_status" in payload["message"]
@@ -371,8 +374,9 @@ async def test_short_agent_wait_does_not_enable_approval_on_silence(
     assert row.status == "pending"
 
 
+@pytest.mark.parametrize("tool", ["ask_user", "request_approval"])
 async def test_async_questions_owe_the_answer_on_the_next_turn(
-    approval_db_engine: Engine, asked: dict[str, Any]
+    approval_db_engine: Engine, asked: dict[str, Any], tool: str
 ) -> None:
     """An async route has no inline reader, including after a repeat."""
     with Session(approval_db_engine) as db:
@@ -381,8 +385,10 @@ async def test_async_questions_owe_the_answer_on_the_next_turn(
         route.async_approval_enabled = True
         db.commit()
     for _ in range(2):
-        _, said = await ask(asked)
+        _, said = await ask(asked, tool_name=tool)
         assert json.loads(said)["status"] == "pending_approval"
+        assert "Do not finish your turn" not in said
+        assert "Nothing will wake" not in said
         [row] = requests(approval_db_engine, asked)
         assert row.rule_context and row.rule_context.get("wait_ended_at")
     assert asked["notify"].await_count == 1

@@ -8,6 +8,7 @@ import asyncio
 import logging
 import weakref
 from copy import deepcopy
+from time import monotonic
 from typing import Annotated, Any, Literal, Optional
 from uuid import UUID
 
@@ -266,6 +267,71 @@ async def _can_poll_approval(
             allowed, caller
         ):
             return False
+    return True
+
+
+def _is_builtin_question(request: models.ApprovalRequest) -> bool:
+    """Distinguish a question with a continuation from a same-named proxy."""
+    from preloop.utils.approval_origin import is_asking_tool
+
+    return is_asking_tool(request.tool_name, request.tool_args, request.rule_context)
+
+
+async def _wait_for_replay(
+    db: AsyncSession, request: models.ApprovalRequest, ctx: Optional[Context]
+) -> bool:
+    """Wait without a connection, then require a fresh ownership check and lock."""
+    from preloop.models.crud.approval_request import get_approval_request_async
+    from preloop.models.db.session import get_async_db_session
+    from preloop.services.approval_polling import (
+        ASYNC_WAIT_SECONDS,
+        seconds_until,
+        wait_tick,
+    )
+    from preloop.services.approval_window import agent_wait
+
+    context = request.rule_context or {}
+    if (
+        context.get("mcp_execution") != "poll"
+        or context.get("original_call_only")
+        or context.get("poll_resource")
+        or request.execution_id
+        or _is_builtin_question(request)
+        or not request.approval_workflow
+        or not request.approval_workflow.async_approval_enabled
+    ):
+        return False
+
+    limit = float(
+        agent_wait(ASYNC_WAIT_SECONDS, request.approval_workflow.blocking_wait_seconds)
+    )
+    if request.expires_at:
+        limit = min(limit, seconds_until(request.expires_at))
+    if limit <= 0:
+        return False
+
+    request_id = request.id
+    started = monotonic()
+    deadline = started + limit
+    # Return the account and request locks as well as the connection. Closing
+    # also detaches the old row so it cannot mask a concurrent replay claim.
+    await db.close()
+    elapsed = 0.0
+    while elapsed < limit and monotonic() < deadline:
+        elapsed += await wait_tick(
+            ctx,
+            "Waiting for approval in Preloop",
+            elapsed=elapsed,
+            total=limit,
+            started=started,
+            limit=limit,
+        )
+        if elapsed >= limit or monotonic() >= deadline:
+            break
+        async with get_async_db_session() as reader:
+            current = await get_approval_request_async(reader, request_id)
+            if current is None or current.status != "pending":
+                break
     return True
 
 
@@ -1419,6 +1485,8 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
             finally:
                 db.close()
 
+        # Multiple recipients share one MCP timeout.
+        note_started = monotonic()
         prepared, author_sessions = await run_db_off_loop(prepare_note)
 
         async def deliver(prepared_note: dict) -> dict | str:
@@ -1513,6 +1581,7 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                     tool_source="builtin",
                     account_id=user_context.account_id,
                     arguments=note_arguments,
+                    async_call_started=note_started,
                     workflow_id=str(workflow_id),
                     rule_context=rule_context,
                     ctx=ctx,
@@ -2688,9 +2757,11 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
         Other clients can also receive the event log, votes and comments.
 
         Call this after a tool returns a response with status 'pending_approval'
-        to follow the request through its approval route. Poll periodically
-        using poll_interval_seconds while pending or executing. Stop on a
-        terminal decision or error.
+        to follow the request through its approval route. For replayable calls,
+        check again now while pending and keep your turn open. Questions can
+        deliver an answer on a later turn. Follow the returned instructions
+        and poll_interval_seconds for longer waits. Stop on a terminal decision
+        or error.
         """
         import json
         from preloop.services.dynamic_fastmcp_http import get_current_user_context
@@ -2725,18 +2796,26 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                     get_replay_request_async,
                 )
 
-                approval_request = await get_replay_request_async(
-                    db, request_id=request_id, account_id=user_context.account_id
-                )
-
-                if not approval_request or not await _can_poll_approval(
-                    db, user_context, approval_request
-                ):
-                    return json.dumps(
-                        {
-                            "error": f"Approval request '{request_id}' not found or access denied"
-                        }
+                for attempt in range(2):
+                    approval_request = await get_replay_request_async(
+                        db, request_id=request_id, account_id=user_context.account_id
                     )
+                    if not approval_request or not await _can_poll_approval(
+                        db, user_context, approval_request
+                    ):
+                        return json.dumps(
+                            {
+                                "error": f"Approval request '{request_id}' not found or access denied"
+                            }
+                        )
+                    if (
+                        attempt
+                        or approval_request.status != "pending"
+                        or getattr(user_context, "credential_type", None)
+                        == "restricted_runtime"
+                        or not await _wait_for_replay(db, approval_request, ctx)
+                    ):
+                        break
 
                 if approval_request.status == "pending":
                     from preloop.services.approval_service import ApprovalService
@@ -2882,6 +2961,7 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                         request_id,
                         requested_at=getattr(approval_request, "requested_at", None),
                         expires_at=approval_request.expires_at,
+                        open_question=_is_builtin_question(approval_request),
                     )
                     if "timeout_seconds" in poll:
                         response["remaining_seconds"] = poll["timeout_seconds"]

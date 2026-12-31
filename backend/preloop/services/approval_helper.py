@@ -24,7 +24,11 @@ from preloop.models import models
 from preloop.models.schemas.approval_request import utc_isoformat
 from preloop.models.crud.approval_request import NoteApprovalLimitError
 from preloop.services import question_defaults
-from preloop.services.approval_polling import polling_fields
+from preloop.services.approval_polling import (
+    ASYNC_WAIT_SECONDS,
+    polling_fields,
+    wait_tick,
+)
 from preloop.services.approval_attribution import CallerAttribution, call_digest
 from preloop.services.approval_outcome import (
     ApprovalOutcome,
@@ -458,7 +462,9 @@ def _still_open(
     from preloop.services.ask_user_inband import approval_console_url
 
     until = utc_isoformat(open_until) if open_until else None
-    poll = polling_fields(request_id, requested_at=requested_at, expires_at=open_until)
+    poll = polling_fields(
+        request_id, requested_at=requested_at, expires_at=open_until, open_question=True
+    )
     return json.dumps(
         {
             **poll,
@@ -510,6 +516,7 @@ async def require_approval(
     original_call_only: bool = False,
     note_proposal: Optional[dict[str, Any]] = None,
     question_default: bool = False,
+    async_call_started: float | None = None,
 ) -> Tuple[bool, str]:
     """Check if tool requires approval and wait for decision with streaming.
 
@@ -547,6 +554,7 @@ async def require_approval(
         caller_attribution: Authenticated gateway caller, when outside MCP.
         note_proposal: Server-only caller and revision for a note applied at quorum.
         original_call_only: The caller retains arguments omitted from the record.
+        async_call_started: Monotonic start shared by an async fanout.
         question_default: ``ask_user`` named the option to take when nobody
                       answers in time. Whether it applies is a person's setting
                       (services/question_defaults.py).
@@ -1120,9 +1128,23 @@ async def require_approval(
                     in (tool_set_caller.mcp_proxy_server_names or {})
                 ):
                     original_call_only = True
-            workflow_async_enabled = not original_call_only and bool(
+            async_enabled = not original_call_only and bool(
                 getattr(workflow, "async_approval_enabled", False)
             )
+            # A replayable async call starts with the same exclusive ownership
+            # as a blocking call. On timeout or disconnect its locked handoff
+            # lets either the status tool or an identical retry claim it.
+            async_hold = (
+                async_enabled
+                and not restricted
+                and not caller.execution_id
+                and not file_only
+                and not item_columns
+                and held_content is None
+                and not (rule_context or {}).get("registry_approval_request_id")
+                and _ends_with_caller(tool_name, tool_source, arguments)
+            )
+            return_immediately = async_enabled and not async_hold
             if original_call_only and note_proposal is None:
                 rule_context = {**(rule_context or {}), "original_call_only": True}
 
@@ -1152,10 +1174,10 @@ async def require_approval(
             # the same call. A question, a filed item and a call that only its
             # own process can finish have rules of their own.
             may_rejoin = (
-                (tool_source == "mcp" or ctx is not None)
+                (tool_source == "mcp" or ctx is not None or async_hold)
                 and config is not None
                 and not original_call_only
-                and not workflow_async_enabled
+                and not return_immediately
                 and not file_only
                 and not item_columns
                 and held_content is None
@@ -1243,15 +1265,14 @@ async def require_approval(
                                 if restricted and snapshot
                                 else {}
                             ),
-                            "mcp_execution": "poll"
-                            if workflow_async_enabled
-                            else "inline",
+                            "mcp_execution": "poll" if return_immediately else "inline",
                         }
-                    elif (
-                        workflow_async_enabled
-                        and not file_only
-                        and note_proposal is None
-                    ):
+                    elif async_hold:
+                        rule_context = {
+                            **(rule_context or {}),
+                            "mcp_execution": "inline",
+                        }
+                    elif return_immediately and not file_only and note_proposal is None:
                         # A built-in tool under this route also runs only when
                         # its agent asks again. A filed item runs nothing.
                         rule_context = {**(rule_context or {}), "mcp_execution": "poll"}
@@ -1283,7 +1304,7 @@ async def require_approval(
                             **(rule_context or {}),
                             QUESTION_DIGEST: question_digest,
                         }
-                        if workflow_async_enabled:
+                        if return_immediately:
                             # No inline reader. Record the continuation before
                             # delivery so an immediate answer is never lost.
                             rule_context[WAIT_ENDED_AT] = datetime.now(
@@ -1300,7 +1321,7 @@ async def require_approval(
                             tool_name=tool_name,
                             workflow_id=workflow.id,
                             runtime_session_id=caller.runtime_session_id,
-                            waiting=not workflow_async_enabled,
+                            waiting=not return_immediately,
                             on_wait_resumed=resumed_waits.append,
                         )
                     if retry_digest is not None:
@@ -1447,7 +1468,7 @@ async def require_approval(
                     retry_digest = None
                     if not question_outlives:
                         original_call_only = True
-                        workflow_async_enabled = False
+                        return_immediately = False
                 resolved_workflow_id = workflow.id
                 from types import SimpleNamespace
 
@@ -1461,6 +1482,10 @@ async def require_approval(
                 # or the tool asked for a longer one.
                 workflow_timeout_seconds = window.seconds
                 blocking_limit = min(blocking_limit, workflow_timeout_seconds)
+                if async_hold and replayable:
+                    blocking_limit = min(blocking_limit, ASYNC_WAIT_SECONDS)
+                    if async_call_started is not None:
+                        wait_started = async_call_started
                 if (
                     rejoined or reasked is not None or original_call_only
                 ) and isinstance(approval_request_expires_at, datetime):
@@ -1570,6 +1595,7 @@ async def require_approval(
                         requested_at=requested_at,
                         expires_at=approval_request_expires_at,
                         fallback_seconds=workflow_timeout_seconds,
+                        open_question=question_outlives,
                     )
 
                     from preloop.services.ask_user_inband import (
@@ -1647,8 +1673,8 @@ async def require_approval(
                         )
                     return json.dumps(async_response)
 
-                # Check if async approval mode is enabled
-                if workflow_async_enabled:
+                # Preserve the immediate handoff for questions and managed runs.
+                if return_immediately:
                     # Park a long-running flow before returning polling instructions.
                     if _beyond_async_polling(workflow_timeout_seconds):
                         parked_payload = await _park_and_build_payload(
@@ -1721,9 +1747,8 @@ async def require_approval(
 
                 # Polling loop with progress updates. Every poll uses a fresh
                 # short-lived session; no session is held across the sleep.
-                poll_interval = 2.0
                 timeout_seconds = workflow_timeout_seconds
-                elapsed = 0
+                elapsed = 0.0
                 bounded_wait = (
                     not question_outlives
                     and replayable
@@ -2070,37 +2095,16 @@ async def require_approval(
                             elapsed = 0
                             continue
 
-                    # Send progress update every 10 seconds via Context
-                    if ctx and int(elapsed) % 10 == 0 and elapsed > 0:
-                        try:
-                            progress_pct = (elapsed / timeout_seconds) * 100
-                            await ctx.report_progress(
-                                progress=progress_pct,
-                                total=100,
-                                message=waiting_message,
-                            )
-                        except Exception as e:
-                            # Ignore ClosedResourceError - client may have disconnected
-                            from anyio import ClosedResourceError
-
-                            if isinstance(e, ClosedResourceError):
-                                logger.debug(
-                                    "Client disconnected, skipping progress updates"
-                                )
-                            else:
-                                logger.error(
-                                    f"Failed to send progress update: {type(e).__name__}"
-                                )
-
-                    # Wait before next poll
-                    sleep_seconds = poll_interval
-                    if bounded_wait or question_outlives:
-                        remaining = blocking_limit - max(
-                            elapsed, monotonic() - wait_started
-                        )
-                        sleep_seconds = max(0, min(poll_interval, remaining))
-                    await asyncio.sleep(sleep_seconds)
-                    elapsed += sleep_seconds
+                    elapsed += await wait_tick(
+                        ctx if elapsed else None,
+                        waiting_message,
+                        elapsed=elapsed,
+                        total=timeout_seconds,
+                        started=wait_started,
+                        limit=blocking_limit
+                        if bounded_wait or question_outlives
+                        else None,
+                    )
 
                 # Send completion notification with final status
                 if ctx:

@@ -807,7 +807,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Via Policy YAML',
       'Via Web UI',
       'Polling Flow',
-      '1. Tool Call Returns Immediately',
+      '1. Tool Call Waits Briefly',
       '2. Agent Polls for Decision',
       '3. Human Decides',
       '4. Agent Receives Result',

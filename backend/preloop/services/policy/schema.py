@@ -372,7 +372,10 @@ class ApprovalWorkflowDefinition(RouteFields):
     blocking_wait_seconds: int = Field(100, ge=1)
     async_approval: bool = Field(
         False,
-        description="When enabled, tool calls return immediately and agents poll for approval status",
+        description=(
+            "Replayable MCP calls and status checks wait up to 40 seconds or "
+            "the blocking limit, whichever is shorter. Keep checking while pending."
+        ),
     )
 
     model_config = ConfigDict(use_enum_values=True)

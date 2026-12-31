@@ -402,7 +402,7 @@ async def test_summary_can_be_approved(
     fields = {field["title"]: field["value"] for field in attachment["fields"]}
     assert set(fields[label].split(", ")) == set(names.split(", "))
     if label == "Shortened":
-        assert fields[names].endswith("…")
+        assert fields[names].endswith("…\n```" if names == "command" else "…")
     else:
         assert fields.keys().isdisjoint(names.split(", "))
 

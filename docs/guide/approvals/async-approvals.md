@@ -6,7 +6,9 @@ Reference-only approvals have different replay and original-argument rules.
 See [Sensitive-data handling](../sensitive-data.md#reference-only-records-and-verification)
 before enabling asynchronous replay for sensitive tool calls.
 
-After reading this page you can switch an approval route to non-blocking mode, so agents get a `request_id` back immediately and poll for the decision instead of holding an MCP connection open.
+An async approval gives a person time to answer without keeping one tool call
+open for the entire approval window. A quick decision can reach the agent in
+the same call.
 
 ---
 
@@ -23,7 +25,16 @@ same polling instructions as an async call. The approval keeps its original
 deadline. Gates that require the live original call, including held content,
 continue to require that caller. Managed flows can also park for a decision.
 
-With **async approval mode**, a replayable tool call returns immediately with a `pending_approval` status and a `request_id`. Keep calling `get_approval_status(request_id)` while the request is open. Do other work between checks if available. After approval, the next check runs the tool and returns its result.
+With **async approval mode**, a replayable MCP call waits up to **40 seconds**
+or the route’s `blocking_wait_seconds`, whichever is shorter. If approved
+during that wait, the call runs and returns its result. Otherwise an open
+request returns `pending_approval` and a `request_id`. Each
+`get_approval_status(request_id)` check on that open request can wait for
+the same short period, up to the original deadline. Both waits send progress
+when the client supplies a progress token.
+
+This short wait does not change parked flows, restricted runtimes, questions,
+file-only requests or gates that require the original caller.
 
 ```
 Agent ──▶ call tool ──▶ Preloop returns {status: "pending_approval", request_id: "..."}
@@ -69,7 +80,7 @@ tools:
 
 ## Polling Flow
 
-### 1. Tool Call Returns Immediately
+### 1. Tool Call Waits Briefly
 
 Wait for the original response on synchronous routes. Restricted runtimes
 also wait inline for registry approvals and when the polling builtin is hidden.
@@ -80,7 +91,7 @@ this example.
 {
   "status": "pending_approval",
   "request_id": "8f14e45f-…",
-  "message": "Approval request sent via email, mobile_push. Poll the approval status by calling get_approval_status(request_id='8f14e45f-…')",
+  "message": "Nothing will wake you up. Call get_approval_status(request_id='8f14e45f-…') again now. Do not finish your turn or ask the person to report back while the request is open.",
   "poll_interval_seconds": 15,
   "timeout_seconds": 600,
   "channels": ["email", "mobile_push"]
@@ -113,8 +124,9 @@ call hands off. The request keeps the same deadline across polls and retries.
 ### 2. Agent Polls for Decision
 
 Call `get_approval_status(request_id)` with the original credential and session
-while the status is `pending` or `executing`. Use the latest
-`poll_interval_seconds`. Check every 15 seconds for the first five minutes
+as soon as the call returns pending. Nothing wakes the agent up. Keep the
+turn open and check again without asking the person to report back. For longer
+waits use the latest `poll_interval_seconds`. Check every 15 seconds for the first five minutes
 from creation, every minute through the first hour, then every five minutes.
 Make a final check at the deadline if the decision is still pending. If the
 agent stops polling, approval alone does not run the tool. A client without
@@ -159,7 +171,7 @@ The poll response includes `decline_count`, and the console shows the voter
 who can still act. A route configured to approve at timeout always lets
 a decline stop the request.
 
-An approval does not run the call. It runs when the agent polls again. Until
+After handoff, the call runs on a status check that sees approval. Until
 then the new console shows **Approved, not run yet**, and API responses for the
 request carry `awaiting_poll: true`.
 
@@ -425,7 +437,10 @@ other count.
 
 ## Client Configuration
 
-Because the tool call returns immediately in async mode, **no client timeout increase is needed**. The agent polls at its own pace.
+[Codex MCP tools](https://developers.openai.com/codex/mcp/) have a default
+timeout of 60 seconds. The 40-second cap leaves room for setup, execution and
+the response. Slow tools can still time out. Choose a lower blocking limit
+for clients with shorter timeouts or calls that need more time to execute.
 
 If you are using **synchronous** (blocking) approval mode instead, you may need to increase your MCP client timeout. See the timeout guidance in your MCP client reference page, such as [Claude Code](../clients/claude-code.md).
 

@@ -68159,8 +68159,8 @@ components:
           - type: boolean
           - type: 'null'
           title: Async Approval Enabled
-          description: When enabled, tool calls return immediately and agents poll
-            for status
+          description: Replayable MCP calls and status checks wait up to 40 seconds
+            or the blocking limit, whichever is shorter. Keep checking while pending.
           default: false
         is_default:
           anyOf:
@@ -68663,8 +68663,8 @@ components:
           - type: boolean
           - type: 'null'
           title: Async Approval Enabled
-          description: When enabled, tool calls return immediately and agents poll
-            for status
+          description: Replayable MCP calls and status checks wait up to 40 seconds
+            or the blocking limit, whichever is shorter. Keep checking while pending.
           default: false
         is_default:
           anyOf:

@@ -108,6 +108,12 @@ def body(provider: str, delivery: str, message: Any) -> str:
         for block in message["blocks"]:
             if "text" in block:
                 lines.append(block["text"]["text"])
+            if block["type"] == "rich_text":
+                lines.extend(
+                    text["text"]
+                    for element in block["elements"]
+                    for text in element["elements"]
+                )
             fields = iter(block.get("fields", []))
             if delivery == "bot" and "Asked by " in message["text"]:
                 lines.extend(field["text"] for field in fields)
@@ -117,7 +123,9 @@ def body(provider: str, delivery: str, message: Any) -> str:
                     for label, value in zip(fields, fields, strict=False)
                 )
             if block["type"] == "context":
-                lines.extend(element["text"] for element in block["elements"])
+                lines.extend(
+                    element["text"].strip("*") for element in block["elements"]
+                )
         return "\n".join(lines)
     if (provider, delivery) == ("teams", "webhook"):
         blocks = message["attachments"][0]["content"]["body"]
@@ -190,16 +198,20 @@ async def test_tool_approval_context(
     )
     visible = body(provider, delivery, message)
     mention = "@\u200b" if provider == "mattermost" else "@"
-    assert (
-        visible.splitlines()[0] == f"Review {mention}agent wants to run update_record"
-    )
     if (provider, delivery) == ("slack", "bot"):
+        assert visible.startswith("Update record\nAsked by Review @agent")
+        assert "record\nsample-" in visible
         assert "Rule\nSensitive record" in visible
         assert "Why\nChanges require a reviewer." in visible
     else:
+        assert (
+            visible.splitlines()[0]
+            == f"Review {mention}agent wants to run update_record"
+        )
+        assert "record:" in visible
         assert "Rule: Sensitive record" in visible
         assert "Explanation: Changes require a reviewer." in visible
-    assert "record:" in visible and "sample-" in visible and "…" in visible
+    assert "sample-" in visible and "…" in visible
     assert "REDACTED" in visible
     wire = json.dumps(message, ensure_ascii=False)
     assert "fixture-secret-value" not in wire
@@ -286,6 +298,10 @@ async def test_unconditional_arguments(
     assert "hidden content" not in visible
     if reference_only:
         assert "reference only" in visible and "blue" not in visible
+    elif (provider, delivery) == ("slack", "bot"):
+        assert "*color*\nblue" in visible
+        assert "*value*\n42" in visible and "*active*\nfalse" in visible
+        assert '"kind": "tag"' in visible
     else:
         assert "color: blue" in visible
         assert "value: 42" in visible and "active: false" in visible
@@ -347,7 +363,13 @@ def test_slack_bounds_and_literal_fields() -> None:
     assert len(blocks[0]["text"]["text"].encode("utf-16-le")) <= 300
     assert len(blocks) <= 50
     fields = [b["fields"] for b in blocks if "fields" in b]
-    assert fields == [[{"type": "plain_text", "text": "id: <!channel>"}]]
+    assert any(
+        element == {"type": "text", "text": "<!channel>"}
+        for block in blocks
+        if block["type"] == "rich_text"
+        for section in block["elements"]
+        for element in section["elements"]
+    )
     assert sum("2,000 characters" in str(block) for block in blocks) == 7
     assert blocks[-1]["elements"][0]["action_id"] == "review"
     assert all(len(group) <= 10 for group in fields)
@@ -451,10 +473,7 @@ async def test_intent_before_arguments(
         monkeypatch,
     )
     text = body(provider, delivery, payload)
-    if (provider, delivery) == ("slack", "bot"):
-        assert text.index("west") < text.index("Check remaining capacity")
-    else:
-        assert text.index("Check remaining capacity") < text.index("west")
+    assert text.index("Check remaining capacity") < text.index("west")
 
 
 def test_sql_statements_before_query() -> None:
