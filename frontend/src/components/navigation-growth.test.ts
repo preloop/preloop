@@ -89,7 +89,10 @@ describe('sidebar growth', () => {
   // One scoped bit per entry. The server combines the readable sources.
   for (const [id, path] of Object.entries(paths)) {
     const only = ids(tree).filter(
-      (name) => permanent.includes(name) || name === id
+      (name) =>
+        permanent.includes(name) ||
+        name === id ||
+        (id === 'flows' && name === 'models')
     );
     it(`reveals ${id} on existence alone and keeps it after deletion`, () => {
       const first = growNavigation(
@@ -150,6 +153,64 @@ describe('sidebar growth', () => {
     });
   }
 
+  for (const basis of ['account', 'personal'] as const) {
+    it(`shows Models alongside visible Flows without saving it for ${basis}`, () => {
+      const scoped = { ...mask, basis };
+      for (const result of [
+        growNavigation(tree, { ...scoped, exists: { flows: true } }, empty),
+        growNavigation(tree, scoped, empty, {
+          owner: 'flows',
+          path: '/console/flows',
+        }),
+        growNavigation(tree, scoped, { ...empty, revealed: ['flows'] }),
+        growNavigation(tree, scoped, empty, { pending: new Set(['flows']) }),
+      ]) {
+        expect(ids(result.visible)).to.include.members(['flows', 'models']);
+        expect(ids(result.dormant)).not.to.include('models');
+        expect(result.additions).not.to.include('models');
+      }
+    });
+  }
+
+  it('respects moving either page to More even with a Flows pin and outcome', () => {
+    for (const hidden of ['flows', 'models']) {
+      const result = growNavigation(
+        tree,
+        mask,
+        { ...empty, revealed: ['flows'], hidden: [hidden] },
+        { outcomes: ['automate'] }
+      );
+      expect(ids(result.dormant)).to.include('models');
+      expect(ids(result.visible)).not.to.include(hidden);
+    }
+  });
+
+  it('requires both pages in the local tree and the server mask', () => {
+    const pin = { ...empty, revealed: ['flows'] };
+    for (const permission of ['view_flows', 'view_ai_models']) {
+      const limited = navigationTree({
+        ...full,
+        can: (names) => !names.includes(permission),
+      });
+      expect(ids(growNavigation(limited, mask, pin).visible)).not.to.include(
+        'models'
+      );
+    }
+    for (const restriction of [
+      { flows: ['trackers'] },
+      { flows: ['runners'] },
+      { models: [] },
+    ]) {
+      const partial = {
+        ...mask,
+        children: { ...mask.children, ...restriction },
+      };
+      const result = growNavigation(tree, partial, pin);
+      expect(ids(result.visible)).to.include('flows');
+      expect(ids(result.visible)).not.to.include('models');
+    }
+  });
+
   const outcomes: Record<Outcome, string[]> = {
     approve: ['agents', 'tools', 'rules'],
     review: ['flows', 'runs', 'spend'],
@@ -208,6 +269,7 @@ describe('sidebar growth', () => {
       'agents',
       'people',
       'tools',
+      'models',
       'rules',
       'flows',
       'runs',
@@ -225,7 +287,7 @@ describe('sidebar growth', () => {
       'sessions',
       'spend',
     ]);
-    expect(ids(result.dormant)).to.eql(['devices', 'models']);
+    expect(ids(result.dormant)).to.eql(['devices']);
   });
 
   it('links Inbox to Attention and, when permitted, Approvals', () => {
@@ -525,23 +587,23 @@ describe('day-one destinations', () => {
   const counts: [Outcome | null, number][] = [
     [null, 6],
     ['approve', 9],
-    ['review', 9],
+    ['review', 10],
     ['govern', 9],
-    ['automate', 8],
-    ['team', 14],
+    ['automate', 9],
+    ['team', 15],
   ];
   for (const [outcome, count] of counts) {
     it(`shows ${count} links for ${outcome ?? 'no outcome'}`, () => {
       expect(dayOne(outcome)).to.have.length(count);
       if (outcome !== 'team') {
-        expect(dayOne(outcome)).to.have.length.below(10);
+        expect(dayOne(outcome)).to.have.length.at.most(10);
         expect(dayOne(outcome, false)).to.have.length(count);
       }
     });
   }
 
-  it('shows 13 links for the team outcome without fleet coverage', () => {
-    expect(dayOne('team', false)).to.have.length(13);
+  it('shows 14 links for the team outcome without fleet coverage', () => {
+    expect(dayOne('team', false)).to.have.length(14);
     expect(dayOne('team', false)).not.to.include('devices');
   });
 

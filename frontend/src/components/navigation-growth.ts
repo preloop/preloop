@@ -151,9 +151,9 @@ export function growNavigation(
           (card) => card.reveals
         )
   );
-  for (const candidate of tree) {
-    const entry = permitted(candidate, mask);
-    if (!entry) continue;
+  const entries = permittedEntries(tree, mask);
+  const visible = new Set<NavEntryId>();
+  for (const entry of entries) {
     const { id } = entry;
     if (id === current.owner && current.path) {
       const key = child(id, current.path);
@@ -169,7 +169,6 @@ export function growNavigation(
     // a visit says; only Pin brings it back. Show everything shows it
     // without clearing it.
     if (revealable(entry) && saved.hidden?.includes(entry.id)) {
-      (saved.show_everything ? result.visible : result.dormant).push(entry);
       continue;
     }
     if (revealable(entry) && !saved.revealed.includes(entry.id)) {
@@ -180,12 +179,27 @@ export function growNavigation(
         result.owner === id
       ) {
         result.additions.push(entry.id);
-      } else if (!saved.show_everything) {
-        result.dormant.push(entry);
+      } else {
         continue;
       }
     }
-    result.visible.push(entry);
+    visible.add(id);
+    // Models precedes Flows in the tree. Reveal it for the actual Flows
+    // page only, without turning that relationship into a saved preference.
+    if (
+      id === 'flows' &&
+      entry.href === '/console/flows' &&
+      !saved.hidden?.includes('models')
+    ) {
+      visible.add('models');
+    }
+  }
+  for (const entry of entries) {
+    if (!saved.show_everything && revealable(entry) && !visible.has(entry.id)) {
+      result.dormant.push(entry);
+    } else {
+      result.visible.push(entry);
+    }
   }
   return result;
 }

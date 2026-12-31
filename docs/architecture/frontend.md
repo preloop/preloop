@@ -465,8 +465,13 @@ Switching back from Start or Rollout plan returns to the classic dashboard.
   evidence (their own devices, flows, runs and deliveries) and starts with
   Agents, Tools and Sessions. The default approval route every account
   gets does not count as rules. The sidebar can reveal a destination for a
-  saved outcome only when the membership can open it. Opening a group's
-  page does not open the group; the open group marks the current sub-page.
+  saved outcome only when the membership can open it. When the Flows page
+  is visible, the sidebar also shows Models if permitted, without adding it
+  to `revealed`. A group limited to trackers or runners cannot trigger this.
+  Moving either entry to More keeps it there until pinned. Show everything
+  temporarily displays hidden entries without changing that choice.
+  Opening a group's page leaves the group closed. An open group marks the
+  current sub-page.
 - Settings lists Single sign-on when the plugin is on and the person can
   manage the account. Find also answers to common names for security
   settings (SSO, SAML, 2FA, MFA, passkey, API key, token).
