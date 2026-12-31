@@ -643,3 +643,27 @@ def test_an_old_bucket_without_requests_can_start_counting(
     crud_live_activity.upsert_rollups(db_session, deltas=[call], pass_id=uuid.uuid4())
     db_session.expire_all()
     assert _rollup(db_session, account_id, "tools").cached_tokens == 7
+
+
+def test_a_worker_unaware_of_cached_tokens_leaves_them_unknown(
+    db_session: Session, account_id: uuid.UUID
+) -> None:
+    """An older plugin builds the delta without the field; that is not zero."""
+    hour = utc_floor(datetime.now(UTC) - timedelta(days=3), 3600)
+    old = RollupDelta(account_id, 60, hour, "account", "older", requests=1)
+    new = RollupDelta(
+        account_id, 60, hour, "account", "older", requests=1, cached_tokens=5
+    )
+    for delta in (old, new):
+        crud_live_activity.upsert_rollups(
+            db_session, deltas=[delta], pass_id=uuid.uuid4()
+        )
+        db_session.expire_all()
+        assert _rollup(db_session, account_id, "older").cached_tokens is None
+    crud_live_activity.fold_minutes_into_hours(
+        db_session, older_than=datetime.now(UTC) - timedelta(hours=48)
+    )
+    db_session.expire_all()
+    folded = _rollup(db_session, account_id, "older")
+    assert (folded.granularity, folded.requests) == (3600, 2)
+    assert folded.cached_tokens is None

@@ -81,7 +81,8 @@ class RollupDelta:
     approvals_decided: int = 0
     prompt_tokens: int = 0
     completion_tokens: int = 0
-    cached_tokens: int = 0
+    #: None means not counted, which is what a worker unaware of it leaves.
+    cached_tokens: Optional[int] = None
     active_seconds: int = 0
     spend_usd: Optional[Decimal] = None
     reply_latency_hist: list[int] = field(default_factory=empty_histogram)
@@ -229,7 +230,7 @@ class CRUDLiveActivity:
             ActivityRollup.spend_usd,
             stmt.excluded.spend_usd,
         )
-        # NULL (requests folded before the column existed) stays unknown. A
+        # NULL (requests folded without counting them) stays unknown. A
         # side without requests has no cached tokens and decides nothing.
         set_["cached_tokens"] = case(
             (ActivityRollup.requests == 0, stmt.excluded.cached_tokens),
@@ -814,11 +815,12 @@ class CRUDLiveActivity:
                     usage.estimated_cost,
                     usage.prompt_tokens,
                     usage.completion_tokens,
-                    usage.cache_read_tokens,
                     usage.timestamp,
                     models.ApiKey.context_data.op("->>")(
                         literal_column("'managed_agent_id'")
                     ).label("managed_agent_id"),
+                    # Last, so that the positions before it do not move.
+                    usage.cache_read_tokens,
                 )
                 .outerjoin(models.ApiKey, models.ApiKey.id == usage.api_key_id)
                 .where(
