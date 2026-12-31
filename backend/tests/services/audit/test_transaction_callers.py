@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, create_autospec
 from uuid import uuid4
 
 import pytest
@@ -965,10 +965,16 @@ async def test_notification_admission_failure_does_not_abort_fanout(
             yield SyncApprovalSession(db)
 
     monkeypatch.setattr(session, "get_async_db_session", audit_session)
-    monkeypatch.setattr(chat_worker, "enqueue_approval_notifications", lambda *a: 0)
+    chat = create_autospec(chat_worker.enqueue_approval_notifications, return_value=0)
+    monkeypatch.setattr(chat_worker, "enqueue_approval_notifications", chat)
     metric = MagicMock()
     monkeypatch.setattr(outbox, "record_admission_failure", metric, raising=False)
     with data.factory() as db:
+        # With no named approvers the workspace route selects active deciders.
+        user = crud_user.get(db, id=data.user_id, account_id=str(data.account_id))
+        assert user is not None and user.is_active
+        grant_permission(db, user, "view_approvals")
+        grant_permission(db, user, "decide_approvals")
         service = approval_for(db, monkeypatch)
         request = await create_request(service, data)
         workflow = db.get(models.ApprovalWorkflow, data.workflow_id)
@@ -976,7 +982,6 @@ async def test_notification_admission_failure_does_not_abort_fanout(
         workflow.approval_config = {"webhook_url": "https://example.com/hook"}
         db.commit()
         service._resolve_bypass = AsyncMock(return_value=None)
-        service._get_all_approver_user_ids = AsyncMock(return_value=[data.user_id])
         service._partition_approvers_for_stagger = AsyncMock(
             return_value={
                 "push_capable": [data.user_id],
@@ -995,7 +1000,10 @@ async def test_notification_admission_failure_does_not_abort_fanout(
         service.post_webhook_notification = AsyncMock(return_value=True)
         expired_before = set(inspect(request).expired_attributes)
         results = await service.send_notifications(request, workflow)
-        service._send_email_notification.assert_awaited_once()
+        assert results["chat"] == {"queued": 0}
+        service._send_email_notification.assert_awaited_once_with(
+            request, workflow, user_ids=[data.user_id], escalated=False
+        )
         service.post_webhook_notification.assert_awaited_once()
         assert results["audit_errors"] == [failed_channel]
         assert results["email"]["success"] is True
