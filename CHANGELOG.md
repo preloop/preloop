@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.0-rc.15] - 2027-01-01
+
 ### Added
 
 - **Operators can keep the backend away from internal addresses.**

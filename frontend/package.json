@@ -1,6 +1,6 @@
 {
   "name": "preloop",
-  "version": "1.1.0-rc.14",
+  "version": "1.1.0-rc.15",
   "description": "Preloop console frontend",
   "type": "module",
   "engines": {
