@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import threading
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -15,6 +16,7 @@ from sqlalchemy.orm import Session
 from preloop.models import models
 from preloop.models.crud import approval_wake as outbox
 from preloop.models.crud.approval_request import get_replay_request_async
+from preloop.models.crud.approval_workflow import member_route
 from preloop.models.db.session import get_async_db_session
 from preloop.services import approval_wake as wake
 from preloop.services.event_webhooks.transport import WebhookTransport
@@ -267,3 +269,68 @@ async def test_rebinding(monkeypatch: pytest.MonkeyPatch) -> None:
         with pytest.raises(httpx.ConnectError):
             await transport.handle_async_request(httpx.Request("POST", URL))
     connect.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_member_ask_honours_original_route(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A shared member destination cannot override the original route's opt-out."""
+    shop.workflow(
+        async_approval_enabled=True, blocking_wait_seconds=1, agent_webhooks=False
+    )
+    waiting, key = await shop.held()
+    await waiting
+    with Session(shop.engine) as db:
+        row = db.get(models.ApprovalRequest, key)
+        assert row
+        route = member_route(shop.account_id, shop.people[0])
+        db.add(route)
+        db.flush()
+        row.approval_workflow_id = route.id
+        row.rule_context = {
+            **(row.rule_context or {}),
+            "member_decision": {"workflow_id": str(shop.workflow_id)},
+        }
+        db.commit()
+
+    resolve = Mock(return_value=["8.8.8.8"])
+    monkeypatch.setattr(wake, "checked_target_addresses", resolve)
+    assert "unavailable" in await register(shop, key)
+    resolve.assert_not_called()
+    shop.workflow(agent_webhooks=True)
+    assert "registered" in await register(shop, key)
+    shop.workflow(agent_webhooks=False)
+    terminal(shop, key, "approved")
+    send = AsyncMock()
+    monkeypatch.setattr(wake, "send", send)
+    assert await wake.deliver() == 0
+    send.assert_not_awaited()
+    assert shop.row(key).wake_state == "failed"
+
+
+@pytest.mark.asyncio
+async def test_slow_registration_dns_is_isolated(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An overdue resolver runs only in the dedicated bounded pool."""
+    started = threading.Event()
+    release = threading.Event()
+    names: list[str] = []
+
+    def slow(host: str) -> list[str]:
+        names.append(threading.current_thread().name)
+        started.set()
+        release.wait(5)
+        return ["8.8.8.8"]
+
+    monkeypatch.setattr(wake, "checked_target_addresses", slow)
+    monkeypatch.setattr(wake, "DNS_TIMEOUT", 0.25, raising=False)
+    db = AsyncMock()
+    db.run_sync.return_value = 1
+    db.expire_all = Mock()
+    try:
+        assert not await wake.prepare(db, str(uuid4()), URL)
+        assert started.is_set() and names[0].startswith("approval-resolve")
+    finally:
+        release.set()

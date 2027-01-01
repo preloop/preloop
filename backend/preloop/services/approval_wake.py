@@ -2,6 +2,7 @@
 
 import asyncio
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
 from typing import Any
 
@@ -19,6 +20,8 @@ from preloop.utils.encryption import decrypt_value
 
 # Keep the raw argument out of policy, audit, validation errors and tool traces.
 secret_url: ContextVar[str | None] = ContextVar("approval_wake_url", default=None)
+DNS_TIMEOUT = 3.0
+_RESOLVER = ThreadPoolExecutor(max_workers=4, thread_name_prefix="approval-resolve")
 BUDGET = Rule("approval.wake", 10, 60)
 FALLBACK = "Use a timer and get_approval_status with the same request_id."
 
@@ -67,7 +70,11 @@ async def prepare(db: AsyncSession, account_id: str, value: str) -> bool:
         return False
     try:
         url = target(value)
-        await asyncio.wait_for(asyncio.to_thread(checked_target_addresses, url.host), 3)
+        loop = asyncio.get_running_loop()
+        await asyncio.wait_for(
+            loop.run_in_executor(_RESOLVER, checked_target_addresses, url.host),
+            timeout=DNS_TIMEOUT,
+        )
     except (ValueError, httpx.InvalidURL, OSError, TimeoutError):
         return False
     return True

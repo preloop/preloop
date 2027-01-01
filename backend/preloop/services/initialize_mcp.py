@@ -2860,7 +2860,7 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                             {
                                 "wake": "registered",
                                 "message": (
-                                    "On notification, collect the result with "
+                                    "On notification, call "
                                     "get_approval_status(request_id) without wake_url."
                                 ),
                             }
@@ -3019,6 +3019,11 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                         requested_at=getattr(approval_request, "requested_at", None),
                         expires_at=approval_request.expires_at,
                         open_question=_is_builtin_question(approval_request),
+                        decision_only=(
+                            scope_context.get("original_call_only") is True
+                            or hook_recorded_tool_origin(approval_request.tool_args)
+                            is not None
+                        ),
                     )
                     if "timeout_seconds" in poll:
                         response["remaining_seconds"] = poll["timeout_seconds"]

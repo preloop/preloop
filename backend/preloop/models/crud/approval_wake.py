@@ -8,6 +8,7 @@ from sqlalchemy import select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from preloop.models import models
+from preloop.models.crud.approval_workflow import MEMBER_RULE
 
 Request = models.ApprovalRequest
 MAX_ACTIVE = 50
@@ -23,6 +24,29 @@ class Attempt:
     encrypted: str = field(repr=False)
 
 
+async def _original_allows(
+    db: AsyncSession, account_id: UUID, workflow_type: str, marker: object
+) -> bool:
+    """Check the live source route behind a shared member destination."""
+    if marker is None and workflow_type != MEMBER_RULE:
+        return True
+    if not isinstance(marker, dict):
+        return False
+    try:
+        workflow_id = UUID(str(marker.get("workflow_id")))
+    except ValueError:
+        return False
+    route = models.ApprovalWorkflow
+    enabled = await db.scalar(
+        select(route.agent_webhooks).where(
+            route.id == workflow_id,
+            route.account_id == account_id,
+            route.workflow_type != MEMBER_RULE,
+        )
+    )
+    return enabled is True
+
+
 async def allowed(db: AsyncSession, row: Request) -> bool:
     """Check both switches and the active cap under the replay account lock."""
     meta = await db.scalar(
@@ -31,6 +55,13 @@ async def allowed(db: AsyncSession, row: Request) -> bool:
     if not row.approval_workflow.agent_webhooks:
         return False
     if (meta or {}).get("agent_webhooks", True) is not True:
+        return False
+    if not await _original_allows(
+        db,
+        row.account_id,
+        row.approval_workflow.workflow_type,
+        (row.rule_context or {}).get("member_decision"),
+    ):
         return False
     full = await db.scalar(
         select(Request.id)
@@ -62,6 +93,9 @@ async def claim(db: AsyncSession, limit: int) -> list[Attempt]:
             Request.wake_attempts,
             route.agent_webhooks,
             account.meta_data,
+            Request.account_id,
+            route.workflow_type,
+            Request.rule_context["member_decision"],
         )
         .join(route, route.id == Request.approval_workflow_id)
         .join(account, account.id == Request.account_id)
@@ -73,12 +107,13 @@ async def claim(db: AsyncSession, limit: int) -> list[Attempt]:
         .with_for_update(of=Request, skip_locked=True)
     )
     attempts = []
-    for key, encrypted, count, enabled, meta in rows:
+    for key, encrypted, count, enabled, meta, account_id, kind, marker in rows:
         stmt = update(Request).where(Request.id == key)
         if (
             not enabled
             or (meta or {}).get("agent_webhooks", True) is not True
             or count >= MAX_ATTEMPTS
+            or not await _original_allows(db, account_id, kind, marker)
         ):
             await db.execute(
                 stmt.values(

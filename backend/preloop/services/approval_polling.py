@@ -55,6 +55,7 @@ def polling_fields(
     expires_at: datetime | None = None,
     fallback_seconds: int | None = None,
     open_question: bool = False,
+    decision_only: bool = False,
 ) -> dict[str, Any]:
     """Describe the next check and the remaining time to collect a decision.
 
@@ -63,6 +64,7 @@ def polling_fields(
         requested_at: Original creation time, including on repeated checks.
         expires_at: Persisted answer deadline.
         fallback_seconds: Resolved window if no timestamp is available.
+        decision_only: The native client owns execution after approval.
         open_question: An answer can arrive on a later turn via a continuation.
 
     Returns:
@@ -76,10 +78,11 @@ def polling_fields(
         else fallback_seconds
     )
     check = f"get_approval_status(request_id='{request_id}')"
+    action = "check the decision" if decision_only else "collect the result"
     wake = (
         f"To be notified, call get_approval_status(request_id='{request_id}', "
-        "wake_url='<your HTTPS webhook>') once and collect with get_approval_status "
-        "when notified, or use a timer with get_approval_status. "
+        f"wake_url='<your HTTPS webhook>') once and {action} with "
+        "get_approval_status when notified, or use a timer with get_approval_status. "
     )
     if open_question:
         instruction = (
@@ -109,7 +112,11 @@ def polling_fields(
 
 def polling_message(request_id: str | UUID, *, retry: bool = False) -> str:
     """Explain how to check a handed-off call and who runs it."""
-    message = polling_fields(request_id)["message"]
+    message = polling_fields(request_id, decision_only=retry)["message"]
     if retry:
-        return f"{message} This call did not run. Polling returns the decision only."
+        return (
+            f"{message} This call did not run. Polling returns the decision only. "
+            "Only after approval, have the native client execute this exact call "
+            "once in this session."
+        )
     return f"{message} Polling runs the approved call. Do not resubmit it."

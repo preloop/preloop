@@ -91,7 +91,7 @@ this example.
 {
   "status": "pending_approval",
   "request_id": "8f14e45f-…",
-  "message": "To be notified, call get_approval_status(request_id='8f14e45f-…', wake_url='<your HTTPS webhook>') once and collect with get_approval_status when notified, or use a timer with get_approval_status.",
+  "message": "To be notified, call get_approval_status(request_id='8f14e45f-…', wake_url='<your HTTPS webhook>') once and collect the result with get_approval_status when notified, or use a timer with get_approval_status.",
   "poll_interval_seconds": 15,
   "timeout_seconds": 600,
   "channels": ["email", "mobile_push"]
@@ -159,7 +159,8 @@ delivery or final failure. Each account can start 10 registrations per minute
 and have 50 outstanding. To disable them, set `agent_webhooks` to `false` on
 the account (`PATCH /api/v1/account/details`) or the approval route
 (`PUT /api/v1/approval-routes/{id}` or the route in policy YAML). Either switch
-blocks registration and queued deliveries.
+blocks registration and queued deliveries. For requests routed to the member
+who asked, the original approval route’s setting still applies.
 
 **Without a webhook**, or if registration fails, use a timer and call
 `get_approval_status(request_id)` with the original credential and session.
