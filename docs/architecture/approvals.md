@@ -490,6 +490,13 @@ hook then returns `ask`, or no decision for Codex. A hook that does not know the
 field denies. The refusal record uses `approval_handed_back` instead of
 `approval_expired`, and both audit rows carry `asked_locally`.
 
+**Standing approvals.** An approval for the session or for always is stored only
+when every approver the route requires chose at least that scope. A wider choice
+that not everyone made approves the one call, and `approval_scope` reports it.
+While a request is open, `scope_limit` tells clients the widest scope that can
+still be reached. Lookups count the recorded votes again, so a stored approval
+with fewer votes than its route requires does not apply.
+
 **Pending broadcasts.** `create_and_notify` sends the live `approval_created` broadcast only once a request is known to wait for a person. A request that a standing or time-boxed bypass, or an AI decision, resolves immediately is broadcast only with its resolution, so live surfaces never show it as pending. The creation webhook is enqueued as before. Approval timestamps (`requested_at`, `resolved_at`, `expires_at`) leave the API and the broadcast with a UTC offset.
 
 **Repository identity on the permission hook.** The CLI hook observes its own `cwd` and resolves the repository it sits in before calling the endpoint: `git rev-parse --show-toplevel`, then `git remote get-url origin`, normalized to `host/owner/repo` with scheme, userinfo, credentials, a trailing `.git` and a trailing slash stripped (the host is lowercased; the owner and repository keep their case). This is a trusted observation of the hook's working directory, not a policy input, it adds no repository or path scope to rule evaluation. The endpoint stores it as a `_preloop_repository` marker beside `_preloop_source`, so approval cards can name the repository the call ran in. Native-hook approvals store the marker on the approval request; they do not write a tool-call activity in this slice: the timeline chip renders when a tool-call activity's metadata carries the marker. Identity is only ever derived from `cwd`, never from tool arguments, because MCP paths are caller-supplied. A work tree with no `origin`, and an origin that is not a host/owner/repo identity (a local path or a `file://` remote), is recorded as `no_remote` with an empty remote; outside a git work tree, or when git does not answer within a 500 ms budget, the field is omitted and the call proceeds (fail open). Linked worktrees resolve to the worktree root, and a nested `cwd` carries the path relative to that root.

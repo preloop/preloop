@@ -40,6 +40,12 @@ including the current frame. Overflow or a delivery taking over 10 seconds
 closes that socket with code 1013. Clients should reconnect with backoff and
 refresh state from history where available.
 
+Session, run, audit, code activity and agent command events also follow the
+account setting "Members can view other people's sessions". Each event names the
+session, run or agent it shows, and the writer checks the recipient against it
+before every send. Approval events and agent status events are exempt. An event
+with an id that cannot be read or checked is dropped.
+
 For operations taking at least 100 ms, logs report shared visibility time
 separately from queue wait, recipient authorization and socket write time.
 Each log is limited to one sample per minute per manager.
