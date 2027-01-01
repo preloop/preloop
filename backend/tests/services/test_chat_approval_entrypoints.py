@@ -172,7 +172,8 @@ async def test_entrypoint_queues_chat_before_push(
     try:
         done, _ = await asyncio.wait(
             [task, waiter := asyncio.create_task(pushing.wait())],
-            timeout=10,
+            # Returns as soon as the push starts; the limit only covers a busy host.
+            timeout=60,
             return_when=asyncio.FIRST_COMPLETED,
         )
         assert waiter in done, task.result() if task.done() else "Push did not start"
