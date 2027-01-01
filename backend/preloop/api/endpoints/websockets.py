@@ -651,10 +651,21 @@ def get_execution_lifecycle(
 ) -> dict:
     """Authoritative, small snapshot for realtime gap recovery (no log replay)."""
 
+    from preloop.services.member_scope import ensure_execution_visible
+
     ensure_permission_in_oss(db, current_user, "view_flows")
     snapshot = crud_realtime.lifecycle_snapshot(
         db, execution_id, current_user.account_id
     )
+    if snapshot is not None:
+        ensure_execution_visible(db, current_user, execution_id)
+        flow = crud_flow.get(
+            db, id=snapshot["flow_id"], account_id=current_user.account_id
+        )
+        if not flow or not account_hooks.filter_viewable(
+            db, current_user, account_hooks.VISIBLE_FLOW, [flow]
+        ):
+            snapshot = None
     if snapshot is None:
         raise HTTPException(status_code=404, detail="Execution not found")
     if sequence_domain == "lifecycle":
