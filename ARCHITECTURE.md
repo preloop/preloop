@@ -121,11 +121,9 @@ See [security architecture](docs/architecture/security.md) and the
 edition extension.
 
 [Extension discovery](docs/architecture/discovery.md#extension-inventory-and-content)
-keeps bounded inventory metadata apart from authenticated load evidence, records
-reviews atomically and routes opt-in follow-up through Inbox. A
-[manual risk check](docs/architecture/discovery.md#risk-check-of-extension-text)
-can also use present inventory versions independently of review state. Collection and
-audited content reads are covered there, with
+separates inventory from load evidence and records reviews atomically.
+[Risk checks](docs/architecture/discovery.md#risk-check-of-extension-text)
+work from inventory or Inbox. See also
 [expected devices](docs/architecture/discovery.md#expected-device-inventory), the
 [content contract](docs/guide/agent-discovery-reporting.md#extension-content)
 and [session identity](docs/architecture/gateway.md#runtime-session-identity).
