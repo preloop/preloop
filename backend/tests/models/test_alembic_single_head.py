@@ -1079,6 +1079,8 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
         "20270322_rollup_cached",
         # An account switch and a concurrent index for the issue lookback.
         "20270322_velocity",
+        # Nullable local name and settings revision for runner MCP updates.
+        "20270323_runner_settings",
     ):
         assert script.get_revision(name).down_revision == parent
         parent = name

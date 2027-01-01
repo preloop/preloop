@@ -58,7 +58,7 @@ import {
   pendingRuleSuggestions,
   clearRuleSuggestions,
 } from '../utils/pending-rule-suggestions';
-import { runnerSetup } from './runner-server';
+import { runnerEditor, runnerScanMessage, runnerSetup } from './runner-server';
 import { confirmDialog } from './confirm-dialog';
 import { changeServerStatus } from './mcp-server-form';
 import type { ConnectServer } from './connect-server';
@@ -1191,8 +1191,13 @@ export class ServerInventory extends LitElement {
           redirect: 'error',
           isCurrent: current,
         });
-    } catch {
+    } catch (error) {
       if (directory !== (this.source ?? this.list)) return;
+      const diagnostic = scan && runnerScanMessage(row.transport, error);
+      if (diagnostic) {
+        this.message = diagnostic;
+        return;
+      }
       this.message = scan
         ? 'Scan failed. Last successful scan · ' +
           (row.last_scan_at ? formatLocalDateTime(row.last_scan_at) : 'None') +
@@ -1279,9 +1284,11 @@ export class ServerInventory extends LitElement {
       const result = await scanMCPServer(row.id);
       if (directory !== (this.source ?? this.list)) return;
       this.message = `${row.name} answers again · ${result.tool_count} tools.`;
-    } catch {
+    } catch (error) {
       if (directory !== (this.source ?? this.list)) return;
-      this.message = `${row.name} still cannot be reached. Its tools stay listed and work again as soon as it answers.`;
+      this.message =
+        runnerScanMessage(row.transport, error) ??
+        `${row.name} still cannot be reached. Its tools stay listed and work again as soon as it answers.`;
     } finally {
       this.pending = '';
       if (this.isConnected && !this.session.cache.disposed) this.refresh();
@@ -1754,7 +1761,7 @@ export class ServerInventory extends LitElement {
           </section>`
       : html`<div class="surface">
           ${new URLSearchParams(location.search).has('connect') ? html`<p>Personal sign-in is unavailable for this server.</p>` : nothing}
-          ${row.auth_type === 'none' ? 'This server does not require sign-in.' : 'Calls use the shared service connection. Members still follow the same rules.'}
+          ${row.transport === 'runner' ? 'The runner owner manages sign-in on the computer.' : row.auth_type === 'none' ? 'This server does not require sign-in.' : 'Calls use the shared service connection. Members still follow the same rules.'}
           ${this.canChange(row, 'edit_mcp_servers') ? html`<sl-button size="small" @click=${() => this.edit(row)}>Edit connection</sl-button>` : nothing}
         </div>`;
   }
@@ -1782,6 +1789,16 @@ export class ServerInventory extends LitElement {
         .refresh.catch(() => undefined);
   };
   private connectDialog(): unknown {
+    if (this.form && this.editing?.transport === 'runner')
+      return runnerEditor(
+        this.editing,
+        this.can('manage_mcp_servers'),
+        () => this.closeForm(),
+        () => {
+          this.refresh();
+          this.closeForm();
+        }
+      );
     const canWrite = canReviewToolRule(this.session.permissions);
     return this.form
       ? keyed(
