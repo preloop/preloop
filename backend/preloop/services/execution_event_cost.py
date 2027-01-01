@@ -18,6 +18,7 @@ from preloop.services.account_realtime import (
     ACCOUNT_TOPIC_AGENT_CONTROL,
     ACCOUNT_TOPIC_APPROVALS,
     ACCOUNT_TOPIC_BUDGET_HEALTH,
+    ACCOUNT_TOPIC_CODE_ACTIVITY,
     ACCOUNT_TOPIC_FLOW_EXECUTIONS,
     ACCOUNT_TOPIC_GATEWAY_ACTIVITY,
     ACCOUNT_TOPIC_MANAGED_AGENTS,
@@ -73,6 +74,7 @@ class EventScope:
     account_notice: bool = False
     related_sessions: frozenset[UUID] = frozenset()
     agent_id: UUID | None = None
+    flow_ids: frozenset[UUID] = frozenset()
 
     @property
     def shared(self) -> bool:
@@ -83,7 +85,7 @@ class EventScope:
 def _activity_scope(
     event: dict[str, Any], kind: str | None, topic: str | None, refs: References
 ) -> EventScope | None:
-    """Name the session, run or agent whose activity an account event shows.
+    """Name the session, run, flow or agent whose activity an account event shows.
 
     Args:
         event: The event as published.
@@ -109,14 +111,23 @@ def _activity_scope(
     run, flow = refs.ids.get("execution_id"), refs.ids.get("flow_id")
     if run and flow:
         return EventScope(run, flow)
-    agent = event.get("managed_agent_id")
-    if topic == ACCOUNT_TOPIC_AGENT_CONTROL and agent:
-        # A command can carry its text before it has a session.
-        try:
-            return EventScope(agent_id=UUID(str(agent)))
-        except ValueError:
-            return None
-    return EventScope()
+    # A command can carry its text before it has a session.
+    agent = (
+        event.get("managed_agent_id")
+        if topic in (ACCOUNT_TOPIC_AGENT_CONTROL, ACCOUNT_TOPIC_CODE_ACTIVITY)
+        else None
+    )
+    flows: frozenset[UUID] = frozenset()
+    if topic == ACCOUNT_TOPIC_CODE_ACTIVITY:
+        # A merge names the flows that worked on it, and no run or session.
+        flows = frozenset(refs.flows)
+        payload = event.get("payload")
+        if not agent and isinstance(payload, dict):
+            agent = payload.get("managed_agent_id")
+    try:
+        return EventScope(agent_id=UUID(str(agent)) if agent else None, flow_ids=flows)
+    except ValueError:
+        return None
 
 
 async def delivery_scope(
@@ -389,6 +400,17 @@ class ExecutionRecipient:
             owner = flow.created_by_user_id
         return owner == user.id or can_view_others_work(db, user)
 
+    def _can_read_flow(self, db: Session, user: models.User, flow_id: UUID) -> bool:
+        """Apply the flow checks to work that names a flow and not its run."""
+        if work_selection.holds_permission(db, user, "view_flows") is not True:
+            return False
+        flow = crud.crud_flow.get(db, id=flow_id, account_id=user.account_id)
+        if flow is None or not account_hooks.filter_viewable(
+            db, user, account_hooks.VISIBLE_FLOW, [flow]
+        ):
+            return False
+        return flow.created_by_user_id == user.id or can_view_others_work(db, user)
+
     def _can_read_agent_work(
         self, db: Session, user: models.User, agent_id: UUID
     ) -> bool:
@@ -459,6 +481,8 @@ class ExecutionRecipient:
         if scope.execution_id and not self._can_read_run(db, user, scope):
             return Delivery.DROP
         if scope.agent_id and not self._can_read_agent_work(db, user, scope.agent_id):
+            return Delivery.DROP
+        if not all(self._can_read_flow(db, user, flow) for flow in scope.flow_ids):
             return Delivery.DROP
         sessions = set(scope.related_sessions)
         if scope.session_id:

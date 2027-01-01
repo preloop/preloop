@@ -43,7 +43,8 @@ refresh state from history where available.
 Session, run, audit, code activity and agent command events also follow the
 account setting "Members can view other people's sessions". Each event names the
 session, run or agent it shows, and the writer checks the recipient against it
-before every send. Approval events and agent status events are exempt. An event
+before every send. A merge that names several flows needs access to each of them.
+Approval events and agent status events are exempt. An event
 with an id that cannot be read or checked is dropped.
 
 For operations taking at least 100 ms, logs report shared visibility time

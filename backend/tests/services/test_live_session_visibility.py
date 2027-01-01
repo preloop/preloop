@@ -9,6 +9,7 @@ import pytest
 from sqlalchemy.orm import Session
 
 from preloop.models import crud, models
+from preloop.plugins import account_hooks
 from preloop.services.websocket_manager import WebSocketManager
 from tests.services.test_execution_event_cost import (  # noqa: F401
     _connect,
@@ -113,6 +114,59 @@ async def test_a_hidden_run_sends_no_activity(
     await manager.broadcast_json(data, data["account_id"])
     reader.send_text.assert_not_awaited()
     owner.send_text.assert_awaited_once()
+
+
+@pytest.mark.parametrize("named_by", ["flow", "agent"])
+async def test_code_activity_without_a_session_follows_its_source(
+    manager: WebSocketManager,  # noqa: F811
+    db_session: Session,
+    test_user: models.User,
+    viewer: models.User,  # noqa: F811
+    agent: models.ManagedAgent,
+    event: dict[str, Any],  # noqa: F811
+    named_by: str,
+) -> None:
+    run = crud.crud_flow_execution.get(db_session, id=event["execution_id"])
+    assert run is not None
+    source = (
+        {"flow_ids": [str(run.flow_id)]}
+        if named_by == "flow"
+        else {"managed_agent_id": str(agent.id)}
+    )
+    data = notice(
+        test_user,
+        "code_activity",
+        "code_activity",
+        payload={"action": "merged", "pr": "example/api#1", **source},
+    )
+    _, reader = await _connect(manager, viewer)
+    _, owner = await _connect(manager, test_user)
+    await manager.broadcast_json(data, data["account_id"])
+    hide_others(db_session, test_user)
+    await manager.broadcast_json(data, data["account_id"])
+    assert reader.send_text.await_count == 1
+    assert owner.send_text.await_count == 2
+
+
+async def test_a_merge_follows_the_flow_visibility_check(
+    manager: WebSocketManager,  # noqa: F811
+    db_session: Session,
+    test_user: models.User,
+    event: dict[str, Any],  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run = crud.crud_flow_execution.get(db_session, id=event["execution_id"])
+    assert run is not None
+    data = notice(
+        test_user,
+        "code_activity",
+        "code_activity",
+        payload={"action": "merged", "flow_ids": [str(run.flow_id)]},
+    )
+    _, owner = await _connect(manager, test_user)
+    monkeypatch.setattr(account_hooks, "filter_viewable", lambda *_args: [])
+    await manager.broadcast_json(data, data["account_id"])
+    owner.send_text.assert_not_awaited()
 
 
 async def test_a_command_without_a_session_follows_its_agent(
