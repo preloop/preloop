@@ -51,11 +51,13 @@ from preloop.services.chat_providers import (
     ChatProviderError,
     edit_private_reply,
 )
+from preloop.services.approval_service import requires_reason
 from preloop.services.slack_approvals import console_url, ordinary_call
 from preloop.utils.redaction import CONFIG_REDACTED, REDACTED_STRING
 from sqlalchemy.orm import Session
 
 ACTIONS = {"approve": "Approve", "decline": "Deny"}
+REASON_REQUIRED = "A reason is required. Open the request in Preloop to decide."
 CLOSED = (
     "This request is closed, you already answered it, or you are not an "
     "eligible approver."
@@ -267,6 +269,7 @@ def prepare(
         "text": text,
         "attachment": attachment,
         "review": summary,
+        "require_reason": requires_reason(request),
         # The arguments on this card. An approval of it covers no others.
         "arguments_version": len(edits_of(request)),
     }
@@ -281,6 +284,8 @@ def live_attachments(
     notice: str = "",
 ) -> list[dict[str, Any]]:
     """Add the buttons for one delivered copy."""
+    if card.get("require_reason"):
+        return [{**card["attachment"], "text": REASON_REQUIRED}]
     actions = []
     for action, name in ACTIONS.items():
         actions.append(
@@ -379,6 +384,9 @@ def handle_action(
         )
     ):
         return {"ephemeral_text": CLOSED}
+    # An existing post can still have buttons after a policy change.
+    if requires_reason(request):
+        return {"ephemeral_text": REASON_REQUIRED}
     press = body.get("trigger_id")
     if not isinstance(press, str) or not press:
         press = str(uuid4())

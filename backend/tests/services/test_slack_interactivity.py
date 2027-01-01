@@ -115,7 +115,14 @@ real_app = fixtures.real_app
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("decision", "required"), [("approve", 1), ("decline", 1), ("approve", 2)]
+    ("decision", "required", "needs_reason"),
+    [
+        ("approve", 1, False),
+        ("decline", 1, False),
+        ("approve", 2, False),
+        ("approve", 1, True),
+        ("decline", 1, True),
+    ],
 )
 @pytest.mark.parametrize("oauth", [False, True])
 async def test_slack_button_to_console_audit(
@@ -125,6 +132,7 @@ async def test_slack_button_to_console_audit(
     monkeypatch: pytest.MonkeyPatch,
     decision: str,
     required: int,
+    needs_reason: bool,
 ) -> None:
     """Exercise signed Slack callbacks, the durable worker and the actual decision route."""
     f = fixture_db
@@ -146,6 +154,7 @@ async def test_slack_button_to_console_audit(
     workflow = models.ApprovalWorkflow(
         account_id=f.account.id,
         name="Review",
+        require_reason=needs_reason,
         approval_type="standard",
         approver_user_ids=[str(f.user.id)],
         approvals_required=required,
@@ -345,9 +354,11 @@ async def test_slack_button_to_console_audit(
             "view": {**modal["view"], "id": "VREVIEW", "state": {"values": {}}},
         }
         assert (await callback(submission)).status_code == 200
-    if decision == "decline":
+    if decision == "decline" or needs_reason:
         method, modal = calls.pop()
-        assert method == "views.open" and modal["view"]["blocks"][-1]["optional"]
+        assert method == "views.open"
+        assert modal["view"]["blocks"][-1]["optional"] is not needs_reason
+        assert modal["view"]["callback_id"] == decision
         assert caller in str(modal)
         submission = {
             "type": "view_submission",
@@ -367,6 +378,14 @@ async def test_slack_button_to_console_audit(
                 },
             },
         }
+        if needs_reason:
+            field = submission["view"]["state"]["values"]["reason"]["reason"]
+            field["value"] = "  "
+            assert (await callback(submission)).status_code == 200
+            method, notice = calls.pop()
+            assert method == "chat.postEphemeral" and "reason" in notice["text"]
+            assert not request.responses
+            field["value"] = "Review the count"
         assert (await callback(submission)).status_code == 200
     method, interim = calls.pop()
     assert caller in interim["text"] and caller in str(interim["blocks"])
@@ -390,7 +409,7 @@ async def test_slack_button_to_console_audit(
     assert len(request.responses) == 1 and request.responses[0]["user_id"] == str(
         f.user.id
     )
-    if decision == "decline":
+    if decision == "decline" or needs_reason:
         assert request.approver_comment == "Review the count"
     assert any(
         "slack" in event.detail.lower() and event.actor_id == f.user.id
