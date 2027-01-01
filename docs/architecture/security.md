@@ -141,8 +141,12 @@ Preloop implements authentication and multi-tenancy:
   `POST /auth/refresh` does not accept a token with `sid`, so a CLI refresh
   token cannot be turned into console tokens that escape the row check.
   A CLI refresh token from before `sid` existed is moved onto a new row the
-  next time it rotates; the old token itself stays covered by the
-  generation check only.
+  next time it rotates, once: the row id is derived from the token, and a
+  second attempt is refused except within 60 seconds, for commands that run in
+  parallel. `/oauth/token` tells it apart from a console refresh token by the
+  missing `sat` claim and refuses console tokens. An account switch made with
+  a CLI session returns a console-shaped pair marked `cli_login`, which the CLI
+  may bind to a session of its own in the same way.
 - `POST /oauth/revoke` still revokes opaque MCP tokens. A JWT without `sid`
   (console tokens, CLI tokens from before `cli_session`) gets 400
   `unsupported_token_type` pointing at `POST /auth/sessions/revoke-all`

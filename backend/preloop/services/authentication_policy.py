@@ -76,7 +76,7 @@ def authentication_claims(claims: Mapping[str, Any] | None) -> dict[str, Any]:
                     status_code=401, detail="Invalid authentication context"
                 )
             result[name] = value
-    for name in ("sso_break_glass", "passkey_uv", "enroll_only"):
+    for name in ("sso_break_glass", "passkey_uv", "enroll_only", "cli_login"):
         if name in source:
             if type(source[name]) is not bool:
                 raise HTTPException(
@@ -344,8 +344,14 @@ def switched_authentication(
     claims: Mapping[str, Any],
     source_account_id: UUID,
 ) -> dict[str, Any]:
-    """Preserve original assurance while checking the destination membership."""
+    """Preserve original assurance while checking the destination membership.
+
+    A switch made with a CLI session is marked ``cli_login``, so the CLI may
+    bind the new pair to a session of its own. Console switches are not.
+    """
     context = authentication_claims(claims)
+    if claims.get("sid"):
+        context["cli_login"] = True
     context.setdefault("auth_account_id", str(source_account_id))
     context = authorize_authentication(db, target, claims=context, purpose="switch")
     context["nsg"] = non_sso_generation(target)

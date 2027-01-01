@@ -556,6 +556,24 @@ def _issue_opaque_tokens(db, db_code):
     )
 
 
+def _may_become_cli_session(user: Any, token_data: TokenData) -> bool:
+    """Whether a refresh token without a session belongs to a CLI login.
+
+    Console refresh tokens carry the session start (``sat``) and CLI ones never
+    did. Two console-shaped tokens still belong to the CLI: the pair of an
+    account switch made with a CLI session (``cli_login``), and a switched pair
+    from before console tokens rotated. The latter has no ``fam`` and no longer
+    exists once ``REFRESH_TOKEN_EXPIRE_DAYS`` have passed since the upgrade.
+    """
+    claims = token_data.claims
+    if "sat" not in claims or claims.get("cli_login") is True:
+        return True
+    return token_data.family is None and claims.get("auth_account_id") not in (
+        None,
+        str(user.account_id),
+    )
+
+
 def _handle_refresh_token(
     refresh_token_str: str,
     client_id: str,
@@ -670,6 +688,7 @@ def _handle_refresh_token(
         from preloop.api.auth.jwt import (
             SESSION_REVOKED_DETAIL,
             decode_token,
+            refresh_token_identity,
             reject_stale_token_generation,
             user_auth_generation,
         )
@@ -716,17 +735,25 @@ def _handle_refresh_token(
                     ):
                         return _oauth_error("invalid_grant", SESSION_REVOKED_DETAIL)
                 else:
-                    # A CLI refresh token minted before cli_session existed.
-                    # Move it onto a session row so the rotated pair can be
-                    # revoked on its own. The old token itself stays covered
-                    # by the generation check (logout --all).
-                    session_id = crud_cli_session.create(
+                    # A CLI refresh token without a session: minted before
+                    # cli_session existed, or by an account switch. Move the
+                    # login onto a session row, once, so it can be revoked on
+                    # its own. A console sign-in is not a CLI login.
+                    if not _may_become_cli_session(user, token_data):
+                        return _oauth_error("invalid_grant", "Invalid refresh token")
+                    login_id, _ = refresh_token_identity(refresh_token_str, token_data)
+                    session_id = uuid.uuid5(login_id, "cli_session")
+                    adopted = crud_cli_session.adopt(
                         db,
+                        session_id=session_id,
                         user_id=user.id,
                         refresh_jti=new_jti,
                         user_agent=user_agent,
                         hostname=hostname,
-                    ).id
+                    )
+                    if adopted is None:
+                        return _oauth_error("invalid_grant", SESSION_REVOKED_DETAIL)
+                    new_jti = adopted
 
                 return _cli_token_response(
                     sub=token_data.sub,

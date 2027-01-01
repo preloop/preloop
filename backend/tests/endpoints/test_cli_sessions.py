@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 from preloop.api.auth import auth_router
 from preloop.api.auth.jwt import (
     create_access_token,
+    create_refresh_token,
     decode_token,
     get_user_from_token_if_valid_sync,
 )
@@ -31,6 +32,7 @@ from preloop.api.endpoints.oauth_server import router as oauth_router
 from preloop.models.crud import crud_cli_session
 from preloop.models.db.session import get_db_session
 from preloop.models.models.user import User
+from preloop.services.authentication_policy import switched_authentication
 
 
 class _NoCloseSession:
@@ -225,6 +227,120 @@ def test_legacy_cli_refresh_token_moves_onto_a_session(client, db_session, test_
     ] == [sid]
     client.post("/oauth/revoke", data={"token": body["refresh_token"]})
     assert _me(client, body["access_token"]).status_code == 401
+
+
+def _old_cli_token(user: User) -> str:
+    """A command line refresh token from before sessions existed."""
+    return create_access_token(
+        {"sub": str(user.id), "scopes": [], "refresh": True},
+        expires_delta=timedelta(days=365),
+    )
+
+
+def test_old_cli_refresh_token_upgrades_only_once(client, db_session, test_user):
+    """The upgrade moves the login to its session; the old token is then used."""
+    legacy = _old_cli_token(test_user)
+    upgraded = _refresh(client, legacy).json()
+    row = crud_cli_session.list_active(db_session, user_id=test_user.id)[0]
+    row.created_at -= timedelta(minutes=2)
+    db_session.flush()
+
+    again = _refresh(client, legacy)
+
+    assert again.status_code == 400
+    assert again.json()["error"] == "invalid_grant"
+    assert len(crud_cli_session.list_active(db_session, user_id=test_user.id)) == 1
+    assert _refresh(client, upgraded["refresh_token"]).status_code == 200
+
+
+def test_parallel_commands_upgrade_an_old_cli_token_together(
+    client, db_session, test_user
+):
+    """Both commands end with the same token, whichever one is stored last."""
+    legacy = _old_cli_token(test_user)
+    first = _refresh(client, legacy)
+    second = _refresh(client, legacy)
+
+    assert first.status_code == second.status_code == 200
+    stored = [decode_token(r.json()["refresh_token"]) for r in (first, second)]
+    assert stored[0].sid == stored[1].sid
+    assert stored[0].jti == stored[1].jti
+    assert len(crud_cli_session.list_active(db_session, user_id=test_user.id)) == 1
+
+
+def test_revoked_upgrade_cannot_be_repeated(client, test_user):
+    """Logging out of the upgraded login also ends the old token."""
+    legacy = _old_cli_token(test_user)
+    upgraded = _refresh(client, legacy).json()
+    client.post("/oauth/revoke", data={"token": upgraded["refresh_token"]})
+
+    assert _refresh(client, legacy).status_code == 400
+
+
+def _before_rotation(user: User, **context: Any) -> str:
+    """A console refresh token in the format used before rotation."""
+    return create_access_token(
+        {"sub": str(user.id), "scopes": [], "refresh": True, "sat": int(time.time())},
+        expires_delta=timedelta(days=7),
+        auth_context=context or None,
+    )
+
+
+@pytest.mark.parametrize(
+    "mint", [lambda user: create_refresh_token(str(user.id)), _before_rotation]
+)
+def test_console_refresh_token_cannot_become_a_cli_session(
+    client, db_session, test_user, mint
+):
+    """A console sign-in stays one, and the attempt does not use it up."""
+    console = mint(test_user)
+
+    response = _refresh(client, console)
+
+    assert response.status_code == 400
+    assert response.json()["error"] == "invalid_grant"
+    assert crud_cli_session.list_active(db_session, user_id=test_user.id) == []
+    refreshed = client.post("/api/v1/auth/refresh", json={"refresh_token": console})
+    assert refreshed.status_code == 200
+
+
+def _switched_pair(db: Session, claims: dict, user: User) -> str:
+    """Mint what ``POST /auth/switch-account`` returns for these claims."""
+    context = switched_authentication(
+        db, user, claims=claims, source_account_id=uuid4()
+    )
+    return create_refresh_token(str(user.id), auth_context=context)
+
+
+def test_cli_account_switch_still_binds_to_a_session(client, db_session, test_user):
+    """Released clients trade the pair of an account switch for a session."""
+    login = decode_token(_cli_login(client, test_user)["access_token"])
+    pair = _switched_pair(db_session, login.claims, test_user)
+
+    bound = _refresh(client, pair)
+
+    assert bound.status_code == 200, bound.text
+    sid = decode_token(bound.json()["refresh_token"]).sid
+    assert sid is not None and sid != login.sid
+    assert _refresh(client, bound.json()["refresh_token"]).status_code == 200
+
+
+def test_console_account_switch_does_not_bind(client, db_session, test_user):
+    """Switching accounts in the console does not make a command line login."""
+    claims = {"amr": ["password"]}
+
+    response = _refresh(client, _switched_pair(db_session, claims, test_user))
+
+    assert response.status_code == 400
+
+
+def test_account_switch_from_before_the_upgrade_still_binds(client, test_user):
+    """Old clients keep an unbound pair until its first refresh, once."""
+    pair = _before_rotation(
+        test_user, amr=["password"], auth_account_id=str(uuid4()), nsg=0
+    )
+
+    assert _refresh(client, pair).status_code == 200
 
 
 def test_oauth_revoke_for_jwt_without_session_still_does_not_claim_success(
