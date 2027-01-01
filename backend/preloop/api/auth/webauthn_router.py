@@ -664,6 +664,16 @@ def _authentication_verify(
             started_at=issued,
             increment=True,
         )
+    else:
+        from preloop.services import rate_limit
+
+        # One challenge signs in once. Committed with the sign-in below.
+        jti = payload.get("jti")
+        issued = payload.get("iat")
+        if not isinstance(jti, str) or type(issued) is not int:
+            raise HTTPException(401, "Start a new passkey assertion")
+        if not rate_limit.consume_once(db, "passkey:" + jti, started_at=issued):
+            raise HTTPException(401, "Passkey challenge already used")
     request.state.auth_audit_user = user
 
     # A passkey is a second way into the same local account, so it obeys the

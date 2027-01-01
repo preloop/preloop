@@ -5,7 +5,7 @@ import secrets
 import string
 from datetime import datetime, timedelta, UTC
 from typing import Annotated, Any, Dict, List, Optional
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import (
     Form,
@@ -57,12 +57,14 @@ from preloop.api.auth.jwt import (
     ACCESS_TOKEN_EXPIRE_MINUTES,
     DATABASE_UNAVAILABLE,
     MAX_SESSION_DAYS,
+    REFRESH_TOKEN_EXPIRE_DAYS,
     create_access_token,
     create_refresh_token,
     decode_token,
     get_current_active_user,
     get_password_hash,
     identity_check_unavailable,
+    refresh_token_identity,
     reject_stale_token_generation,
     user_auth_generation,
     verify_password,
@@ -124,6 +126,7 @@ from preloop.models.crud import (
     crud_account,
     crud_audit_log,
     crud_cli_session,
+    crud_console_session,
     crud_team,
     crud_user,
     crud_person,
@@ -1532,6 +1535,9 @@ def refresh_token(
 ) -> Dict[str, str]:
     """Refresh an access token using a refresh token.
 
+    The refresh token is replaced too. The replaced one keeps working until
+    shortly after the new pair is first used, then it is refused.
+
     Args:
         request: Refresh token request.
 
@@ -1539,7 +1545,7 @@ def refresh_token(
         New access token.
 
     Raises:
-        HTTPException: 401 if the refresh token is invalid, revoked or
+        HTTPException: 401 if the refresh token is invalid, revoked, used or
             expired; 503 if the database could not be asked.
     """
     # Get synchronous database session
@@ -1611,11 +1617,36 @@ def refresh_token(
                 headers={"WWW-Authenticate": "Bearer"},
             )
 
+        # Last check, so a token refused above is not used up. Requests that
+        # present the same token together are all given the same replacement.
+        family, presented_jti = refresh_token_identity(
+            request.refresh_token, token_data
+        )
+        jti = crud_console_session.rotate(
+            session,
+            session_id=family,
+            user_id=user.id,
+            presented_jti=presented_jti,
+            new_jti=uuid4().hex,
+            expires_at=datetime.now(UTC) + timedelta(days=REFRESH_TOKEN_EXPIRE_DAYS),
+        )
+        if jti is None:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Refresh token already used, please sign in again",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+
         # Create a new access token
         access_token_expires = timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
         generation = user_auth_generation(user)
         access_token = create_access_token(
-            data={"sub": token_data.sub, "scopes": token_data.scopes},
+            data={
+                "sub": token_data.sub,
+                "scopes": token_data.scopes,
+                "fam": str(family),
+                "rti": jti,
+            },
             expires_delta=access_token_expires,
             auth_generation=generation,
             auth_context=auth_context,
@@ -1629,6 +1660,8 @@ def refresh_token(
             session_started_at=session_started_at,
             auth_generation=generation,
             auth_context=auth_context,
+            family=family,
+            jti=jti,
         )
 
         mark_auth_success(http_request, user.id, auth_context)

@@ -33,9 +33,12 @@ class TokenData(BaseModel):
     # CLI login session id ("sid" claim, a cli_session row). Only CLI JWTs
     # minted by /oauth/token carry it; the row can be revoked on its own.
     sid: Optional[str] = None
-    # Refresh token id ("jti" claim). A CLI refresh token rotates only while
-    # its jti is the one recorded on the cli_session row.
+    # Refresh token id ("jti" claim). A refresh token rotates only while its
+    # jti is one its cli_session or console_session row still accepts.
     jti: Optional[str] = None
+    # Console sign-in id ("fam" claim, a console_session row). Carried by
+    # console refresh tokens and by the access tokens a refresh issues.
+    family: Optional[str] = None
     # Every claim of the token, for extensions that issue their own claims.
     # Kept out of repr so request logs do not grow with custom claims.
     claims: Dict[str, Any] = Field(default_factory=dict, repr=False)

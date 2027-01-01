@@ -470,6 +470,32 @@ def _to_response(
     return data
 
 
+def _may_receive_credential(
+    db: Session, runner: models.FlowRunner, current_user: User
+) -> bool:
+    """Whether the caller may be given this runner's working token.
+
+    The token lets a machine act as the runner its owner registered, so it
+    goes to the owner or to an account administrator. A runner whose owner is
+    gone has nobody to ask and follows the endpoint's permission alone.
+    """
+    return runner.registered_by_user_id in (
+        None,
+        current_user.id,
+    ) or viewer_is_account_admin(db, current_user)
+
+
+def _owner_details(runner: models.FlowRunner) -> dict[str, str | None]:
+    """Name the runner's owner in the audit entry of a credential change."""
+    owner = runner.registered_by_user_id
+    return {"owner_user_id": str(owner) if owner else None}
+
+
+_CREDENTIAL_REFUSED = (
+    "Only the runner owner or an account administrator can get its token"
+)
+
+
 @router.post("/runners/register", response_model=schemas.RunnerRegisterResponse)
 @require_permission("execute_flows")
 def register_runner(
@@ -477,7 +503,11 @@ def register_runner(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_active_user),
 ):
-    """Register a new runner or resume an existing one for this account."""
+    """Register a new runner or resume an existing one for this account.
+
+    Resuming returns a new token, so it needs the runner's owner or an account
+    administrator.
+    """
     ensure_permission_in_oss(db, current_user, "execute_flows")
     advertised = body.host_exec_profiles or []
     capabilities = normalize_host_exec_advertisements(
@@ -514,6 +544,8 @@ def register_runner(
                 status_code=409,
                 detail="This runner was enrolled by your Claude organization",
             )
+        if not _may_receive_credential(db, existing, current_user):
+            raise HTTPException(status_code=403, detail=_CREDENTIAL_REFUSED)
         if (
             body.flow_execution_consent is not None
             and existing.registered_by_user_id != current_user.id
@@ -549,6 +581,17 @@ def register_runner(
         existing = crud_flow_runner.set_reported_concurrency(
             db, runner=existing, reported=body.concurrency
         )
+        if existing.registered_by_user_id != current_user.id:
+            crud_audit_log.log_action(
+                db,
+                account_id=current_user.account_id,
+                user_id=current_user.id,
+                action="runner_resumed",
+                resource_type="flow_runner",
+                resource_id=str(existing.id),
+                status="success",
+                details=_owner_details(existing),
+            )
         if body.harness_inventory is not None:
             record_harness_inventory(db, existing, body.harness_inventory)
         evaluate_fleet_findings(db, account_id=existing.account_id)
@@ -1065,12 +1108,19 @@ def rotate_runner_token(
 ):
     """Mint a new runner token; the previous one is rejected immediately.
 
+    Needs the runner's owner or an account administrator.
+
     The new token is in this response and nowhere else. A socket
     authenticated with the old token is closed: in this process now, on
     another replica at its next frame.
     """
     ensure_permission_in_oss(db, current_user, "execute_flows")
     account_id = current_user.account_id
+    runner = crud_flow_runner.get(db, id=runner_id, account_id=str(account_id))
+    if runner is None:
+        raise HTTPException(status_code=404, detail="Runner not found")
+    if not _may_receive_credential(db, runner, current_user):
+        raise HTTPException(status_code=403, detail=_CREDENTIAL_REFUSED)
     token = mint_runner_token()
     row = crud_flow_runner.rotate_token(
         db,
@@ -1088,6 +1138,7 @@ def rotate_runner_token(
         resource_type="flow_runner",
         resource_id=str(runner_id),
         status="success",
+        details=_owner_details(row),
     )
     rotated = _to_response(row, db, current_user)
     _evict_live_runner_from_worker(str(runner_id), RUNNER_TOKEN_ROTATED_ERROR)

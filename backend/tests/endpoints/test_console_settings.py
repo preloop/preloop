@@ -135,7 +135,7 @@ def test_consent_rechecks_callback_and_scopes(
     path = "/api/v1/auth/oauth-consent"
     body = {
         "client_id": "cli",
-        "redirect_uri": "http://localhost:9000/return",
+        "redirect_uri": "http://localhost:9000/callback",
         "scopes": "mcp:read",
         "code_challenge": "challenge",
     }
@@ -223,7 +223,7 @@ def test_consumed_consent(client: TestClient, person: models.User) -> None:
     path = "/api/v1/auth/oauth-consent"
     body = {
         "client_id": "cli",
-        "redirect_uri": "http://localhost:9000/return",
+        "redirect_uri": "http://localhost:9000/callback",
         "scopes": "mcp:read",
         "code_challenge": "challenge",
     }
@@ -323,7 +323,7 @@ def test_decline_callback(client: TestClient, person: models.User) -> None:
 
     body = {
         "client_id": "cli",
-        "redirect_uri": "http://localhost:9000/return",
+        "redirect_uri": "http://localhost:9000/callback",
         "state": "example",
     }
     path = "/api/v1/auth/oauth-consent"

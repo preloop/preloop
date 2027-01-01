@@ -255,6 +255,7 @@ from .tool_set import ToolSet, ToolSetMember, ToolSetRule
 from .oauth_mcp_usage import OAuthMCPUsage
 from .browser_observation import BrowserObservation
 from .cli_session import CliSession
+from .console_session import ConsoleSession
 from .oauth_mcp_token import (
     OAuthMCPAuthorizationCode,
     OAuthMCPAccessToken,
@@ -612,6 +613,7 @@ __all__ = [
     "OAuthMCPClient",
     "BrowserObservation",
     "CliSession",
+    "ConsoleSession",
     "OAuthMCPAuthorizationCode",
     "OAuthMCPUsage",
     "ToolSet",

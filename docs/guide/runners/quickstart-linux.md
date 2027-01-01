@@ -199,6 +199,14 @@ The API behind both is `DELETE /api/v1/runners/{runner_id}` (with
 `POST /api/v1/runners/{runner_id}/token`. Both need the same permission as
 registering a runner.
 
+A runner's token goes only to the person who registered the runner or to an
+account administrator. This covers rotating the token and resuming the runner
+from `runner.json`. Both are written to the audit log when an administrator does
+it. A runner whose owner has left the account can be resumed by any member who
+may register one. If you restart a colleague's runner under your own sign-in,
+it registers as a new runner of yours. Any member with the permission can still
+delete a runner.
+
 ## Ephemeral (CI) mode: one job, then gone
 
 A CI job is not a machine. It appears, runs one execution, and is deleted,

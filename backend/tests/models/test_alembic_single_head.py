@@ -1086,6 +1086,8 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
         "20270323_private_mcp",
         "20270324_risk_destination",
         "discovery_start",
+        # One new, empty table for console sign-ins; their refresh fills it.
+        "20270323_console_session",
     ):
         assert script.get_revision(name).down_revision == parent
         parent = name

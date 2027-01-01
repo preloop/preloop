@@ -32,6 +32,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - In the Inbox, Classic approvals list and request pages, use J, K, an arrow
   or a click to focus a request. A approves with Undo or opens Review. D opens
   the reason field. Automatic focus changes leave both letters inactive.
+- OAuth clients that sign members in must use PKCE (`S256`). The server
+  metadata says so. `preloop login` is unchanged.
+- A console or mobile refresh token stops working once the one that replaced
+  it is in use. Current sign-ins continue, also when two tabs refresh together
+  or a reply is lost.
+- Only a runner's owner or an account administrator can resume it or rotate its
+  token. The audit log records when an administrator does. Without role checks
+  every member counts as an administrator.
+- A passkey-only account accepts single sign-on from itself or from a parent
+  account, not from an unrelated one.
+- A wrong OAuth client secret is refused. A client registered with a secret
+  that sends none is logged for now and will be refused in a later release.
+  Passkey challenges and MCP sign-in links work once.
 
 ### Fixed
 
