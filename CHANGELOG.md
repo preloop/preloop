@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.0-rc.15] - 2027-01-01
+
 ### Added
 
 - **Operators can keep the backend away from internal addresses.**
@@ -16,6 +18,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the connection is made. `OUTBOUND_ALLOWED_CIDRS` names networks that stay
   reachable. Off by default; turn it on if people you do not know can sign up.
   See [Keep Preloop away from internal addresses](docs/operations/outbound-addresses.md).
+
+- **Private MCP servers.** When you add a server URL or a REST API, choose
+  **Only me** to keep it out of the team's list. Only you, and agents
+  that sign in as you, can use it until you share it. Administrators see the name, host, owner and
+  last use, and can remove it or turn private servers off for members. See
+  [Adding external MCP servers](docs/guide/tools/external-mcp.md).
+- **Risk check for the whole inventory.** Classic and the new console can check
+  every installed skill, plugin and hook whose text was collected, also those
+  that need no decision. The scanner now reads skills linked from
+  `.agents/skills`. Update the CLI on each computer to collect them.
+- **A webhook when an approval closes.** An agent that gives `wake_url` to
+  `get_approval_status` gets one call with the request id and status after the decision, so
+  it does not have to keep checking.
+- `preloop runner mcp update NAME` changes a local MCP server in place, and
+  `--ask-token` adds or replaces its token. A failed tool scan says why.
+- **Linear tracker.** Connect Linear with a read-only key and choose teams and
+  projects. Issues and their linked pull requests sync on a schedule. See
+  [Linear tracker](docs/guide/linear-tracker.md).
+- **Weekly velocity.** **Reports → Delivery → Velocity** compares issues, merges
+  and CI of the last two complete weeks. Grouping by person is off until the
+  account owner allows it. See
+  [Weekly velocity](docs/guide/flows/delivery-report.md#weekly-velocity).
+- **Exceptions in sensitive data rules.** Choose **All tools except** to cover
+  every tool apart from chosen tools or servers. See
+  [Sensitive data](docs/guide/sensitive-data.md).
+- Common MCP servers show their logo in the server picker and in Tools. The
+  images are bundled, so nothing loads from other sites.
 
 ### Changed
 
@@ -45,12 +74,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A wrong OAuth client secret is refused. A client registered with a secret
   that sends none is logged for now and will be refused in a later release.
   Passkey challenges and MCP sign-in links work once.
+- Approvals in direct messages show the message, body or code by default.
+  Channels stay off. Change it in **Settings → Chat → Request text in chat
+  approvals**. A saved choice is kept.
+- An MCP call that needs approval waits up to 40 seconds for the answer before
+  it tells the agent how to check later.
 
 ### Fixed
 
 - Find, the delivery choices on Home, agent details and GitHub installation
   details no longer fail with a server error on a malformed id or a NUL
   character. They answer 404 or 422.
+- The first scan of a computer no longer asks for a decision on everything it
+  already had. Only new or changed items ask, unless a rule says otherwise.
+  The Inbox, the inventory pages and device counts now agree.
+- Record ids and timestamps are no longer read as phone or card numbers.
+- A GitHub flow for opened pull requests starts only when one is opened.
+- The CLI keeps backups of agent settings private when it restores them.
+- A suspended account's keys, flows, runners and webhooks stop working.
 - The classic Agents canvas now offers **Load more agents** beside the count.
   Loading another page keeps manually placed nodes in position (#3751).
 
