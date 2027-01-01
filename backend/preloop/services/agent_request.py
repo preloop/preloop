@@ -33,6 +33,7 @@ from preloop.plugins.account_hooks import VISIBLE_FLOW, filter_viewable
 from preloop.schemas.invitation import InvitationCreate
 from preloop.services.action_catalogue import definitions
 from preloop.services.agent_plans import BUILDERS
+from preloop.services.outbound import model_call
 from preloop.services.usage_token_details import coerce_token_count
 
 logger = logging.getLogger(__name__)
@@ -275,7 +276,7 @@ def _provider(model: models.AIModel, kwargs: dict[str, Any]) -> Any:
     """Send one request to the model's provider. Tests replace this."""
     import litellm
 
-    return litellm.completion(**kwargs)
+    return model_call(litellm.completion, **kwargs)
 
 
 def _complete(

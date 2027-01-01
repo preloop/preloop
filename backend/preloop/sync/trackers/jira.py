@@ -49,6 +49,12 @@ from preloop.services.managed_credentials import (
     ManagedCredentialUnavailableError,
     is_managed_auth_type,
 )
+from preloop.services.outbound import (
+    async_client,
+    guard_session,
+    guarded_call,
+    sync_client,
+)
 
 from preloop.services.tracker_probe import probe_httpx_timeout, probe_timeout
 
@@ -370,12 +376,14 @@ class JiraTracker(BaseTracker):
         self.jira_client: Optional[JIRA] = None
         if initialize_client and self.jira_url and self.username and api_key:
             try:
-                self.jira_client = JIRA(
+                self.jira_client = guarded_call(
+                    JIRA,
                     server=self.jira_url,
                     basic_auth=(self.username, api_key),
                     timeout=request_timeout or probe_timeout() or 20,
                     max_retries=0 if request_timeout or probe_timeout() else 3,
                 )
+                guard_session(self.jira_client, "_session")
             except JIRAError as e:
                 # A scoped token is rejected by the site during the library
                 # client's serverInfo call. Leave the client unset so
@@ -487,14 +495,15 @@ class JiraTracker(BaseTracker):
         """One Basic-auth REST call against the current API origin."""
         url = f"{self.api_root}/rest/api/{api_version}/{endpoint.lstrip('/')}"
         self._refuse_token_in_url(url)
-        async with httpx.AsyncClient(**self._basic_client_kwargs()) as client:
-            return await client.request(
+        async with async_client(**self._basic_client_kwargs()) as client:
+            response: httpx.Response = await client.request(
                 method.upper(),
                 url,
                 headers=self.headers,
                 params=params,
                 json=json_data,
             )
+            return response
 
     async def _read_tenant_cloud_id(self) -> Optional[str]:
         """Read ``cloudId`` from the site edge. The token is not sent."""
@@ -506,7 +515,7 @@ class JiraTracker(BaseTracker):
         kwargs.pop("timeout", None)
         if probe_timeout() is not None:
             kwargs["timeout"] = probe_httpx_timeout(None)
-        async with httpx.AsyncClient(**kwargs) as client:
+        async with async_client(**kwargs) as client:
             response = await client.get(url, headers={"Accept": "application/json"})
         if response.status_code != 200:
             return None
@@ -2441,8 +2450,9 @@ class JiraTracker(BaseTracker):
             "Content-Type": "application/json",
             "Accept": "application/json",
         }
-        with httpx.Client(**self._basic_client_kwargs()) as client:
-            return client.post(url, headers=headers, json=payload)
+        with sync_client(**self._basic_client_kwargs()) as client:
+            response: httpx.Response = client.post(url, headers=headers, json=payload)
+            return response
 
     def _register_webhook_alternate(
         self, payload: Dict[str, Any]

@@ -51,6 +51,16 @@ frame-ancestors 'self'
 *   **Tests:** `backend/tests/test_nginx_csp.py` (Docker template and envsh), `backend/tests/helm/test_nginx_csp_render.py` (rendered Helm, Docker/Helm parity) and the opt-in real-nginx `backend/tests/test_nginx_headers_smoke.py`. `npm run test:csp` in `frontend/` builds the console with a SaaS fixture brand (`frontend/tests/csp/`) and loads every route of the console router, the landing page, a blog post, a `/vs/` page and a `/resources/` page under the enforced policy, with analytics off and on against a local stub tracker, failing on any `securitypolicyviolation` event or CSP console error.
 *   **Next step:** A later release flips the default to `enforce` once the sweep has been green on `main` for a release.
 
+## Requests to member-chosen addresses
+
+`preloop.services.outbound` builds the HTTP clients for every address that a
+member can choose. Use `async_client`, `sync_client`, `guard_session` or, for a
+library that opens its own connections, `guarded_call`. Do not open a plain
+client for such an address. With `OUTBOUND_BLOCK_PRIVATE_TARGETS` on, the client
+resolves once, checks every answer and connects to the checked address. The
+rules are in `services/event_webhooks/targets.py`. Operators:
+[Keep Preloop away from internal addresses](../operations/outbound-addresses.md).
+
 ## Secret Service
 *   **Purpose:** Provider-agnostic custody and resolution of model credentials.
 *   **Built-in Backend:** `local_encrypted` for encrypted-at-rest credentials stored in Preloop-managed storage.

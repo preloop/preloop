@@ -5,6 +5,7 @@ import './connect-server';
 import type { ConnectServer } from './connect-server';
 import { setConsoleSession } from '../console-session';
 import { ConsoleReadCache } from '../console-read-cache';
+import { RUNNER_GUIDE_URL } from '../utils/internal-address';
 import { memberToken } from '../test-helpers/member-token';
 
 const ADDRESS = 'http://10.0.0.5:8080/mcp';
@@ -283,6 +284,51 @@ describe('Connecting a server by its address', () => {
       );
       el.remove();
     }
+  });
+
+  it('explains a blocked address with the runner guide, and offers no way around', async () => {
+    const message = `This is an internal address. Use a runner: ${RUNNER_GUIDE_URL}`;
+    const detail = { code: 'internal_address', message };
+    check = () => Response.json({ detail }, { status: 422 });
+    const el = await refused();
+    const alert = find(el, '[role="alert"]');
+    expect(alert.textContent).to.contain('This is an internal address.');
+    expect(alert.querySelector('a')!.href).to.equal(RUNNER_GUIDE_URL);
+    expect(find(el, '[data-unchecked]')).to.equal(null);
+  });
+
+  it('explains an address that is blocked only when saving', async () => {
+    const message = `This is an internal address. Use a runner: ${RUNNER_GUIDE_URL}`;
+    const el = await refused();
+    find(el, '[data-unchecked]').click();
+    await waitUntil(() => find(el, '[name="auth_type"]'));
+    primary(el).click();
+    await waitUntil(() => words(el).includes('Step 3 of 4'));
+    (window.fetch as sinon.SinonStub)
+      .withArgs(sinon.match('/mcp-servers/reviewed/create'))
+      .resolves(
+        Response.json(
+          { detail: { code: 'internal_address', message } },
+          { status: 422 }
+        )
+      );
+    primary(el).click();
+    await waitUntil(() => words(el).includes('This is an internal address.'));
+    expect(find(el, '[role="alert"] a').getAttribute('href')).to.equal(
+      RUNNER_GUIDE_URL
+    );
+  });
+
+  it('links the runner guide when a scan finds a blocked address', async () => {
+    saved = {
+      status: 'error',
+      last_error: `This is an internal address. Use a runner: ${RUNNER_GUIDE_URL}`,
+    };
+    const el = await refused();
+    await save(el);
+    expect(find(el, '.reason a').getAttribute('href')).to.equal(
+      RUNNER_GUIDE_URL
+    );
   });
 
   it('uses the ordinary create call and shows why the first scan failed', async () => {

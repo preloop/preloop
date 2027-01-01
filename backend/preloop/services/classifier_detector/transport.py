@@ -33,6 +33,7 @@ from preloop.services.classifier_detector.locality import (
     MODEL_NOT_FOUND,
     check_classifier_model,
 )
+from preloop.services.outbound import model_call
 
 logger = logging.getLogger(__name__)
 
@@ -196,7 +197,7 @@ def _endpoint_transport(db: Session, model: Any) -> ClassifierTransport:
                 extra_body["chat_template_kwargs"] = _without_thinking(operator)
             kwargs["extra_body"] = extra_body
         try:
-            response = litellm.completion(**kwargs)
+            response = model_call(litellm.completion, **kwargs)
         except Exception as exc:  # noqa: BLE001 - every failure is unavailable
             raise ClassifierTransportError(type(exc).__name__) from exc
         return _reply_from_response(response)

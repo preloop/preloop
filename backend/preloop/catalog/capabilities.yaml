@@ -949,7 +949,8 @@ capabilities:
   actions: []
   destinations: []
   docs: [operations/installation, operations/windows-wsl2, operations/kubernetes-helm,
-    operations/tls, operations/production-hardening, operations/upgrade, operations/backup-and-restore,
+    operations/tls, operations/production-hardening, operations/outbound-addresses,
+    operations/upgrade, operations/backup-and-restore,
     operations/schema-migrations, operations/database-credentials, operations/credential-storage-upgrade,
     operations/pgbouncer, operations/rate-limiting, operations/monitoring-and-health,
     operations/data-retention, operations/api-traffic-and-account-health, operations/audit-outbox,

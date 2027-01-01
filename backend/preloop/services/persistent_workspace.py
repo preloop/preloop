@@ -19,6 +19,7 @@ import subprocess
 from typing import Any, Dict, Mapping, Optional
 from urllib.parse import urlparse
 
+from preloop.services.outbound import git_network_options
 from preloop.services.runner_service import unwrap_agent_config
 from preloop.utils.git_credentials import strip_url_credentials
 
@@ -146,8 +147,17 @@ def remote_default_branch(repository_url: str) -> Optional[str]:
     if not repository_url:
         return None
     try:
+        options = git_network_options(repository_url)
+    except ValueError:
+        logger.info("Did not contact a repository at an address that is not allowed")
+        return None
+    if options and not repository_url.rstrip("/").endswith(".git"):
+        # Guarded commands follow no redirect, and GitLab redirects to this form.
+        # GitHub and Bitbucket answer it too.
+        repository_url = repository_url.rstrip("/") + ".git"
+    try:
         result = subprocess.run(
-            ["git", "ls-remote", "--symref", "--", repository_url, "HEAD"],
+            ["git", *options, "ls-remote", "--symref", "--", repository_url, "HEAD"],
             capture_output=True,
             text=True,
             timeout=15,

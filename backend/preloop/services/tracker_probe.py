@@ -23,11 +23,16 @@ including the liveness probe.
   the answer, so a redirect or a second DNS answer cannot reach an address
   that the first check refused.
 
-The policy is set by ``tracker_block_private_targets``. Off (the default, for
+The policy is set by ``tracker_block_private_targets`` and, for the whole
+backend, by ``outbound_block_private_targets``. Off (the default, for
 self-hosted installs that point at a private GitLab or Jira) it refuses only
 link-local and cloud metadata, unspecified and multicast addresses. On it also
 refuses loopback, private, unique-local, reserved and other non-global
-addresses and cluster-internal host names.
+addresses and cluster-internal host names, except in networks the operator listed
+in ``outbound_allowed_cidrs``.
+
+:func:`address_guard` applies the strict policy to other blocking calls that open
+their own connections. :mod:`preloop.services.outbound` uses it.
 """
 
 from __future__ import annotations
@@ -37,13 +42,26 @@ import contextvars
 import ipaddress
 import socket
 import threading
+import urllib.request
+from collections.abc import Iterator, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple, TypeVar
 from urllib.parse import urlsplit
 
-from preloop.config import settings
-from preloop.services.event_webhooks.targets import blocked_reason_for_address
+import httpx
+import requests
+from preloop.config import settings  # noqa: F401 - tests patch it here
+from preloop.services.event_webhooks.targets import (
+    IPNetwork,
+    allowed_networks,
+    blocked_reason_for_address,
+    is_internal_host_name,
+    outbound_targets_guarded,
+    resolver_name,
+    tracker_targets_guarded,
+)
 from preloop.services.rate_limit import Rule
 from preloop.utils.bitbucket_dc import METADATA_NETWORKS
 
@@ -66,15 +84,6 @@ PROBE_BUSY_RETRY_AFTER_S = 5
 TRACKER_CONNECTION_TEST = Rule("trackers.connection_test", 20, 60)
 
 ALLOWED_SCHEMES = ("http", "https")
-# Host names that only make sense inside the cluster or on the host itself.
-_INTERNAL_SUFFIXES = (
-    ".localhost",
-    ".local",
-    ".internal",
-    ".svc",
-    ".cluster.local",
-    ".localdomain",
-)
 
 
 class TrackerProbeError(Exception):
@@ -103,11 +112,13 @@ class ProbePolicy:
 
     Attributes:
         strict: Refuse private and internal destinations as well.
+        allowed: Networks that stay reachable under the strict policy.
         pinned: Host name to the checked addresses it resolved to.
         refusal: The first refusal, kept so it survives client error wrapping.
     """
 
     strict: bool
+    allowed: Sequence[IPNetwork] = ()
     pinned: Dict[str, List[str]] = field(default_factory=dict)
     refusal: Optional[str] = None
     _lock: threading.Lock = field(default_factory=threading.Lock)
@@ -117,6 +128,12 @@ class ProbePolicy:
             if self.refusal is None:
                 self.refusal = reason
         return TrackerTargetRefusedError(socket.EAI_NONAME, reason)
+
+    def _refuse_internal(self, reason: str) -> TrackerTargetRefusedError:
+        """Refuse an address, without the finding while everything is guarded."""
+        if outbound_targets_guarded():
+            reason = "it is an internal address"
+        return self._refuse(reason)
 
     def address_reason(self, raw: str) -> Optional[str]:
         """Why one address may not be contacted under this policy, or None.
@@ -144,21 +161,14 @@ class ProbePolicy:
         if effective.is_multicast:
             return "multicast"
         if self.strict:
-            return blocked_reason_for_address(str(effective))
+            return blocked_reason_for_address(str(effective), self.allowed)
         return None
 
     def host_reason(self, host: str) -> Optional[str]:
         """Why a host name may not be contacted under this policy, or None."""
         if not self.strict:
             return None
-        name = host.lower().rstrip(".")
-        if name == "localhost" or name.endswith(_INTERNAL_SUFFIXES):
-            return "internal host name"
-        if "." not in name:
-            # Single-label names resolve through the cluster search path to
-            # in-cluster services (postgres, nats, the API itself).
-            return "internal host name"
-        return None
+        return "internal host name" if is_internal_host_name(host) else None
 
     def addresses_for(self, host: str) -> List[str]:
         """Return the checked addresses for ``host``, resolving at most once.
@@ -184,18 +194,22 @@ class ProbePolicy:
         else:
             reason = self.address_reason(name)
             if reason:
-                raise self._refuse(f"address is {reason}")
+                raise self._refuse_internal(f"address is {reason}")
             return [name]
         with self._lock:
             cached = self.pinned.get(name)
         if cached is not None:
             return list(cached)
-        reason = self.host_reason(name)
-        if reason:
-            raise self._refuse(reason)
+        internal = self.host_reason(name)
+        if internal and not self.allowed:
+            raise self._refuse_internal(internal)
         try:
-            infos = _SYSTEM_GETADDRINFO(name, None, 0, socket.SOCK_STREAM)
+            infos = _SYSTEM_GETADDRINFO(
+                resolver_name(name, self.allowed), None, 0, socket.SOCK_STREAM
+            )
         except (OSError, UnicodeError) as exc:
+            if internal:
+                raise self._refuse_internal(internal) from exc
             # Not a refusal: the client reports a name that does not resolve
             # as an ordinary connection failure.
             raise socket.gaierror(socket.EAI_NONAME, "unresolvable") from exc
@@ -205,7 +219,9 @@ class ProbePolicy:
         for address in addresses:
             reason = self.address_reason(address)
             if reason:
-                raise self._refuse(f"host resolves to a {reason} address")
+                raise self._refuse_internal(
+                    internal or f"host resolves to a {reason} address"
+                )
         with self._lock:
             return list(self.pinned.setdefault(name, addresses))
 
@@ -215,7 +231,11 @@ class ProbePolicy:
 # ---------------------------------------------------------------------------
 
 _state = threading.local()
+_guard: contextvars.ContextVar[Optional[ProbePolicy]] = contextvars.ContextVar(
+    "address_guard", default=None
+)
 _SYSTEM_GETADDRINFO = socket.getaddrinfo
+_environment_proxies = urllib.request.getproxies
 
 
 def current_policy() -> Optional[ProbePolicy]:
@@ -251,16 +271,21 @@ def _guarded_getaddrinfo(
     proto: int = 0,
     flags: int = 0,
 ) -> List[Any]:
-    """``socket.getaddrinfo`` that answers from the probe's checked addresses.
+    """``socket.getaddrinfo`` that answers from the policy's checked addresses.
 
-    Outside a probe thread it is the system function. Inside one, the host
+    Outside a probe and :func:`address_guard` it is the system function. Inside
+    one, the host
     is checked and pinned by the probe policy, and only the pinned addresses
     are returned, so whatever connects next connects to a checked address.
     """
-    policy = current_policy()
+    policy = current_policy() or _guard.get()
     if policy is None or host is None:
         return _SYSTEM_GETADDRINFO(host, port, family, type, proto, flags)
     name = host.decode("idna") if isinstance(host, bytes) else str(host)
+    if _guard.get() is not None and name.lower() in _proxy_hosts():
+        # A client built before this call kept its proxy, which would resolve
+        # the real target out of sight.
+        raise TrackerTargetRefusedError("HTTP proxies are not used here")
     results: List[Any] = []
     for address in policy.addresses_for(name):
         try:
@@ -276,6 +301,21 @@ def _guarded_getaddrinfo(
     return results
 
 
+def _proxy_hosts() -> set[str]:
+    """Hosts of the HTTP proxies that the environment configures."""
+    hosts = set()
+    for scheme, value in _environment_proxies().items():
+        if scheme != "no" and value:
+            url = value if "://" in value else f"http://{value}"
+            hosts.add((urlsplit(url).hostname or "").lower())
+    return hosts - {""}
+
+
+def _guarded_getproxies() -> dict[str, str]:
+    """Environment proxies, or none inside :func:`address_guard`."""
+    return {} if _guard.get() is not None else _environment_proxies()
+
+
 def install_resolution_guard() -> None:
     """Route ``socket.getaddrinfo`` through the probe guard (idempotent).
 
@@ -284,6 +324,32 @@ def install_resolution_guard() -> None:
     """
     if socket.getaddrinfo is not _guarded_getaddrinfo:
         socket.getaddrinfo = _guarded_getaddrinfo  # type: ignore[assignment]
+    # Both libraries copied the function at import. A rename there is not a hole:
+    # the lookup of the proxy is refused as well.
+    for library in (httpx._utils, requests.utils):
+        if hasattr(library, "getproxies"):
+            setattr(library, "getproxies", _guarded_getproxies)  # noqa: B010
+
+
+@contextmanager
+def address_guard(allowed: Sequence[IPNetwork]) -> Iterator[None]:
+    """Check and pin what blocking calls in this block connect to.
+
+    Proxies from the environment are not used: they would resolve the name.
+
+    Covers libraries that connect through ``socket.create_connection``, which
+    passes address literals through ``getaddrinfo`` too. It does not cover
+    asyncio clients: their lookups run on other threads.
+
+    Args:
+        allowed: Networks that stay reachable.
+    """
+    install_resolution_guard()
+    token = _guard.set(ProbePolicy(strict=True, allowed=tuple(allowed)))
+    try:
+        yield
+    finally:
+        _guard.reset(token)
 
 
 class _ProbeEventLoop(asyncio.SelectorEventLoop):
@@ -476,7 +542,7 @@ async def run_tracker_probe(
     """
     if not _slots.acquire(blocking=False):
         raise TrackerProbeBusyError("too many tracker connection tests in progress")
-    policy = ProbePolicy(strict=bool(settings.tracker_block_private_targets))
+    policy = ProbePolicy(strict=tracker_targets_guarded(), allowed=allowed_networks())
     if not isolate:
         try:
             # A slot is held, so a probe worker is free for the DNS lookup;

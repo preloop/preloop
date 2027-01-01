@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, Literal, Optional, TYPE_CHECKING
 
 from preloop.services.aux_model_retry import call_with_aux_retry_async
+from preloop.services.outbound import sdk_client_options
 
 if TYPE_CHECKING:
     from preloop.models.models import ApprovalWorkflow
@@ -392,7 +393,7 @@ class AIApprovalService:
         if base_url:
             client_kwargs["base_url"] = base_url
 
-        client = AsyncOpenAI(**client_kwargs)
+        client = AsyncOpenAI(**client_kwargs, **sdk_client_options(asynchronous=True))
 
         response = await call_with_aux_retry_async(
             lambda: client.chat.completions.create(

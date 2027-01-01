@@ -33,6 +33,7 @@ import '@shoelace-style/shoelace/dist/components/select/select.js';
 import '@shoelace-style/shoelace/dist/components/option/option.js';
 import '@shoelace-style/shoelace/dist/components/textarea/textarea.js';
 import type SlInput from '@shoelace-style/shoelace/dist/components/input/input.js';
+import { withGuideLink } from '../utils/internal-address';
 import { incompleteSignIn, isConnected } from '../utils/mcp-sign-in';
 import type { MCPServer } from './mcp-server-card';
 import { serverLocation } from '../utils/tools-organisation';
@@ -781,7 +782,9 @@ export class MCPServerForm extends LitElement {
         }
         ${
           this.errorMessage
-            ? html`<p class="error" role="alert">${this.errorMessage}</p>`
+            ? html`<p class="error" role="alert">
+                ${withGuideLink(this.errorMessage)}
+              </p>`
             : ''
         }
         <p class="help-text" role="status" ?hidden=${!this.saveWaiting}>
@@ -1831,11 +1834,14 @@ export class MCPServerForm extends LitElement {
         this.oauthClientSecret = this.bearerToken = '';
         const unavailable = error instanceof api.ConnectionReviewUnavailable;
         if (unavailable) this.unverifiedSave = true;
-        this.errorMessage = unavailable
-          ? 'Server settings changed or review is unavailable. Refresh and reopen this server in the updated console. Check the header and affected callers before saving.'
-          : reviewing
-            ? 'Unable to check affected callers. Refresh before making changes.'
-            : 'Could not verify the saved server. Refresh and check its settings before trying again.';
+        this.errorMessage =
+          error instanceof api.InternalAddressError
+            ? error.message
+            : unavailable
+              ? 'Server settings changed or review is unavailable. Refresh and reopen this server in the updated console. Check the header and affected callers before saving.'
+              : reviewing
+                ? 'Unable to check affected callers. Refresh before making changes.'
+                : 'Could not verify the saved server. Refresh and check its settings before trying again.';
       }
     } finally {
       this.isLoading = false;

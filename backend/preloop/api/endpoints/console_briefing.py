@@ -54,6 +54,8 @@ DEFAULT_TOOLS = tuple(
     if tool.get("default_enabled", True)
 )
 
+# PostgreSQL text cannot hold NUL, so input with it is invalid.
+NO_NUL = r"^[^\x00]*$"
 
 # Rolling windows, and the UTC calendar periods budgets are measured against.
 Range = Literal["24h", "7d", "30d", "1y", "today", "this-month"]
@@ -498,7 +500,9 @@ class DeliveryRule(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     kind: definitions.Kind
-    target: str | None = Field(default=None, min_length=1, max_length=64)
+    target: str | None = Field(
+        default=None, min_length=1, max_length=64, pattern=NO_NUL
+    )
 
 
 class DeliveryDraft(BriefingQuery):
@@ -519,7 +523,7 @@ class DeliveryOptions(BriefingQuery):
     """Search one authorized source without fetching all its rows."""
 
     kind: definitions.Kind
-    search: str = Field(default="", max_length=100)
+    search: str = Field(default="", max_length=100, pattern=NO_NUL)
     offset: int = Field(default=0, ge=0, le=2_147_483_647)
 
 

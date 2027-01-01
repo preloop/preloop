@@ -11,6 +11,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import event, inspect, select
 from sqlalchemy.orm import Session
 
+from preloop.models.crud.identifiers import parse_id
 from preloop.models import models
 from preloop.models.crud.flow_visibility import ordinary_session_id
 from preloop.models.models.hierarchy import descendants
@@ -346,7 +347,7 @@ class CRUDResourceShare:
         self, db: Session, *, account_id: Any, resource_type: str, resource_id: Any
     ) -> SharedResourceRead | None:
         """Project a shared resource through a closed credential-free schema."""
-        if not sharing_enabled():
+        if not sharing_enabled() or parse_id(resource_id) is None:
             return None
         row = self.visible_resource(
             db,

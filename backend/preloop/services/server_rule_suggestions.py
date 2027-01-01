@@ -47,6 +47,7 @@ from preloop.services.sql_inspection import SqlProfile, sql_profile
 from preloop.services.code_call_inspection import Profile
 from preloop.services.mcp_catalog import CatalogServer
 from preloop.services.mcp_tool_discovery import takes_free_form_code
+from preloop.services.outbound import model_call
 from preloop.services.policy.schema import (
     PolicyDocument,
     PolicyMetadata,
@@ -1307,7 +1308,7 @@ class RuleSuggestionService:
         kwargs = plan.call_kwargs
         try:
             # One call, no retry: the add flow waits a few seconds at most.
-            response = litellm.completion(**kwargs)
+            response = model_call(litellm.completion, **kwargs)
             check_reasoning_model_empty_content(response)
         except Exception as exc:
             raise SuggestionError("The AI model could not answer.") from exc

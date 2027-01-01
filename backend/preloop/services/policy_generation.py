@@ -36,6 +36,7 @@ from preloop.services.model_credentials import (
     check_reasoning_model_empty_content,
     resolve_model_call_credentials,
 )
+from preloop.services.outbound import model_call
 from preloop.services.inspection_author import (
     SPLIT,
     InspectionDraft,
@@ -924,7 +925,7 @@ class PolicyGenerationService:
         )
         try:
             response = call_with_aux_retry(
-                lambda: litellm.completion(**kwargs),
+                lambda: model_call(litellm.completion, **kwargs),
                 operation_name="policy_generation",
                 provider=getattr(model, "provider_name", None),
             )
@@ -1689,7 +1690,7 @@ defaults:
         for attempt in range(2):
             try:
                 response = call_with_aux_retry(
-                    lambda: litellm.completion(**kwargs),
+                    lambda: model_call(litellm.completion, **kwargs),
                     operation_name="policy_generation",
                     provider=getattr(model, "provider_name", None),
                 )

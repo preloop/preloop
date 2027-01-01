@@ -58,6 +58,7 @@ from preloop.schemas.gateway_usage import (
     RuntimeSessionSummary,
 )
 from preloop.services.model_gateway_usage import ModelGatewayUsageService
+from preloop.services.outbound import model_call
 from preloop.services.runtime_session_visibility import gateway_metadata
 from preloop.services.session_summary_read import read_session_report, summary_from_row
 from preloop.utils.agent_kind import (
@@ -1370,9 +1371,11 @@ class RuntimeSessionExplorerService:
                 owns_session=self._owns_db_session,
             )
         response = (
-            reservation.invoke(lambda: litellm.completion(**kwargs), stream=False)
+            reservation.invoke(
+                lambda: model_call(litellm.completion, **kwargs), stream=False
+            )
             if reservation is not None
-            else litellm.completion(**kwargs)
+            else model_call(litellm.completion, **kwargs)
         )
         check_reasoning_model_empty_content(response)
         raw = response.choices[0].message.content or "{}"

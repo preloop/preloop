@@ -284,6 +284,9 @@ spec:
             {{- with (include "preloop.hostedEnv" . | trim) }}
             {{- . | nindent 12 }}
             {{- end }}
+            {{- with (include "preloop.outboundEnv" . | trim) }}
+            {{- . | nindent 12 }}
+            {{- end }}
             {{- include "preloop.extraEnv" . | nindent 12 }}
             {{- with include "preloop.otlpEnv" . }}
             {{- . | nindent 12 }}

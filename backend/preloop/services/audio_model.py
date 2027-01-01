@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 from preloop.models.crud import crud_ai_model
 from preloop.models.models.ai_model import AIModel
 from preloop.services.model_runtime_resolver import resolve_ai_model_runtime
+from preloop.services.outbound import sdk_client_options
 
 MODEL_KIND_LLM = "llm"
 MODEL_KIND_STT = "stt"
@@ -72,6 +73,7 @@ class OpenAIAudioProviderBackend:
         return openai.OpenAI(
             api_key=resolution.api_key,
             base_url=resolution.api_endpoint or None,
+            **sdk_client_options(),
         )
 
     def transcribe(

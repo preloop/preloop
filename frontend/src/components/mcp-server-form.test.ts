@@ -1,3 +1,4 @@
+import { RUNNER_GUIDE_URL } from '../utils/internal-address';
 import { html, fixture, expect, oneEvent } from '@open-wc/testing';
 import sinon from 'sinon';
 
@@ -333,6 +334,37 @@ describe('MCPServerForm', () => {
     });
   });
 
+  for (const server of [
+    null,
+    { id: 's1', name: 'Docs', url: 'https://a.test' },
+  ])
+    it(`explains a blocked address on ${server ? 'edit' : 'add'}`, async () => {
+      const message = `This is an internal address. Use a runner: ${RUNNER_GUIDE_URL}`;
+      fetchStub.callsFake(
+        async (input: RequestInfo | URL, init?: RequestInit) =>
+          ['POST', 'PUT'].includes(init?.method ?? '')
+            ? Response.json(
+                { detail: { code: 'internal_address', message } },
+                { status: 422 }
+              )
+            : Response.json({})
+      );
+      const el = await createForm(server as any);
+      (el as any).serverName = 'Docs';
+      (el as any).serverUrl = 'http://127.0.0.1:8001';
+      await (el as any).handleSave();
+      await el.updateComplete;
+
+      const alert = el.shadowRoot!.querySelector('.error[role="alert"]')!;
+      expect(alert.textContent).to.contain('This is an internal address.');
+      expect(alert.querySelector('a')!.href).to.equal(RUNNER_GUIDE_URL);
+      const write = fetchStub
+        .getCalls()
+        .find((c) => ['POST', 'PUT'].includes(c.args[1]?.method))!;
+      if (!server)
+        expect(String(write.args[0])).to.contain('refuse_internal=true');
+    });
+
   describe('Close modal', () => {
     it('dispatches close-modal event on cancel', async () => {
       const el = await createForm(null);
@@ -363,7 +395,7 @@ describe('MCPServerForm', () => {
         .getCalls()
         .find(
           (c) =>
-            String(c.args[0]).endsWith('/api/v1/mcp-servers') &&
+            String(c.args[0]).includes('/api/v1/mcp-servers?') &&
             c.args[1]?.method === 'POST'
         );
       expect(JSON.parse(first!.args[1].body).tool_prefix).to.equal(null);
@@ -378,7 +410,7 @@ describe('MCPServerForm', () => {
         .getCalls()
         .find(
           (c) =>
-            String(c.args[0]).endsWith('/api/v1/mcp-servers') &&
+            String(c.args[0]).includes('/api/v1/mcp-servers?') &&
             c.args[1]?.method === 'POST'
         );
       expect(JSON.parse(call!.args[1].body).tool_prefix).to.equal('crm');

@@ -16,6 +16,10 @@ Add external MCP servers to Preloop and wrap their tools with approval routes.
 
 For a server on your computer, use the [runner](runner-mcp.md). It supports stdio and loopback HTTP.
 
+If Preloop says that a server uses an internal address, the operator has [blocked
+internal addresses](../../operations/outbound-addresses.md). Connect that server through a
+runner, or ask the operator to allow its network.
+
 An API without an MCP server can be added directly. See [REST APIs](rest-api.md).
 
 **Key benefit:** Preloop ANY tool from ANY MCP server - deployment, database, filesystem, payment, etc.

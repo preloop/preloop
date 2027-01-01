@@ -3466,6 +3466,20 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Use this checklist before you expose a self-hosted Preloop to users. Each item links to a page with the details.',
   },
   {
+    title: 'Internal address block',
+    section: 'Self-hosting and operations',
+    url: 'https://docs.preloop.ai/operations/outbound-addresses/',
+    headings: [
+      'Turn it on',
+      'Allow your own networks',
+      'What it covers',
+      'Before you turn it on',
+      'What members see',
+    ],
+    excerpt:
+      'Account members choose many of the addresses that Preloop connects to. Examples are a tool server, a model endpoint or a self-hosted GitLab. By default Preloop connects to any of them, because a self-hosted installation…',
+  },
+  {
     title: 'Upgrade Preloop',
     section: 'Self-hosting and operations',
     url: 'https://docs.preloop.ai/operations/upgrade/',

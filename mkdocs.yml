@@ -352,6 +352,7 @@ nav:
       - Deploy on Kubernetes with Helm: operations/kubernetes-helm.md
       - Expose Preloop with TLS: operations/tls.md
       - Harden a production install: operations/production-hardening.md
+      - Internal address block: operations/outbound-addresses.md
       - Upgrade Preloop: operations/upgrade.md
       - Back up and restore: operations/backup-and-restore.md
       - Diagnose schema migrations (Helm): operations/schema-migrations.md

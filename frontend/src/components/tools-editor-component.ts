@@ -1,3 +1,4 @@
+import { withGuideLink } from '../utils/internal-address';
 import {
   catalogIdForUrl,
   serverLogo,
@@ -1341,7 +1342,7 @@ export class ToolsEditorComponent extends LitElement {
             </p>`
           : nothing
       }
-      ${server.status === 'error' && !incompleteSignIn(server) ? html`<p class="problem">${serverProblem(server) || 'Preloop could not reach this server. Check its address and authentication, then refresh its tools.'}</p>` : nothing}
+      ${server.status === 'error' && !incompleteSignIn(server) ? html`<p class="problem">${withGuideLink(serverProblem(server) || 'Preloop could not reach this server. Check its address and authentication, then refresh its tools.')}</p>` : nothing}
       ${
         readOnly ||
         !canManageServer(

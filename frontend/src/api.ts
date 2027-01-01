@@ -1,3 +1,4 @@
+import { INTERNAL_ADDRESS } from './utils/internal-address';
 import { noteEdition } from './utils/run-location';
 import { requestStarted } from './utils/after-page-reads';
 import { GovernanceStaleError } from './utils/governance-change';
@@ -9958,11 +9959,23 @@ export async function getMCPServers(
   return response.json();
 }
 
+/** The operator blocks this address. The message is written for the person. */
+export class InternalAddressError extends Error {}
+
+function mcpServerError(errorData: any, fallback: string): Error {
+  const message = extractErrorMessage(errorData, fallback);
+  return errorData?.detail?.code === INTERNAL_ADDRESS
+    ? new InternalAddressError(message)
+    : new Error(message);
+}
+
 export async function createMCPServer(
   server: any,
   isCurrent?: () => boolean
 ): Promise<any> {
-  const response = await fetchWithAuth(REST_API_PREFIX + '/mcp-servers', {
+  // A person is looking at the form, so a blocked address is refused, not saved.
+  const path = REST_API_PREFIX + '/mcp-servers?refuse_internal=true';
+  const response = await fetchWithAuth(path, {
     method: 'POST',
     noReplay: true,
     retryAuth: false,
@@ -9975,9 +9988,7 @@ export async function createMCPServer(
     throw await permissionErrorFromResponse(response);
   if (!response.ok) {
     const errorData = await response.json().catch(() => ({}));
-    throw new Error(
-      extractErrorMessage(errorData, 'Failed to create MCP server')
-    );
+    throw mcpServerError(errorData, 'Failed to create MCP server');
   }
   return response.json();
 }
@@ -10032,9 +10043,7 @@ export async function updateMCPServer(
     throw await permissionErrorFromResponse(response);
   if (!response.ok) {
     const errorData = await response.json().catch(() => ({}));
-    throw new Error(
-      extractErrorMessage(errorData, 'Failed to update MCP server')
-    );
+    throw mcpServerError(errorData, 'Failed to update MCP server');
   }
   return response.json();
 }
