@@ -3,12 +3,13 @@ import { customElement, property, state } from 'lit/decorators.js';
 import type { InboxRow } from '../console-inbox-item';
 import {
   getRiskResult,
+  type RiskEntry,
   type RiskFinding,
   type RiskResult,
 } from '../extension-risk-api';
 import consoleStyles from '../styles/console-styles.css?inline';
 import { formatLocalDateTime } from '../utils/date';
-import { checkOf, riskLine } from '../utils/extension-risk';
+import { checkOf, checkLine } from '../utils/extension-risk';
 import { evidenceOf } from '../utils/extension-step';
 import { visibleText } from '../utils/visible-text';
 import { skeletonStroke } from './console-route-skeleton';
@@ -37,6 +38,13 @@ const REASONS: Record<string, string> = {
 @customElement('extension-risk-result')
 export class ExtensionRiskResult extends LitElement {
   @property({ attribute: false }) row?: InboxRow;
+  @property({ attribute: false }) entry?: RiskEntry;
+  private get evidence() {
+    return this.entry ?? (this.row && evidenceOf(this.row));
+  }
+  private get check() {
+    return this.entry?.check ?? (this.row && checkOf(this.row));
+  }
   /** Reads one result. Tests replace it. */
   @property({ attribute: false }) loader = getRiskResult;
   @state() private result?: RiskResult;
@@ -105,9 +113,10 @@ export class ExtensionRiskResult extends LitElement {
   ];
 
   protected willUpdate(): void {
-    const e = this.row && evidenceOf(this.row);
-    const check = this.row && checkOf(this.row);
+    const e = this.evidence;
+    const check = this.check;
     const key = [
+      e?.extension_kind,
       e?.content_hash,
       e?.baseline_hash,
       check?.status,
@@ -123,8 +132,8 @@ export class ExtensionRiskResult extends LitElement {
     this.result = undefined;
     this.failed = false;
     this.all = false;
-    if (!this.row || checkOf(this.row)?.status !== 'done') return;
-    const e = evidenceOf(this.row);
+    const e = this.evidence;
+    if (!e?.content_hash || this.check?.status !== 'done') return;
     try {
       const result = await this.loader(
         e.extension_kind,
@@ -165,12 +174,12 @@ export class ExtensionRiskResult extends LitElement {
   }
 
   render(): unknown {
-    const { row, result } = this;
-    const line = row && riskLine(row);
-    if (!row || !line) return nothing;
+    const { result } = this;
+    const line = checkLine(this.check);
+    if (!line) return nothing;
     // The row above says the result. This says what is behind it.
     if (line.tone === 'open') return nothing;
-    if (checkOf(row)!.status === 'failed')
+    if (this.check?.status === 'failed')
       return html`<p>
         ${line.text}. You can still read it below and decide yourself.
       </p>`;

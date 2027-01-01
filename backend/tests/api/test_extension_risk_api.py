@@ -908,3 +908,121 @@ def test_another_account_sees_nothing(
     )
     assert _get_fernet() is not None
     assert risk.CHECK_VERSION == 1
+
+
+def test_inventory_checks_approved_shared_text_once_with_chosen_model(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    model: models.AIModel,
+    upstream: Upstream,
+) -> None:
+    """Inventory includes approved rows, deduplicates versions and pins consent."""
+    other = add_model(db_session, test_user, "other")
+    digest = text(db_session, test_user, ("SKILL.md", CALM))
+    report(db_session, test_user, "notes", content=digest)
+    approve(db_session, test_user, "notes", digest)
+    report(db_session, test_user, "notes", content=digest).agent_kind = "claude_code"
+    report(db_session, test_user, "missing", content=None)
+    changed(db_session, test_user, "extra", LOUD)
+    db_session.flush()
+    path = OVERVIEW + "/inventory"
+    preview = client.post(path, json={})
+    assert preview.status_code == 200
+    assert len(preview.json()["entries"]) == 4
+    assert len(preview.json()["items"]) == 2
+    selection = [
+        {"agent_kind": "codex", "extension_kind": "skill", "extension_id": "notes"}
+    ]
+    plan = client.post(path, json={"selection": selection}).json()
+    assert len(plan["entries"]) == len(plan["items"]) == 1
+    chosen = next(m for m in plan["models"] if m["id"] == str(other.id))
+    assert chosen["cost_usd"] > 0
+    assert drain(db_session, test_user) == 0
+    assert not upstream.prompts
+    payload = {
+        "items": plan["items"],
+        "inventory": True,
+        "confirmation": chosen["confirmation"],
+    }
+    assert start(client, model, **payload).status_code == 409
+    assert start(client, other, **payload).status_code == 202
+    assert drain(db_session, test_user) == 1
+    result = client.post(path, json={}).json()
+    assert len(result["items"]) == 1
+    checked = [e for e in result["entries"] if e["check"]["clear"]]
+    assert len(checked) == 2
+    assert all(e["check"]["model"] == other.name for e in checked)
+    assert jobs.resolve_model(db_session, test_user.account).model.id == model.id
+    assert len(upstream.prompts) == 1
+
+
+def test_inventory_offers_only_enabled_hosted_models_without_default(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    isolate_system_ai_models: None,
+    monkeypatch: pytest.MonkeyPatch,
+    upstream: Upstream,
+) -> None:
+    """No account model or waiting item is needed to price a hosted check."""
+    hosted = add_model(db_session, test_user, "hosted", is_default=False)
+    hosted.account_id = None
+    digest = text(db_session, test_user, ("SKILL.md", CALM))
+    report(db_session, test_user, "notes", content=digest, skill_origin=".agents")
+    approve(db_session, test_user, "notes", digest)
+    db_session.flush()
+    path = OVERVIEW + "/inventory"
+    monkeypatch.setattr(jobs, "built_in_models_enabled", lambda: False)
+    assert client.post(path, json={}).json()["models"] == []
+    monkeypatch.setattr(jobs, "built_in_models_enabled", lambda: True)
+    plan = client.post(path, json={}).json()
+    assert plan["entries"][0]["skill_origin"] == ".agents"
+    assert len(plan["models"]) == 1
+    option = plan["models"][0]
+    assert option["included_model"] and option["cost_usd"] > 0
+    payload = {
+        "items": plan["items"],
+        "inventory": True,
+        "confirmation": option["confirmation"],
+    }
+    assert start(client, hosted, **payload).status_code == 202
+    monkeypatch.setattr(jobs, "hosted_model_selectable", lambda _: False)
+    assert drain(db_session, test_user) == 1
+    assert not upstream.prompts
+    result = client.post(path, json={}).json()
+    assert result["models"] == []
+    assert result["entries"][0]["check"]["status"] == "failed"
+
+
+def test_inventory_rejects_stale_consent_and_excludes_removed_versions(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    model: models.AIModel,
+    upstream: Upstream,
+) -> None:
+    """A later installation cannot be added to a confirmed batch."""
+    old = text(db_session, test_user, ("SKILL.md", CALM))
+    row = report(db_session, test_user, "notes", content=old)
+    plan = client.post(OVERVIEW + "/inventory", json={}).json()
+    row.present = False
+    report(
+        db_session,
+        test_user,
+        "replacement",
+        content=text(db_session, test_user, ("SKILL.md", LOUD)),
+    )
+    db_session.flush()
+    assert (
+        start(
+            client,
+            model,
+            inventory=True,
+            items=plan["items"],
+            confirmation=plan["models"][0]["confirmation"],
+        ).status_code
+        == 409
+    )
+    assert drain(db_session, test_user) == 0
+    assert not upstream.prompts

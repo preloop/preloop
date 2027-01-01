@@ -428,11 +428,6 @@ func (r *extensionRoot) localFilesIn(base, scope, project string, skills bool) {
 			// inside this root; see agents_extension_links.go.
 			resolved, reason := r.resolveEntryLink(path, base)
 			switch {
-			case reason == linkDangling:
-				if _, err := r.root.Lstat(path); err == nil {
-					r.scan.fail("extension_symlink")
-				}
-				continue
 			case reason != "":
 				// Listed under its name, without content: only this item
 				// is incomplete.
@@ -440,17 +435,18 @@ func (r *extensionRoot) localFilesIn(base, scope, project string, skills bool) {
 				continue
 			}
 			if relative, err := filepath.Rel(base, resolved); err != nil || !filepath.IsLocal(relative) {
-				bound, origin = resolved, r.linkOrigin(resolved)
+				bound = resolved
 				if !skills {
 					bound = filepath.Dir(resolved)
 				}
 			}
+			origin = r.linkOrigin(resolved)
 			path = resolved
 		}
 		// An entry that is itself a link is the extension it points to: that
 		// extension's content exclusions apply to it too.
 		targetExcluded := path != filepath.Join(base, entry.Name()) && r.linkedExcluded(kindName, base, path)
-		if origin != "" && r.scan.capture != nil {
+		if bound != base && r.scan.capture != nil {
 			_, markerErr := r.root.Lstat(filepath.Join(bound, contentMarkerFile))
 			targetExcluded = markerErr == nil || r.scan.capture.excluded(kindName, strings.TrimSuffix(filepath.Base(path), filepath.Ext(path)))
 		}
@@ -476,7 +472,7 @@ func (r *extensionRoot) refusedEntryLink(path, name, kind, scope, project, reaso
 	if r.scan.localDisplay {
 		local.LinkOrigin = target
 	}
-	r.scan.add(inventoryExtension{Local: local, Kind: kind, ID: id, SourceKind: "local", Scope: scope, ProjectRefHash: project, HashStatus: contentHashUnreadable})
+	r.scan.add(inventoryExtension{Details: &inventoryExtensionDetails{ReadProblem: reason}, Local: local, Kind: kind, ID: id, SourceKind: "local", Scope: scope, ProjectRefHash: project, HashStatus: contentHashUnreadable})
 }
 
 // localEntry inventories one skill directory or command file.
@@ -520,6 +516,15 @@ func (r *extensionRoot) localEntry(path, name, base, bound, origin, scope, proje
 	details, local := r.markdownDetails(path, id, skills, "")
 	if r.scan.localDisplay {
 		local.LinkOrigin = origin
+	}
+	if skills && origin != "" {
+		details.SkillOrigin = sharedSkillOrigin(path)
+		if details.SkillOrigin == "" && strings.HasPrefix(path, filepath.Join(".claude", "shared")+string(filepath.Separator)) {
+			details.SkillOrigin = "claude_shared"
+		}
+		if details.SkillOrigin == "" {
+			details.SkillOrigin = "kit"
+		}
 	}
 	r.scan.add(inventoryExtension{Details: details, Local: local, Version: local.Version, Kind: kind, ID: id, SourceKind: "local", Scope: scope, ProjectRefHash: project, ContentHash: hash, HashStatus: status})
 }

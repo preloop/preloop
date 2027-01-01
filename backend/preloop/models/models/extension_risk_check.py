@@ -78,6 +78,7 @@ class ExtensionRiskCheck(Base):
     categories: Mapped[list[str]] = mapped_column(
         ARRAY(String(32)), server_default="{}"
     )
+    destination: Mapped[str | None] = mapped_column(String(64))
     model_name: Mapped[str | None] = mapped_column(String(255))
     #: Encrypted sentence, findings and list of what was not read.
     ciphertext: Mapped[bytes | None] = mapped_column(LargeBinary)

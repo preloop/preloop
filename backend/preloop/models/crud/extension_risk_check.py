@@ -15,6 +15,7 @@ from uuid import UUID
 from cryptography.fernet import InvalidToken
 from sqlalchemy import and_, case, delete, func, or_, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.engine import Row as ResultRow
 from sqlalchemy.orm import Session
 
 from preloop.models import models
@@ -151,7 +152,7 @@ class CRUDExtensionRiskCheck:
             row = found.get(key) if key else None
             item["check"] = self.describe(row) if row is not None else dict(UNCHECKED)
 
-    def describe(self, row: Row) -> dict[str, Any]:
+    def describe(self, row: Row | ResultRow[Any]) -> dict[str, Any]:
         """Say how a check stands, without any text of the item."""
         return {
             "status": row.status,
@@ -189,19 +190,23 @@ class CRUDExtensionRiskCheck:
             review = models.DiscoveryReview
             found = []
             others = 0
-            for kind, facts in db.execute(
+            for kind, review_facts in db.execute(
                 select(review.kind, review.facts).where(
                     review.account_id == account_id,
                     review.rule_id == rule.id,
                     review.state == "waiting",
                 )
             ):
-                key = key_of({**facts, "extension_kind": kind})
+                key = key_of({**review_facts, "extension_kind": kind})
                 if key is None:
                     others += 1
                     continue
                 found.append(
-                    Target(key, facts.get("name") or facts.get("extension_id", ""))
+                    Target(
+                        key,
+                        review_facts.get("name")
+                        or review_facts.get("extension_id", ""),
+                    )
                 )
             return found, others
         items, _ = crud_discovered_extension.list_for_account(
@@ -229,6 +234,107 @@ class CRUDExtensionRiskCheck:
                     )
                 )
         return result, len(items) - len(result)
+
+    def inventory(self, db: Session, *, account_id: UUID) -> list[dict[str, Any]]:
+        """List present versions independently of Inbox rules and approvals.
+
+        Use the same comparison as the Inbox for a changed item. A shared
+        version reuses its existing check even after an approval changes.
+        Never read the encrypted findings in this list.
+        """
+        from . import discovery_facts
+
+        ext = models.DiscoveredExtension
+        content = models.ExtensionContent
+        identities = (ext.agent_kind, ext.extension_kind, ext.extension_id)
+        versions = (
+            select(
+                *identities,
+                ext.content_hash,
+                func.max(ext.content_hash_status).label("hash_status"),
+                func.max(ext.details["skill_origin"].as_string()).label("origin"),
+                func.max(ext.details["read_problem"].as_string()).label("reason"),
+            )
+            .where(ext.account_id == account_id, ext.present.is_(True))
+            .group_by(*identities, ext.content_hash)
+            .subquery()
+        )
+        v = versions.c
+        query = (
+            select(
+                versions,
+                content.id.label("text_id"),
+                content.stored_bytes,
+                content.stored_count,
+                content.withheld_reason,
+                Row.baseline_hash,
+                Row.status,
+                Row.coverage,
+                Row.risk,
+                Row.categories,
+                Row.model_name,
+                Row.checked_at,
+                Row.failure_reason,
+            )
+            .outerjoin(
+                content,
+                and_(
+                    content.account_id == account_id,
+                    content.extension_kind == v.extension_kind,
+                    content.content_hash == v.content_hash,
+                ),
+            )
+            .outerjoin(
+                Row,
+                and_(
+                    Row.account_id == account_id,
+                    Row.content_id == content.id,
+                    Row.check_version == CHECK_VERSION,
+                ),
+            )
+            .order_by(
+                Row.created_at.desc(),
+                Row.id.desc(),
+                v.extension_id,
+                v.agent_kind,
+                v.content_hash,
+            )
+        )
+        facts = discovery_facts.read(db, account_id)
+        baselines: dict[tuple[str, str], str] = {}
+        entries: dict[tuple[str, str, str, str], dict[str, Any]] = {}
+        for row in db.execute(query):
+            identity = (row.agent_kind, row.extension_kind, row.extension_id)
+            digest = row.content_hash or ""
+            version = (*identity, digest)
+            if version in entries:
+                continue
+            fact = facts.get(identity, {})
+            baseline = fact.get("baseline") if digest in fact.get("open", []) else ""
+            base = baselines.setdefault(
+                (row.extension_kind, digest),
+                row.baseline_hash if row.status else baseline or "",
+            )
+            problem = None
+            if row.extension_kind == "mcp_server":
+                problem = "metadata_only"
+            elif not digest:
+                problem = row.reason or row.hash_status
+            elif not row.stored_count:
+                problem = row.withheld_reason or "no_text"
+            entries[version] = {
+                "agent_kind": row.agent_kind,
+                "extension_kind": row.extension_kind,
+                "extension_id": row.extension_id,
+                "content_hash": row.content_hash,
+                "baseline_hash": base,
+                "check": self.describe(row) if row.status else dict(UNCHECKED),
+                "problem": problem,
+                "skill_origin": row.origin,
+                "stored_bytes": row.stored_bytes,
+                "text_id": row.text_id,
+            }
+        return list(entries.values())
 
     def readable(
         self, db: Session, *, account_id: UUID, targets: Sequence[Target]
@@ -275,6 +381,7 @@ class CRUDExtensionRiskCheck:
         targets: Sequence[Target],
         user_id: UUID | None,
         retry_failed: bool,
+        destination: str | None = None,
     ) -> int:
         """Queue what has text and no result. The caller commits.
 
@@ -284,6 +391,7 @@ class CRUDExtensionRiskCheck:
             targets: Items to check.
             user_id: Who asked. The calls run and are metered as this person.
             retry_failed: Start failed checks again.
+            destination: Confirmed model binding for a manual batch.
 
         Returns:
             How many checks now wait because of this call.
@@ -299,6 +407,7 @@ class CRUDExtensionRiskCheck:
                 "baseline_hash": key[2],
                 "check_version": CHECK_VERSION,
                 "requested_by": user_id,
+                "destination": destination,
             }
             for key in dict.fromkeys(target.key for target in targets)
             if key[:2] in texts
@@ -333,6 +442,7 @@ class CRUDExtensionRiskCheck:
                             failure_reason=None,
                             attempts=0,
                             requested_by=user_id,
+                            destination=destination,
                         )
                         .execution_options(synchronize_session="fetch")
                     )
