@@ -28,7 +28,10 @@ class WebhookTransport(httpx.AsyncBaseTransport):
     executor. The connect timeout bounds resolution plus every connect try.
     """
 
-    def __init__(self, *, verify: bool | ssl.SSLContext = True) -> None:
+    def __init__(
+        self, *, verify: bool | ssl.SSLContext = True, public_only: bool = False
+    ) -> None:
+        self.public_only = public_only
         self.verify = verify
         self.resolver = ThreadPoolExecutor(
             max_workers=max(1, settings.webhook_delivery_concurrency),
@@ -46,7 +49,7 @@ class WebhookTransport(httpx.AsyncBaseTransport):
         if transport is None:
             transport = httpx.AsyncHTTPTransport(verify=self.verify, trust_env=False)
             self.transports[origin] = transport
-        if not settings.webhook_block_private_targets:
+        if not self.public_only and not settings.webhook_block_private_targets:
             return await transport.handle_async_request(request)
         timeouts = request.extensions.get("timeout", {})
         budget = timeouts.get("connect")
