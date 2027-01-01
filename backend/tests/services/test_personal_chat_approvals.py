@@ -258,6 +258,11 @@ async def test_personal_approval_lifecycle(
     )
 
     assert recipients == {f.user.id}
+    revoke = provider == "discord" and outcome == "declined"
+    if outcome == "approved" or revoke:
+        request.tool_args = {"message_markdown": "Literal sample 🌍"}
+        f.account.meta_data = {"approval_chat_content": {"direct_messages": True}}
+        f.db.commit()
 
     slack = AsyncMock(
         side_effect=[{"channel": {"id": "DPRIVATE"}}, {"ts": "1.1"}, {"ok": True}]
@@ -274,6 +279,10 @@ async def test_personal_approval_lifecycle(
         event_id=f"approval:{request.id}:{f.user.id}",
     )[0]
     assert row.user_id == f.user.id
+    if outcome == "approved" or revoke:
+        sent = slack if provider == "slack" else send
+        assert "Literal sample" in str(sent.await_args.kwargs)
+        assert "Literal sample" not in str(row.payload) + str(row.reply)
     if provider == "slack":
         assert slack.await_args.args[1] == "chat.postMessage"
         assert slack.await_args.kwargs["channel"] == "DPRIVATE"
@@ -296,6 +305,9 @@ async def test_personal_approval_lifecycle(
         f.db.commit()
     else:
         # Simulate another approver deciding outside this chat.
+        if revoke:
+            f.account.meta_data = {}
+
         request.status = "declined"
         f.db.commit()
     crud_chat.work.update(
@@ -304,6 +316,11 @@ async def test_personal_approval_lifecycle(
     assert await chat_worker.process_one(f.db, real_app)
     f.db.refresh(row)
     assert row.status == "delivered"
+    if revoke:
+        assert edit.await_args.kwargs["attachments"] == []
+    if outcome == "approved":
+        edited = slack if provider == "slack" else edit
+        assert "Literal sample" in str(edited.await_args.kwargs)
     if provider == "slack":
         assert (
             slack.await_args.args[1] == "chat.update"

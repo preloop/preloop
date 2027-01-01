@@ -195,6 +195,12 @@ async def _personal_approval_due(
                 "This request is no longer available to you."
                 if connection.provider == "slack"
                 else "This Preloop request is no longer available to you.",
+                **(
+                    {"attachments": []}
+                    if connection.provider == "discord"
+                    and "content_version" in row.payload
+                    else {}
+                ),
             )
         except ChatProviderRetryError:
             raise
@@ -237,7 +243,9 @@ async def _personal_approval_due(
             if status != "pending"
             else f"Your response to {request_id} was recorded. Waiting for other approvers."
         )
-        presentation = row.payload.get("approval_presentation", {})
+        from preloop.services.chat_content_delivery import private_presentation
+
+        presentation = private_presentation(db, connection, row)
         if presentation.get("details"):
             from preloop.services.chat_approval_context import shorten
 
@@ -247,6 +255,11 @@ async def _personal_approval_due(
         card = presentation.get("card")
         update: dict[str, Any] = {}
         edited_text = text
+        if "attachments" in presentation:
+            update["attachments"] = presentation["attachments"]
+        elif connection.provider == "discord" and "content_version" in row.payload:
+            # Discord PATCH preserves an omitted embed even after revocation.
+            update["attachments"] = []
         if mattermost_card := presentation.get("mattermost"):
             from preloop.services.mattermost_approvals import closed_attachments
 
@@ -268,7 +281,11 @@ async def _personal_approval_due(
                 for action in content["actions"]
                 if action["title"] == "Open in Preloop"
             ]
-            content["body"] = content["body"][:2]
+            content["body"] = content["body"][:2] + [
+                block
+                for block in content["body"][2:]
+                if block["type"] == "RichTextBlock"
+            ]
             content["body"][1]["facts"][-1]["value"] = (
                 final[:1].upper() + final[1:]
                 if status != "pending"
@@ -885,19 +902,25 @@ async def process_one(db: Session, app: Any) -> bool:
                 "conversation_id": row.payload.get("provider_conversation_id")
                 or stored.get("conversation_id", ""),
             }
-        if card := row.payload.get("approval_presentation", {}).get("card"):
+        address: dict[str, str] = {}
+        presentation = row.payload.get("approval_presentation", {})
+        if row.payload.get("personal_approval"):
+            if not await _personal_approval_due(db, connection, row, app):
+                return True
+            from preloop.services.chat_content_delivery import private_presentation
+
+            presentation = private_presentation(db, connection, row)
+            delivery_state["receipt"] = address
+        if card := presentation.get("card"):
             delivery_state["card"] = card
-        if card := row.payload.get("approval_presentation", {}).get("mattermost"):
+        if attachments := presentation.get("attachments"):
+            delivery_state["attachments"] = attachments
+        if card := presentation.get("mattermost"):
             from preloop.services.mattermost_approvals import live_attachments
 
             delivery_state["attachments"] = live_attachments(
                 provider_config(connection), connection.id, row.id, card
             )
-        address: dict[str, str] = {}
-        if row.payload.get("personal_approval"):
-            if not await _personal_approval_due(db, connection, row, app):
-                return True
-            delivery_state["receipt"] = address
         crud_chat.transition(db, row, "sending")
         config = provider_config(connection)
         end_read_transaction(db)
@@ -939,6 +962,11 @@ async def process_one(db: Session, app: Any) -> bool:
                 payload={
                     **row.payload,
                     "delivery_address": address,
+                    **(
+                        {"content_version": presentation["content_version"]}
+                        if "content_version" in presentation
+                        else {}
+                    ),
                     "delivered_at": datetime.utcnow().isoformat() + "Z",
                 },
                 last_error=None,

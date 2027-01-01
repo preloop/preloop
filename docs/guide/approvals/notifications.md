@@ -94,6 +94,15 @@ runs in this tab after you grant permission. A webhook test goes to the
 saved endpoint and is available only to its managers. The Webhooks page
 shows the result of a queued test.
 
+An account owner or admin can choose what appears in chat approvals under
+**Settings → Chat → Request text in chat approvals**. In Classic, open
+**Chat connections**. **Direct messages** and **Channels** are independent
+and both start off. Enable either to include the message, body or code in
+ordinary tool requests. The provider stores this text. Everyone in a channel
+can read it, including people who cannot vote. The channel setting also
+applies to chat webhooks. Open the request in Preloop if the preview is
+shortened or a value is withheld.
+
 New access and connection requests, worker questions, extension reviews,
 plan assignments and sign-in reminders use link-only messages. You must
 still have permission to act when the message is delivered. A chat link
@@ -170,7 +179,7 @@ and reason across channels.
 | Channel | What the approver sees |
 |---------|------------------------|
 | Console | The full held prompt, response, tool arguments or tool result while the request is pending, subject to approval access. |
-| Slack DM | Linked, eligible approvers receive a bounded excerpt with the flagged span highlighted and a link to the console. Shared channels and webhook messages show the question and metadata with a review link. |
+| Slack DM | With direct message text off, linked, eligible approvers receive a bounded excerpt with the flagged span highlighted and a link to the console. With direct message text on, policy holds use the same question, metadata and review link as shared channels and webhooks. |
 | Mobile and watch push | Devices paired with an active decision-capable credential can receive an excerpt in the push body, with brackets around the flagged span where available. Tapping the notification opens the request. Other registered devices get metadata. Display length and mirroring depend on the device and notification settings. |
 | Email | The question, rule, reason and a sign-in link by default. Eligible recipients can receive a bounded excerpt when their account opts in. |
 | Public link | The question, rule and reason. Sign in to the console to review the held content. |

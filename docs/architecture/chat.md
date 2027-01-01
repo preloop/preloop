@@ -46,6 +46,33 @@ Runner-owner prompts use the stored runner snapshot. Tool-call prompts show
 caller attribution, the matched rule, and a bounded preview of redacted
 arguments. Review links open the full approval in the console.
 
+Owners and account admins can expand ordinary tool arguments independently
+for direct messages and shared channels under **Request text in chat
+approvals**. Both choices default to off. `PATCH /api/v1/chat/approval-content`
+takes one `destination` (`direct_messages` or `channels`) and a boolean
+`enabled`. The account lock serializes changes. The same transaction records
+the actor and the old and new booleans. A channel choice also covers Slack,
+Mattermost and Teams workflow webhooks. Everyone in the channel can read
+the text and the provider stores it.
+
+The chat worker checks permissions, routing and console visibility at
+delivery. A shared channel has no member's private consent scope. Chat
+webhooks expand in memory before signing each attempt. A receipt records
+whether the post could include content, so older posts cannot gain text
+on a later update. Slack checks the linked reader again at form open.
+Reference records, redacted requests and policy holds cannot be expanded.
+The renderers never open sealed arguments for this setting. Short identifiers
+such as `message_id` remain visible in either mode.
+
+Slack shows up to 1,800 UTF-16 units per expanded argument. A shortened
+message directs the reader to **Review and approve**. The modal only
+offers submission when the complete permitted arguments fit. Otherwise
+it links to the console. Slack returns the blocks in API responses and
+URL-encoded interactions, so these envelopes have a separate size bound.
+Mattermost labels shortened fields and links to the request. Teams uses
+literal text runs within its 28 KiB card budget. Discord uses an embed.
+Expanded arguments stay out of notification fallback text.
+
 Mattermost bot messages carry Approve and Deny as post actions
 (`mattermost_approvals`). Mattermost does not sign the callback, and keeps the
 action context on its server, so the context holds an HMAC over the workspace,

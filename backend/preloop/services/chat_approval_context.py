@@ -8,7 +8,10 @@ from dataclasses import dataclass
 from collections.abc import Mapping
 from typing import Any
 
+from sqlalchemy.orm import Session
+
 from preloop.models import models
+from preloop.models.crud import crud_approval_request
 from preloop.services.approval_batches import chat_batch_summary
 from preloop.services.mcp_catalog import amount_phrases
 from preloop.services.runner_flow_consent_context import (
@@ -21,11 +24,80 @@ from preloop.services.sensitive_data.reference import (
     is_reference_record,
 )
 from preloop.utils.redaction import (
+    CONFIG_REDACTED,
     REDACTED_STRING,
     omit_preloop_markers,
     redact_agent_config,
     redact_dict,
 )
+from preloop.utils.secret_scrubbing import scrub_secrets
+
+# Missing settings follow these defaults, including for existing accounts.
+DIRECT_CONTENT_DEFAULT = False
+CHANNEL_CONTENT_DEFAULT = False
+CONTENT_SETTING = "approval_chat_content"
+CONTENT_PREVIEW = 1800
+
+
+def content_settings(account: models.Account) -> dict[str, bool]:
+    """Resolve each destination independently and reject non-boolean opt-ins."""
+    saved = _mapping((account.meta_data or {}).get(CONTENT_SETTING))
+    return {
+        "direct_messages": saved.get("direct_messages", DIRECT_CONTENT_DEFAULT) is True,
+        "channels": saved.get("channels", CHANNEL_CONTENT_DEFAULT) is True,
+    }
+
+
+def content_allowed(
+    db: Session,
+    account: models.Account,
+    request: models.ApprovalRequest,
+    *,
+    direct: bool,
+    actor: models.User | None = None,
+) -> bool:
+    """Check a routed recipient or the non-private console scope for a channel."""
+    from preloop.api.auth.permissions import has_permission
+
+    destination = "direct_messages" if direct else "channels"
+    if not account.is_active or not content_settings(account)[destination]:
+        return False
+    if direct and actor is None:
+        return False
+    if actor is not None and not (
+        actor.is_active
+        and actor.account_id == account.id
+        and has_permission(actor, "view_approvals", db)
+        and has_permission(actor, "decide_approvals", db)
+    ):
+        return False
+    return bool(
+        request.account_id == account.id
+        and _shareable(request)
+        and crud_approval_request.get_visible(
+            db,
+            request_id=request.id,
+            account_id=account.id,
+            viewer_id=actor.id if direct and actor else None,
+        )
+        is not None
+    )
+
+
+def _shareable(request: models.ApprovalRequest) -> bool:
+    """Only ordinary stored arguments may be expanded. Never unseal originals."""
+    context = request.rule_context or {}
+    return not (
+        call_kept_back(request)
+        or context.get("approver_view") == "redacted"
+        or context.get("source") in {"model_io_rule", "sensitive_data_rule"}
+        or context.get("held_spans")
+        or context.get("connection_note_review")
+        or context.get("runner_flow")
+        or getattr(request, "requester_session_digest", None)
+        == models.ApprovalRequest.UNKNOWN_LEGACY_REQUESTER
+    )
+
 
 _CONTENT_FIELD = re.compile(
     r"(?:^|[_-])(?:prompts?|contents?|body|patch|diff|instructions?|messages?|"
@@ -98,12 +170,34 @@ def _is_content_field(part: str) -> bool:
     return bool(_CONTENT_FIELD.search(normalized))
 
 
+def _content_value(key: str, value: Any) -> bool:
+    """Allow only small identifier tokens under explicit id or ids suffixes."""
+    if not _is_content_field(key):
+        return False
+    name = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", key)
+    if not re.search(r"[_-]ids?$", name, re.I) or _CREDENTIAL_NAME.search(name):
+        return True
+    values = (
+        value if isinstance(value, list) and name.lower().endswith("ids") else [value]
+    )
+    return not (
+        1 <= len(values) <= 16
+        and all(
+            type(item) in (str, int)
+            and len(str(item)) <= 128
+            and re.fullmatch(r"(?:[A-Za-z0-9_-]+|[0-9]+\.[0-9]+)", str(item))
+            and scrub_secrets(str(item)) == str(item)
+            for item in values
+        )
+    )
+
+
 def _hide_content(value: Any) -> Any:
     """Hide message and file content at every depth of a chat preview."""
     if isinstance(value, dict):
         return {
             redact_agent_config(key): "hidden, open in Preloop"
-            if _is_content_field(key) and item != REDACTED_STRING
+            if _content_value(key, item) and item != REDACTED_STRING
             else _hide_content(item)
             for key, item in value.items()
         }
@@ -359,11 +453,12 @@ class ApprovalArgument:
     value: str
     compared: bool
     withheld: bool
+    content: bool = False
 
     @property
     def shortened(self) -> bool:
         """Whether a short preview would omit part of the argument."""
-        return len(self.value) > 300 or len(self.name) > 300
+        return (not self.content and len(self.value) > 300) or len(self.name) > 300
 
 
 def call_title(tool: str) -> str:
@@ -394,6 +489,8 @@ def rule_reason(context: dict[str, Any]) -> str:
 def formatted_argument(arg: ApprovalArgument) -> tuple[str, bool]:
     """Format the filtered preview, applying content masking to encoded JSON too."""
     value = arg.value
+    if arg.content:
+        return re.sub(r"<br\s*/?>", "\n", value, flags=re.I), True
     if value.lstrip().startswith(("{", "[")):
         try:
             parsed, end = json.JSONDecoder().raw_decode(value.lstrip())
@@ -428,13 +525,72 @@ def _only_referenced(request: models.ApprovalRequest) -> bool:
     )
 
 
-def approval_arguments(request: models.ApprovalRequest) -> list[ApprovalArgument]:
+# Also guard credentials embedded in free text or a stringified argument.
+_CREDENTIAL_NAME = re.compile(
+    r"(?i)(?:^|[_-])(?:password|passwd|pwd|api[_-]?key|token|secret|"
+    r"authorization|credentials?|cookie|private[_-]?key)(?:[_-]|$)"
+)
+_SECRET_TEXT = re.compile(
+    r"(?i)-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:basic|bearer)\s+\S+|"
+    r"(?:password|passwd|pwd|api[_-]?key|token|secret|authorization|"
+    r"""credentials?|cookie|private[_-]?key)["']?\s*[:=]"""
+)
+
+
+def _scrub_content(value: Any) -> Any:
+    """Filter embedded credentials before splitting text into provider blocks."""
+    if isinstance(value, dict):
+        return {
+            redact_agent_config(key): REDACTED_STRING
+            if _CREDENTIAL_NAME.search(key)
+            else _scrub_content(item)
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [_scrub_content(item) for item in value]
+    if isinstance(value, str) and (
+        _SECRET_TEXT.search(value) or scrub_secrets(value) != value
+    ):
+        return REDACTED_STRING
+    return value
+
+
+def _expanded(key: str, original: Any, hidden: bool) -> str | None:
+    """Expand actual content only, including content nested in encoded JSON."""
+    if _CREDENTIAL_NAME.search(key):
+        return REDACTED_STRING if hidden else None
+    value = original
+    if isinstance(original, str) and original.lstrip().startswith(("{", "[")):
+        try:
+            parsed = json.loads(original)
+        except (ValueError, RecursionError):
+            pass
+        else:
+            filtered = _scrub_content(redact_dict(redact_agent_config(parsed)))
+            hidden = hidden or _hide_content(filtered) != filtered
+            if parsed != filtered:
+                value = filtered
+    if not hidden:
+        return None
+    safe = _scrub_content(value)
+    return (
+        safe
+        if isinstance(safe, str)
+        else json.dumps(safe, ensure_ascii=False, indent=2)
+    )
+
+
+def approval_arguments(
+    request: models.ApprovalRequest, *, show_content: bool = False
+) -> list[ApprovalArgument]:
     """Return literal, content-safe values with stored rule references first."""
     context = request.rule_context or {}
     if _only_referenced(request):
         return [ApprovalArgument("Arguments (reference only)", "", False, True)]
     args = omit_preloop_markers(request.tool_args or {})
-    safe = _hide_content(redact_dict(redact_agent_config(args)))
+    show_content = show_content and _shareable(request)
+    redacted = redact_dict(redact_agent_config(args))
+    safe = _hide_content(redacted)
     refs = context.get("referenced_args") or []
     amounts = dict(amount_phrases(request.tool_name, safe))
     targets = {
@@ -463,14 +619,24 @@ def approval_arguments(request: models.ApprovalRequest) -> list[ApprovalArgument
             if isinstance(value, str)
             else json.dumps(value, ensure_ascii=False, separators=(",", ":"))
         )
-        hidden = _is_content_field(key) or "hidden, open in Preloop" in text
-        if _is_content_field(key):
+        original = redacted.get(key)
+        content = _content_value(key, original)
+        hidden = content or "hidden, open in Preloop" in text
+        expanded = _expanded(key, original, hidden) if show_content else None
+        if expanded is not None:
+            masked = REDACTED_STRING in expanded or CONFIG_REDACTED in expanded
+            result.append(ApprovalArgument(key, expanded, key in refs, masked, True))
+            continue
+        if content:
             text = ""
         else:
             for path, phrase in amounts.items():
                 if path.split(".")[0] == key:
                     text += f" ({phrase})"
         result.append(ApprovalArgument(key, text, key in refs, hidden))
+    if show_content and len(result) > 8:
+        # Keep compared arguments first and reserve preview space for the body.
+        result.sort(key=lambda arg: (not arg.compared, not arg.content))
     return result
 
 

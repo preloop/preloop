@@ -547,3 +547,24 @@ async def test_provider_payloads(monkeypatch: pytest.MonkeyPatch) -> None:
         [],
         [{"text": "Approved"}],
     ]
+
+
+@pytest.mark.asyncio
+async def test_literal_body_survives_vote_without_entering_receipt(
+    mattermost: SimpleNamespace, real_app: FastAPI
+) -> None:
+    """The stored receipt is sufficient to recreate a permitted private card."""
+    f = mattermost
+    f.account.meta_data = {"approval_chat_content": {"direct_messages": True}}
+    f.db.commit()
+    request = make_request(f, {"body": "sample body<br>second line"})
+    receipt = await deliver(f, real_app, request)
+    assert "sample body" not in str(receipt.payload) + receipt.reply
+    assert "sample body" in str(f.posts[-1]["attachments"])
+    assert "sample body" not in f.posts[-1]["text"]
+    response = await press(f, real_app, buttons(f)["Approve"])
+    assert "sample body" in str(response.json()["update"])
+    for _ in range(2):
+        make_due(f)
+        assert await chat_worker.process_one(f.db, real_app)
+    assert "sample body" in str(f.edits[-1]["attachments"])

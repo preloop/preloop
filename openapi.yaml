@@ -53748,6 +53748,45 @@ paths:
       security:
       - bearerAuth: []
       x-restricted-ci: deny
+  /api/v1/chat/approval-content:
+    patch:
+      tags:
+      - Chat
+      summary: Update Approval Content
+      description: Save an account choice and audit only the two boolean values.
+      operationId: update_approval_content_api_v1_chat_approval_content_patch
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ContentUpdate'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties:
+                  type: boolean
+                type: object
+                title: Response Update Approval Content Api V1 Chat Approval Content
+                  Patch
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
   /api/v1/chat/connections:
     get:
       tags:
@@ -77814,6 +77853,24 @@ components:
       - reason
       title: ContentRejection
       description: An item the server did not store, with a fixed reason code.
+    ContentUpdate:
+      properties:
+        destination:
+          type: string
+          enum:
+          - direct_messages
+          - channels
+          title: Destination
+        enabled:
+          type: boolean
+          title: Enabled
+      type: object
+      required:
+      - destination
+      - enabled
+      title: ContentUpdate
+      description: Change one destination without overwriting a concurrent change
+        to the other.
     ContentUpload:
       properties:
         workstation_fingerprint:

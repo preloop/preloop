@@ -18,6 +18,7 @@ from preloop.services.chat_providers import (
     ChatProviderError,
     ChatProviderRetryError,
     MAX_EVENT_BYTES,
+    MAX_CARD_BYTES,
     validate_mattermost_url,
 )
 
@@ -125,10 +126,19 @@ async def provider_request(
                 raise ChatProviderError(
                     f"Provider refused request ({response.status_code}). Check the bot token and permissions."
                 )
+            # Slack returns the submitted blocks. Mattermost returns edited posts.
+            echoes_card = delivery and (
+                (
+                    config.provider == "slack"
+                    and path in {"/views.open", "/chat.postMessage", "/chat.update"}
+                )
+                or (config.provider == "mattermost" and path.endswith("/patch"))
+            )
+            limit = MAX_CARD_BYTES if echoes_card else MAX_EVENT_BYTES
             raw = bytearray()
             async for chunk in response.aiter_bytes(8192):
                 raw.extend(chunk)
-                if len(raw) > MAX_EVENT_BYTES:
+                if len(raw) > limit:
                     raise ChatProviderError("Provider response is too large")
             try:
                 data = json.loads(bytes(raw))

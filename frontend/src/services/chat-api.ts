@@ -101,11 +101,26 @@ export const countLinkedChatConnections = () =>
     '/connections?visibility=linked&count_only=true'
   );
 
+export interface ApprovalContent {
+  direct_messages: boolean;
+  channels: boolean;
+}
+
+export const setApprovalContent = (
+  destination: keyof ApprovalContent,
+  enabled: boolean
+) =>
+  chatRequest<ApprovalContent>('/approval-content', 'PATCH', {
+    destination,
+    enabled,
+  });
+
 export const listChatConnections = () =>
   chatRequest<{
     connections: ChatConnection[];
     providers_connected?: ChatProvider[];
     can_manage: boolean;
+    approval_content?: ApprovalContent | null;
   }>('/connections');
 
 export function linkCommand(

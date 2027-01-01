@@ -72,6 +72,9 @@ def test_signed_interaction(kind: str) -> None:
             }
         ),
     }
+    if kind == "view_submission":
+        # Slack echoes the complete view inside a URL-encoded envelope.
+        payload["view"]["blocks"] = [{"type": "section", "text": "🌍" * 1000}] * 16
     raw = urlencode({"payload": json.dumps(payload)}).encode()
     timestamp = "1700000000"
     digest = hmac.new(
@@ -210,6 +213,11 @@ async def test_slack_button_to_console_audit(
     assert enqueue_approval_notifications(
         f.account.id, request.id, [f.user.id], destination=destination
     ) == (2 if with_dm else 1)
+    # Change the channel choice after queueing, before the worker sends.
+    share = oauth and required == 2
+    if share:
+        f.account.meta_data = {"approval_chat_content": {"channels": True}}
+        f.db.commit()
     receipt = crud_chat.work.get_multi(
         f.db, account_id=str(f.account.id), event_id=f"approval:{request.id}:channel"
     )[0]
@@ -218,7 +226,8 @@ async def test_slack_button_to_console_audit(
     assert method == "chat.postMessage" and "*count*\\n2" in str(message)
     assert message["blocks"][0]["text"]["text"] == "Sample tool"
     assert caller in str(message["blocks"])
-    assert "keep-private" not in str(message)
+    assert ("keep-private" in str(message["blocks"])) == share
+    assert "keep-private" not in message["text"] + str(receipt.payload)
     assert "*count*\\n2" not in message["text"]
     assert "<!date^" in str(message) and "{ago}" in str(message)
     if with_dm:
@@ -326,6 +335,18 @@ async def test_slack_button_to_console_audit(
         ]
         click["channel"] = {"id": "DEXAMPLE"}
         click["container"]["channel_id"] = "DEXAMPLE"
+    if share:
+        # A modal needs a fresh grant even if the original message had one.
+        f.account.meta_data = {}
+        f.db.commit()
+        assert (await callback(click)).status_code == 200
+        assert "keep-private" not in str(calls.pop())
+        f.account.meta_data = {"approval_chat_content": {"channels": True}}
+        f.db.commit()
+    elif required == 2:
+        # Enabling content must not upgrade previously concealed deliveries.
+        f.account.meta_data = {"approval_chat_content": {"channels": True}}
+        f.db.commit()
     assert (await callback(click)).status_code == 200
     f.db.refresh(f.connection)
     assert f.connection.slack_app_id == "AEXAMPLE"
@@ -334,7 +355,7 @@ async def test_slack_button_to_console_audit(
         method, modal = calls.pop()
         assert method == "views.open"
         assert caller in str(modal)
-        assert "keep-private" not in str(modal)
+        assert ("keep-private" in str(modal)) == share
         assert "x" * 1240 in str(modal)
         denied = {
             "type": "view_submission",
@@ -388,6 +409,7 @@ async def test_slack_button_to_console_audit(
             field["value"] = "Review the count"
         assert (await callback(submission)).status_code == 200
     method, interim = calls.pop()
+    assert ("keep-private" in str(interim)) == share
     assert caller in interim["text"] and caller in str(interim["blocks"])
     assert method == "chat.update"
     label = "Approving…" if decision == "approve" else "Denying…"
@@ -419,6 +441,8 @@ async def test_slack_button_to_console_audit(
     assert receipt.next_attempt_at <= datetime.utcnow()
     await process_one(f.db, real_app)
     method, update = calls.pop()
+    assert ("keep-private" in str(update)) == share
+    assert "keep-private" not in update["text"]
     assert caller in update["text"] and caller in str(update["blocks"])
     assert method == "chat.update" and update["channel"] == target
     assert f.user.username in str(update["blocks"])

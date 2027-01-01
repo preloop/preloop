@@ -37,6 +37,7 @@ from preloop.services.approval_review import note_fields
 from preloop.services.chat_approval_context import (
     BATCH_LABEL,
     CHANGED_LABEL,
+    CONTENT_PREVIEW,
     approval_arguments,
     call_title,
     formatted_argument,
@@ -135,6 +136,7 @@ def approval_card(
     requester: str | None = None,
     api_key_name: str | None = None,
     recipients: str = "",
+    show_content: bool = False,
 ) -> tuple[str, dict[str, Any], bool]:
     """Render the facts the Slack message shows, from the same builders.
 
@@ -147,7 +149,7 @@ def approval_card(
     )
     facts = dict(rows)
     note = (request.rule_context or {}).get("connection_note_review") is True
-    args = [] if note else approval_arguments(request)
+    args = [] if note else approval_arguments(request, show_content=show_content)
     hidden: list[str] = []
     shortened: list[str] = []
     fields: list[dict[str, Any]] = []
@@ -186,15 +188,16 @@ def approval_card(
         formatted, code = formatted_argument(arg)
         if "hidden, open in Preloop" in formatted and arg.name not in hidden:
             hidden.append(arg.name)
-        preview = shorten(formatted, 300)
+        preview = shorten(formatted, CONTENT_PREVIEW if arg.content else 300)
         title = shorten(arg.name, 60)
         if preview != formatted or title != arg.name:
             shortened.append(arg.name)
         value = _literal(preview) or '""'
         if code:
             # A literal fence in an argument cannot close the code block.
-            literal = preview.replace("@", "@\u200b").replace("`", "`\u200b")
-            value = f"```\n{literal}\n```"
+            from preloop.services.chat_content_delivery import fenced
+
+            value = fenced(preview)
         # Field titles are rendered as plain text.
         field(
             title.replace("@", "@\u200b"),
@@ -246,6 +249,7 @@ def prepare(
     user: models.User,
     *,
     recipients: str = "",
+    show_content: bool = False,
 ) -> dict[str, Any] | None:
     """Build the stored card, or None when the link-only prompt must be used.
 
@@ -264,6 +268,7 @@ def prepare(
         requester=visible_requester(db, request, user),
         api_key_name=api_key.name if api_key else None,
         recipients=recipients,
+        show_content=show_content,
     )
     return {
         "text": text,
@@ -387,6 +392,9 @@ def handle_action(
     # An existing post can still have buttons after a policy change.
     if requires_reason(request):
         return {"ephemeral_text": REASON_REQUIRED}
+    from preloop.services.chat_content_delivery import private_presentation
+
+    card = private_presentation(db, connection, row)["mattermost"]
     press = body.get("trigger_id")
     if not isinstance(press, str) or not press:
         press = str(uuid4())
@@ -479,7 +487,9 @@ async def _restore(
     if receipt is None or receipt.status != "pending":
         # The final state of this copy was already written.
         return
-    card = receipt.payload["approval_presentation"]["mattermost"]
+    from preloop.services.chat_content_delivery import private_presentation
+
+    card = private_presentation(db, connection, receipt)["mattermost"]
     message_id = receipt.provider_message_id
     attachments = live_attachments(
         config, connection.id, receipt_id, card, notice=notice

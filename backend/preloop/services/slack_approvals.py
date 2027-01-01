@@ -37,6 +37,9 @@ from preloop.services.approval_review import (
 from preloop.services.chat_approval_context import (
     BATCH_LABEL,
     CHANGED_LABEL,
+    CONTENT_PREVIEW,
+    content_allowed,
+    content_settings,
     approval_context_for_request,
     recorded_member,
     shorten,
@@ -154,7 +157,12 @@ def _text_size(item: Any) -> int:
 
 
 def _detail(
-    blocks: list[dict[str, Any]], label: str, value: str, *, code: bool = False
+    blocks: list[dict[str, Any]],
+    label: str,
+    value: str,
+    *,
+    code: bool = False,
+    content: bool = False,
 ) -> None:
     """Style literal text without passing any of it through Slack markup."""
     elements = []
@@ -164,6 +172,11 @@ def _detail(
             piece = text[:1900]
             if _text_size(piece) > 1900:
                 piece = piece[:950]
+            if content and not bold and len(text) > len(piece):
+                # Prefer complete lines when splitting a long message or code.
+                newline = piece.rfind("\n", len(piece) // 2)
+                if newline >= 0:
+                    piece = piece[: newline + 1]
             text = text[len(piece) :]
             element: dict[str, Any] = {"type": "text", "text": piece}
             if bold:
@@ -201,6 +214,7 @@ def call_blocks(
     requester: str | None,
     *,
     full: bool = False,
+    show_content: bool = False,
 ) -> tuple[list[dict[str, Any]], str, str, str, bool]:
     """Render the same permitted facts in the message and review form."""
     headline, rows = approval_context_for_request(
@@ -253,12 +267,14 @@ def call_blocks(
     for label in ("Agent reason", BATCH_LABEL, CHANGED_LABEL):
         if facts.get(label):
             _detail(blocks, label, facts[label])
-    args = approval_arguments(request)
+    args = approval_arguments(request, show_content=show_content)
     review = len(args) > 8 or any(a.withheld or a.shortened for a in args)
     for arg in args if full else args[:8]:
         if arg.withheld and not arg.value and not full:
             continue
         label = (arg.name if full else shorten(arg.name, 300)) or "Argument"
+        if arg.content and label != arg.name:
+            review = True
         if arg.compared:
             label += " · compared by the rule"
         value, code = formatted_argument(arg)
@@ -268,9 +284,10 @@ def call_blocks(
             value += " · Content not shown in Slack. Open case to read it."
         if "hidden, open in Preloop" in value:
             review = True
-        if not full and _text_size(value) > 300:
+        limit = CONTENT_PREVIEW if arg.content else 300
+        if not full and _text_size(value) > limit:
             review = True
-            value = f"{shorten(value, 301)} ({len(value):,} characters)"
+            value = f"{shorten(value, limit + 1)} ({len(value):,} characters)"
         # Section fields support two columns but no rich text. Only simple
         # words and numbers can enter markup. Everything else stays literal.
         if (
@@ -286,7 +303,7 @@ def call_blocks(
                 {"type": "mrkdwn", "verbatim": True, "text": f"*{label}*\n{value}"}
             )
         else:
-            _detail(blocks, label, value or '""', code=code)
+            _detail(blocks, label, value or '""', code=code, content=arg.content)
         if len(blocks) > 90:
             break
     if not full:
@@ -341,10 +358,12 @@ def review_modal(
     receipt: str,
     api_key_name: str | None,
     requester: str | None,
+    *,
+    show_content: bool = False,
 ) -> dict[str, Any]:
     """Allow submission only when all permitted arguments fit Slack's modal."""
     blocks, _, _, consequence, _ = call_blocks(
-        request, api_key_name, requester, full=True
+        request, api_key_name, requester, full=True, show_content=show_content
     )
     blocks.append({"type": "section", "text": plain(consequence)})
     modal: dict[str, Any] = {
@@ -355,7 +374,8 @@ def review_modal(
         "close": plain("Cancel"),
         "blocks": [],
     }
-    remaining = 40000
+    # Reserve room for modal controls and the overflow link on expanded views.
+    remaining = 40000 - (200 if show_content else 0)
     for i, block in enumerate(blocks):
         size = _text_size(block)
         if i >= 90 or size > remaining:
@@ -391,6 +411,7 @@ def approval_message(
     pressed: str = "",
     recipient_voted: bool = False,
     linked: bool = True,
+    show_content: bool = False,
     api_key_name: str | None = None,
 ) -> tuple[dict[str, Any], bool]:
     """Build bounded, non-mentioning blocks from the stored rule and votes."""
@@ -556,7 +577,7 @@ def approval_message(
         buttons = [button for button in buttons if button["action_id"] != "approve"]
     if ordinary:
         blocks, headline, who, consequence, review = call_blocks(
-            request, api_key_name, requester
+            request, api_key_name, requester, show_content=show_content
         )
         buttons[-1]["text"] = plain("Open case")
         if active and note:
@@ -810,6 +831,14 @@ async def deliver_approval(
         if request.api_key_id and not request.managed_agent_name
         else None
     )
+    # A legacy receipt or a hidden first post must never expand on an edit.
+    direct = actor is not None
+    enabled = content_settings(account)["direct_messages" if direct else "channels"]
+    show_content = (
+        not row.provider_message_id or payload.get("show_content") is True
+    ) and content_allowed(db, account, request, direct=direct, actor=actor)
+    if show_content:
+        payload["show_content"] = True
     message, pending = approval_message(
         request,
         row.id,
@@ -818,6 +847,7 @@ async def deliver_approval(
         frozen=frozen,
         recipient_voted=recipient_voted,
         linked=actor is not None,
+        show_content=show_content,
         requester=slack_requester(db, request, actor),
         api_key_name=api_key.name if api_key else None,
     )
@@ -826,6 +856,7 @@ async def deliver_approval(
         pending
         and payload.get("personal_approval")
         and actor is not None
+        and not enabled
         and policy_review(request)
         and can_receive_original(db, actor, request)
     ):
@@ -1065,6 +1096,16 @@ def handle_interaction(
             text="This request is closed or you are not an eligible approver.",
         )
         return {}
+    show_content = False
+    if row.payload.get("show_content") is True:
+        account = crud_account.get(db, id=connection.account_id)
+        if account and content_allowed(
+            db, account, request, direct=bool(row.payload.get("actor_id")), actor=actor
+        ):
+            ChatBroker(db, connection, user_id, None).authorize_resource(
+                "approval_request", str(request_id), "view_approvals"
+            )
+            show_content = True
     requester = slack_requester(
         db, request, actor if row.payload.get("actor_id") else None
     )
@@ -1101,7 +1142,9 @@ def handle_interaction(
         if not ordinary_call(request):
             raise ChatProviderError("Invalid Slack action")
         if not submission and (
-            required or action == "review" or call_blocks(request, name, requester)[-1]
+            required
+            or action == "review"
+            or call_blocks(request, name, requester, show_content=show_content)[-1]
         ):
             background.add_task(
                 _interaction_response,
@@ -1109,12 +1152,16 @@ def handle_interaction(
                 "views.open",
                 trigger_id=event,
                 view=review_modal(
-                    request, _shown_ref(receipt, request), name, requester
+                    request,
+                    _shown_ref(receipt, request),
+                    name,
+                    requester,
+                    show_content=show_content,
                 ),
             )
             return {}
         if submission and "submit" not in review_modal(
-            request, str(receipt), name, requester
+            request, str(receipt), name, requester, show_content=show_content
         ):
             raise ChatProviderError("Invalid Slack action")
     elif not submission and action in {"decline", "answer"} and (not note or required):
@@ -1170,6 +1217,7 @@ def handle_interaction(
                     requester=requester,
                     api_key_name=name,
                     pressed=progress,
+                    show_content=show_content,
                 )
             else:
                 status = "Approving..." if action == "approve" else "Declining..."

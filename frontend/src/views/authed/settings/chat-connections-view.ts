@@ -7,6 +7,7 @@ import {
 } from '../../../console-session';
 import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
 import '@shoelace-style/shoelace/dist/components/checkbox/checkbox.js';
+import '@shoelace-style/shoelace/dist/components/switch/switch.js';
 import { ApiError, getUserProfile } from '../../../api';
 import { settingsPager, settingsRows } from './settings-list';
 import { settingsBadge, settingsStyles } from './settings-sections';
@@ -44,6 +45,8 @@ import {
   type SlackPreview,
   testSlackDelivery,
   listChatConnections,
+  setApprovalContent,
+  type ApprovalContent,
   linkCommand,
   listChatDeliveries,
   setChatConnectionEnabled,
@@ -135,6 +138,7 @@ export class ChatConnectionsView extends LitElement {
   @state() private targetAgent = '';
   @state() private connections: ChatConnection[] = [];
   @state() private canManage = false;
+  @state() private approvalContent?: ApprovalContent | null;
   @state() private loading = true;
   @state() private busy = false;
   @state() private error = '';
@@ -166,13 +170,14 @@ export class ChatConnectionsView extends LitElement {
     this.directory?.disconnect();
     this.directory = settingsPager<
       ChatConnection,
-      { connections: ChatConnection[]; can_manage: boolean }
+      Awaited<ReturnType<typeof listChatConnections>>
     >(session.cache, {
       resource: 'chat',
       path: '/chat/connections',
       filters: { q: this.search.trim() },
       project: (data) => {
         this.canManage = data.can_manage;
+        this.approvalContent = data.approval_content;
         if (this.canManage && this.connectSlack) this.showForm = true;
         if (!this.canManage) {
           this.choiceRequest++;
@@ -259,6 +264,7 @@ export class ChatConnectionsView extends LitElement {
     this.loadingAgents = this.moreAgents = this.choicesReady = false;
     clearTimeout(this.statusTimer);
     this.canManage = false;
+    this.approvalContent = undefined;
     this.busy = false;
     this.showForm = false;
     this.error = '';
@@ -321,6 +327,7 @@ export class ChatConnectionsView extends LitElement {
           ) {
             this.updateConnections(result.connections);
             this.canManage = result.can_manage;
+            this.approvalContent = result.approval_content;
             if (this.canManage && this.connectSlack) this.showForm = true;
           }
         }
@@ -359,6 +366,7 @@ export class ChatConnectionsView extends LitElement {
       if (!this.isConnected || generation !== this.generation) return;
       this.updateConnections(result.connections);
       this.canManage = result.can_manage;
+      this.approvalContent = result.approval_content;
       if (this.canManage && this.connectSlack) this.showForm = true;
       this.scheduleStatusRefresh();
       if (this.canManage) {
@@ -1154,6 +1162,43 @@ export class ChatConnectionsView extends LitElement {
       )} `;
   }
 
+  private renderApprovalContent() {
+    const choices = this.approvalContent;
+    if (!choices) return nothing;
+    const toggle = (key: keyof ApprovalContent, label: string) => html`
+      <sl-switch
+        .checked=${choices[key]}
+        ?disabled=${this.busy}
+        @sl-change=${(event: Event) => {
+          const control = event.target as HTMLInputElement;
+          const enabled = control.checked;
+          control.checked = choices[key];
+          const generation = this.generation;
+          void this.act(async () => {
+            const saved = await setApprovalContent(key, enabled);
+            if (generation === this.generation) this.approvalContent = saved;
+          });
+        }}
+        >${label}</sl-switch
+      >
+    `;
+    return html`<section
+      class="approval-content"
+      aria-labelledby="content-heading"
+    >
+      <h2 id="content-heading">Request text in chat approvals</h2>
+      <p>
+        Show the message, body or code in approval notifications for this
+        account. Your chat provider stores this text. Everyone in a channel can
+        read it.
+      </p>
+      <div class="actions">
+        ${toggle('direct_messages', 'Direct messages')}
+        ${toggle('channels', 'Channels')}
+      </div>
+    </section>`;
+  }
+
   render() {
     return html`${this.renderOffer()}<view-header
         headerText=${isNewConsole() ? 'Chat' : 'Chat connections'}
@@ -1216,6 +1261,7 @@ export class ChatConnectionsView extends LitElement {
                   >
                 </p>`
         }
+        ${this.renderApprovalContent()}
         ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}
         ${
           isNewConsole()
@@ -1258,6 +1304,23 @@ export class ChatConnectionsView extends LitElement {
       }
       a {
         color: var(--sl-color-primary-700);
+      }
+      .approval-content {
+        margin-block: 1.25rem;
+        padding: 1rem;
+        border: 1px solid var(--sl-color-neutral-300);
+        border-radius: var(--sl-border-radius-medium);
+      }
+      .approval-content h2 {
+        font-size: 1rem;
+        margin: 0;
+      }
+      .approval-content p {
+        margin: 0.5rem 0 1rem;
+      }
+      .approval-content .actions {
+        gap: 1.5rem;
+        flex-wrap: wrap;
       }
       sl-skeleton[slot='main-column'] {
         min-width: 7rem;
