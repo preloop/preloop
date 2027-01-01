@@ -447,6 +447,8 @@
   query_missing_content_api_v1_agents_extension_content_missing_post
 - R GET /api/v1/agents/extension-risk
   read_risk_overview_api_v1_agents_extension_risk_get plain
+- R POST /api/v1/agents/extension-risk/inventory
+  preview_inventory_risk_api_v1_agents_extension_risk_inventory_post closed
 - P POST /api/v1/agents/extension-risk/checks
   start_risk_checks_api_v1_agents_extension_risk_checks_post
 - R GET /api/v1/agents/extension-decisions

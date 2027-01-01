@@ -11,6 +11,21 @@ the console under **Agents > Not yet governed**. A manual `agents discover`
 reports only when asked to. CLI onboarding includes the report by default.
 An installed resident runner reports on its own schedule.
 
+## Check the skills on your computer
+
+1. Update the Preloop CLI and run `preloop agents discover --report --project .`
+   in your project. Keep extension content collection on for the text you want checked.
+2. Open **Agents → Extensions**. Choose **Check inventory for risks** for the
+   entire account, or select rows and choose **Check selected for risks**.
+   In New, use **More → Select definitions** to show the checkboxes.
+3. Choose a model, read the estimated cost and press **Confirm and check**.
+   Start with **High risk → Show quoted lines**. Use **Partly checked** and
+   **Not checked** to find missing text or broken links.
+
+![Example model, cost estimate, confirmation button and quoted finding](../assets/illustrations/skill-risk-check.svg)
+
+[How the risk check works](#risk-check)
+
 ## Reporting during onboarding
 
 During onboarding and OAuth sync, the CLI sends the provider account email and plan name when those labels are available with a local subscription login. An environment-only token carries no device labels.
@@ -821,6 +836,7 @@ Each v4 extension can carry one optional `details` object:
 | Field | Source |
 | --- | --- |
 | `name`, `description` | Skill `SKILL.md` YAML front matter; command front matter supplies its description; plugin manifests supply their description, and since schema 5 a plugin without one uses its marketplace listing's. Bodies and READMEs are never used as description fallbacks; they reach the server only through the content pass and its opt-outs. |
+| `skill_origin`, `read_problem` | Fixed labels for the skill folder or the reason a link could not be followed. The target path stays on the device. Older collectors omit them. |
 | `description_withheld` | True when the privacy filter removes the description. |
 | `invocation` | Generated from the harness, skill or command name and invocation controls; hook records name the event. |
 | `script_count` | Number of regular files in a skill's `scripts/` and `bin/` directories, recursively. Schema 5 plugins: hook commands that run a file by path. |
@@ -952,18 +968,19 @@ loops, is not followed and
 contributes `<relative path>\0symlink\n`: the pin covers the link's name but
 not where it points, and the scan reports `extension_symlink`.
 
-A skill directory or command file that is itself a link, as when a skill is
-linked from a kit such as `~/kit` into `~/.claude/skills`, may point anywhere in
-the home (for a user skill) or the project (for a project skill), except into a
-hidden top-level directory such as `~/.ssh`. Inside the agent's own directory
-only its `skills`, `commands` and `agents` directories qualify, never the
-directory itself, which holds its credentials. It is
-read there, read-only, hashed like a copied skill, and `preloop agents
-extensions` names its origin (`Note: skill review-guide is linked from
-~/kit/review-guide`). Links inside it are followed only within its own tree. An
-entry link that leads anywhere else is listed under its name with content hash
-status `unreadable` and no text. Only that extension is incomplete; the scan
-is not marked partial for it.
+A linked skill or command can come from a visible kit directory in the same
+home or project and on the same filesystem. Skill links can also point into
+`.agents/skills` ([Skills CLI](https://github.com/vercel-labs/skills/blob/main/docs/agents.md)
+and [Codex](https://developers.openai.com/codex/skills/)), `.agent/skills`
+([OpenSkills](https://github.com/numman-ali/openskills)), `.claude/skills`,
+`.codex/skills` or `.cursor/skills`. The agent's own extension directories
+and Claude Code's existing `.claude/shared` location still work. Other hidden
+locations, including `.ssh`, `.aws` and `.config`, remain outside the scan.
+
+A linked skill hashes like a copy. Run `preloop agents extensions --project .`
+to see the local origin or the reason a link was skipped. Links inside an
+external kit skill must stay inside that skill. A refused entry stays listed
+as `unreadable` without text.
 
 Entries are sorted by path as raw bytes, concatenated, and hashed: `sha256:<lowercase hex>`. Changing
 one byte of any file or renaming a file changes the hash; directory listing order
@@ -1398,19 +1415,20 @@ remote resource or draw over the console.
 
 ### Risk check
 
-A model of your account can read this stored text and point out risks in the
-Inbox: data sent to another host, secrets read, downloaded or hidden code,
-changed agent settings, instructions hidden from you and destructive commands.
-It is off until a person starts it.
+A model can flag unexpected data transfers, access to secrets, downloaded or
+hidden code, changes to agent settings and destructive commands. You can check
+installed extensions even when the Inbox is empty.
 
-- **What is sent.** The stored text, after the redaction above, of new
-  extensions and of changed ones with the lines that changed. It goes to the
-  account's default model, or to the one chosen in **Settings > Account > Risk
-  check of extensions**, and to nobody else.
-- **When.** Once per version, when a person presses **Check** in the Inbox.
-  The Inbox names the model, the number of items and the estimated
-  cost. People who can manage
-  both policies and agents can also turn on checks of new changes.
+On confirmation, Preloop sends extension names, stored redacted text and
+available changes to the chosen model provider. A hosted model uses your plan’s
+allowance. If a dollar price is unavailable, the estimate shows tokens only.
+The choice applies to this check. Shared copies appear under each agent and
+count once per version. MCP servers report metadata only.
+
+The Inbox still uses the model in **Settings → Account → Risk check of
+extensions** or the account default. People who manage both policies and
+agents can turn on automatic checks of new changes there.
+
 - **What it means.** The check advises. A person approves or denies. "No risk
   found" names the model and says nothing more: a model can miss a risk. Text
   that was withheld, redacted, too long or not verified is shown as partly

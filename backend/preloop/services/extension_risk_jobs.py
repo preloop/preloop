@@ -10,6 +10,8 @@ Log lines hold ids and fixed reason words, never text, names or findings.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import os
 import queue
@@ -17,7 +19,7 @@ import secrets
 import threading
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, Callable, Mapping, Optional, Sequence
+from typing import AbstractSet, Any, Callable, Mapping, Optional, Sequence
 from uuid import UUID
 
 from sqlalchemy.orm import Session
@@ -31,11 +33,25 @@ from preloop.models.crud import (
     crud_extension_risk_check,
     crud_user,
 )
-from preloop.models.crud.extension_risk_check import PARALLEL, Target
+from preloop.models.crud.extension_risk_check import PARALLEL, Key, Target
 from preloop.models.db.session import get_db_session
+from preloop.schemas.extension_risk import (
+    RiskEntry,
+    RiskEstimate,
+    RiskInventory,
+    RiskKey,
+)
+from preloop.services.model_gateway_budget import is_built_in_hosted_model
 from preloop.services import extension_risk as risk
 from preloop.services import runtime_session_summary as calls
 from preloop.services.kill_switch import gateway_halted
+from preloop.services.built_in_models import (
+    built_in_models_enabled,
+    is_available_built_in_model,
+)
+from preloop.services.hosted_spend_guard import hosted_model_selectable
+from preloop.services.pricing_overrides import resolve_pricing_overrides_bulk
+from preloop.plugins.account_hooks import VISIBLE_AI_MODEL, filter_viewable
 from preloop.services.model_gateway_auth import (
     NO_BEARER_TOKEN,
     ModelGatewayAuthContext,
@@ -146,6 +162,123 @@ def resolve_model(db: Session, account: models.Account) -> RiskModel:
 
 
 # --- What waits and what it costs -------------------------------------------
+
+
+def manual_models(db: Session, user: models.User) -> list[models.AIModel]:
+    """Apply directory visibility and tariff checks to server-side models."""
+    candidates = usable_models(db, user.account_id)
+    visible = filter_viewable(
+        db,
+        user,
+        VISIBLE_AI_MODEL,
+        [m for m in candidates if m.account_id == user.account_id],
+    )
+    if built_in_models_enabled():
+        visible.extend(m for m in candidates if is_available_built_in_model(m))
+    return [
+        m for m in visible if hosted_model_selectable(m) and not m.credentials_rejected
+    ]
+
+
+def destination(model: models.AIModel) -> str:
+    """Bind consent to one provider and model, even if the default changes."""
+    route = [
+        str(model.id),
+        model.name,
+        model.provider_name,
+        model.model_identifier,
+        model.api_endpoint,
+        str(model.credentials_secret_id),
+    ]
+    return hashlib.sha256(json.dumps(route).encode()).hexdigest()
+
+
+def inventory_plan(
+    db: Session,
+    account: models.Account,
+    user: models.User,
+    *,
+    selection: AbstractSet[Key] | None = None,
+    only: AbstractSet[Key] | None = None,
+) -> RiskInventory:
+    """Price the selected present versions without decrypting or sending text.
+
+    Args:
+        db: Active session.
+        account: Owner of the reports and model bindings.
+        user: Person choosing the model.
+        selection: Inventory identities to preview, or all present identities.
+        only: Exact version keys from a confirmation. Never add new reports.
+    """
+    entries = []
+    pending: dict[Key, tuple[str, int]] = {}
+    for entry in crud_extension_risk_check.inventory(db, account_id=account.id):
+        identity = (entry["agent_kind"], entry["extension_kind"], entry["extension_id"])
+        if selection is not None and identity not in selection:
+            continue
+        key = (identity[1], entry["content_hash"], entry["baseline_hash"])
+        if only is not None and key not in only:
+            continue
+        stored = entry.pop("stored_bytes")
+        text_id = entry.pop("text_id")
+        entries.append(RiskEntry(**entry))
+        if not entry["problem"] and entry["check"]["status"] in ("unchecked", "failed"):
+            pending[key] = (str(text_id), stored)
+
+    sizes = [risk.estimate_tokens(size) for _, size in pending.values()]
+    read = sum(size[0] for size in sizes)
+    written = sum(size[1] for size in sizes)
+    options = []
+    batch = json.dumps(sorted(pending.items()))
+    candidates = manual_models(db, user)
+    prices = resolve_pricing_overrides_bulk(
+        db, account_id=account.id, ai_models=candidates
+    )
+    for model in candidates:
+        override = prices.get(str(model.id))
+        cost = (
+            estimate_ai_model_usage_cost(
+                model,
+                prompt_tokens=read,
+                completion_tokens=written,
+                pricing_override=override.to_pricing_dict() if override else None,
+                total_tokens=read + written,
+            )
+            if pending
+            else 0.0
+        )
+        confirmation = hashlib.sha256(
+            f"{account.id}:{destination(model)}:{batch}:{cost}".encode()
+        ).hexdigest()
+        options.append(
+            RiskEstimate(
+                id=model.id,
+                name=model.name,
+                provider_name=model.provider_name,
+                included_model=is_built_in_hosted_model(model),
+                cost_usd=cost,
+                confirmation=confirmation,
+            )
+        )
+    chosen = resolve_model(db, account).model
+    return RiskInventory(
+        entries=entries,
+        items=[
+            RiskKey.model_validate(
+                {
+                    "extension_kind": kind,
+                    "content_hash": digest,
+                    "baseline_hash": base or None,
+                }
+            )
+            for kind, digest, base in sorted(pending)
+        ],
+        models=options,
+        model_id=chosen.id if chosen in candidates and chosen is not None else None,
+        input_tokens=read,
+        output_tokens=written,
+        problem=risk.reason_text("halted") if gateway_halted(db, account.id) else None,
+    )
 
 
 def overview(db: Session, account: models.Account) -> dict[str, Any]:
@@ -467,7 +600,19 @@ def check_item(
         raise CheckFailedError("not_allowed")
     if gateway_halted(db, account.id):
         raise CheckFailedError("halted")
-    model = resolve_model(db, account).model
+    if row.destination:
+        model = next(
+            (
+                candidate
+                for candidate in manual_models(db, user)
+                if destination(candidate) == row.destination
+            ),
+            None,
+        )
+        if model is None:
+            raise CheckFailedError("model_changed")
+    else:
+        model = resolve_model(db, account).model
     if model is None:
         raise CheckFailedError(calls.REASON_NO_DEFAULT_MODEL)
     item = _load(db, row)
@@ -625,6 +770,7 @@ def request_checks(
     user: models.User,
     *,
     only: Optional[Sequence[tuple[str, str, str]]] = None,
+    model: models.AIModel | None = None,
 ) -> int:
     """Queue every unchecked item, or the named ones, for a person. No commit.
 
@@ -633,6 +779,7 @@ def request_checks(
         account: Owning account.
         user: Who pressed. The calls run and are metered as this person.
         only: Keys to check instead of all waiting items.
+        model: Destination shown at confirmation.
 
     Returns:
         How many checks were queued.
@@ -647,4 +794,5 @@ def request_checks(
         targets=targets,
         user_id=user.id,
         retry_failed=True,
+        destination=destination(model) if model else None,
     )

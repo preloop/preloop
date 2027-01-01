@@ -592,17 +592,29 @@ func writeExtensionScanNotes(w io.Writer, groups []extensionGroup) error {
 	for _, group := range groups {
 		notes := append([]string{}, group.scanNotes...)
 		for _, ext := range group.extensions {
-			if ext.Local == nil || ext.Local.LinkOrigin == "" {
+			name := ext.Kind + " " + ext.ID
+			if ext.Local != nil && ext.Local.LinkRefused != "" {
+				why := map[string]string{
+					linkOutsideRoot: "outside the allowed extension locations. Move the target into a visible folder under this home or project and relink it.",
+					linkDangling:    "target missing or inaccessible. Repair the link and check permissions.",
+					linkOtherDevice: "target on another device. Copy it onto this filesystem.",
+					linkLoop:        "too many links. Remove the loop or link directly.",
+				}
+				notes = append(notes, fmt.Sprintf("%s links to %s, not read: %s", name, ext.Local.LinkOrigin, why[ext.Local.LinkRefused]))
 				continue
 			}
-			if ext.Local.LinkRefused != "" {
-				notes = append(notes, fmt.Sprintf("%s %s links to %s, outside the home and project: not read", ext.Kind, ext.ID, ext.Local.LinkOrigin))
-			} else {
-				notes = append(notes, fmt.Sprintf("%s %s is linked from %s", ext.Kind, ext.ID, ext.Local.LinkOrigin))
+			if ext.Local != nil && ext.Local.LinkOrigin != "" {
+				notes = append(notes, name+" is linked from "+ext.Local.LinkOrigin)
+			}
+			switch ext.HashStatus {
+			case contentHashUnreadable:
+				notes = append(notes, name+" could not be read. Check the installation and file permissions, then rescan.")
+			case contentHashTooLarge:
+				notes = append(notes, name+" exceeds scan limits. Remove unnecessary files or reduce directory depth, then rescan.")
 			}
 		}
 		for _, note := range notes {
-			if _, err := fmt.Fprintln(w, "Note: "+note); err != nil {
+			if _, err := fmt.Fprintln(w, "Note: "+extensionDisplayText(note)); err != nil {
 				return err
 			}
 		}

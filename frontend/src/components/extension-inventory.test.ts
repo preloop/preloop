@@ -87,6 +87,40 @@ async function mount(
 }
 
 describe('extension inventory', () => {
+  it('shows the reason and restricts a risk check to the checked identities', async () => {
+    const page = aggregatePage();
+    const row = page.items[0];
+    Object.assign(row, {
+      details: { read_problem: 'dangling' },
+      content_hashes: [
+        {
+          content_hash: null,
+          status: 'unreadable',
+          device_count: 1,
+          pinned: false,
+        },
+      ],
+    });
+    const el = await mount({ manage: true, page });
+    expect(textOf(el)).to.contain('Repair the link');
+    const root = el.shadowRoot!;
+    root.querySelector<HTMLInputElement>('.bulk input')!.click();
+    await el.updateComplete;
+    const panel = root.querySelector('inventory-risk-check')!;
+    expect(panel.shadowRoot!.textContent).to.contain(
+      'Check selected for risks'
+    );
+    expect(
+      (panel as HTMLElement & { selection: unknown[] }).selection
+    ).to.deep.equal([
+      {
+        agent_kind: row.agent_kind,
+        extension_kind: row.extension_kind,
+        extension_id: row.extension_id,
+      },
+    ]);
+  });
+
   it('opens the exact profile and project from a finding beyond the first page', async () => {
     const row = { ...installed, content_hash: 'sha256:' + 'd'.repeat(64) };
     const finding = {

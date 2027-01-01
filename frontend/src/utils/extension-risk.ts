@@ -62,7 +62,12 @@ const by = (check: RiskCheck): string => check.model || 'the model';
 export function riskLine(
   row: InboxRow
 ): { tone: RiskTone; text: string; verdict?: string } | undefined {
-  const check = checkOf(row);
+  return checkLine(checkOf(row));
+}
+
+export function checkLine(
+  check?: RiskCheck
+): { tone: RiskTone; text: string; verdict?: string } | undefined {
   if (!check || check.status === 'unchecked') return undefined;
   if (check.status === 'waiting' || check.status === 'running')
     return {
@@ -99,11 +104,21 @@ const dollars = new Intl.NumberFormat(undefined, {
 });
 
 /** What checking everything that is left costs, as far as it is known. */
-export function costWords(overview: RiskOverview): string {
+export function costWords(
+  overview: Pick<
+    RiskOverview,
+    'input_tokens' | 'output_tokens' | 'cost_usd' | 'included_model'
+  >
+): string {
   const tokens = overview.input_tokens + overview.output_tokens;
   const size = `About ${Number(tokens.toPrecision(2)).toLocaleString()} tokens`;
-  if (overview.included_model)
-    return `${size}, from your plan’s model allowance`;
-  if (overview.cost_usd === null) return `${size}, price not known`;
-  return `${size}, ${overview.cost_usd < 0.01 ? 'less than $0.01' : `about ${dollars.format(overview.cost_usd)}`}`;
+  const cost =
+    overview.cost_usd === null
+      ? 'price not known'
+      : overview.cost_usd === 0
+        ? '$0.00'
+        : overview.cost_usd < 0.01
+          ? 'less than $0.01'
+          : `about ${dollars.format(overview.cost_usd)}`;
+  return `${size}, ${cost}${overview.included_model ? ' from your plan’s model allowance' : ''}`;
 }

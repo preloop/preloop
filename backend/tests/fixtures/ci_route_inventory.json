@@ -695,6 +695,7 @@
   "POST /api/v1/agents/extension-content": "deny",
   "POST /api/v1/agents/extension-content/missing": "deny",
   "POST /api/v1/agents/extension-risk/checks": "deny",
+  "POST /api/v1/agents/extension-risk/inventory": "deny",
   "POST /api/v1/agents/extension-policy/status": "deny",
   "POST /api/v1/agents/extension-policy/{agent_kind}/deliveries": "deny",
   "POST /api/v1/agents/extract-name": "deny",
