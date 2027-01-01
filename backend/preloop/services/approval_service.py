@@ -5248,11 +5248,11 @@ class ApprovalService:
         ) -> tuple[str | None, Excerpt | None]:
             """Resolve email and any opted-in excerpt using current account state."""
             user = crud_user.get(db, id=user_id)
-            if not user or not user.email:
+            if not user or not user.email or not user.is_active:
                 return None, None
             if not review:
                 return user.email, None
-            if not user.is_active or user.account_id != approval_request.account_id:
+            if user.account_id != approval_request.account_id:
                 return None, None
             account = crud_account.get(db, id=user.account_id)
             if (
@@ -5338,7 +5338,9 @@ class ApprovalService:
                 await self._end_read_transaction()
 
                 if not email_address:
-                    logger.warning(f"User {user_id} not found or has no email")
+                    logger.warning(
+                        f"User {user_id} not found, deactivated or has no email"
+                    )
                     failed_count += 1
                     continue
 
@@ -5560,6 +5562,9 @@ class ApprovalService:
                 ios_tokens_list = []
                 android_tokens_list = []
                 for user_id in approver_user_ids:
+                    approver = crud_user.get(sync_db, id=user_id)
+                    if approver is None or not approver.is_active:
+                        continue
                     prefs = notification_preferences.get_by_user(sync_db, user_id)
                     if not prefs or not prefs.enable_mobile_push:
                         continue
