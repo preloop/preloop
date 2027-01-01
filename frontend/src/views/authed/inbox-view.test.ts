@@ -1243,7 +1243,8 @@ describe('Inbox, the routed queue', () => {
         expect(root(view).querySelector('.body inbox-decision')).to.equal(null);
       });
 
-      it('uses the row’s Review action for A and waits for another move', async () => {
+      it('opens a request that needs reading on A and approves it on the next A', async () => {
+        setUndoWindowForTest(5000);
         pages = () =>
           json({
             items: [
@@ -1257,8 +1258,35 @@ describe('Inbox, the routed queue', () => {
         await key(view, 'j');
         await key(view, 'a', root(view).activeElement!);
         await waitUntil(() => root(view).querySelector('.body inbox-decision'));
+        const undo = () =>
+          root(view)
+            .querySelector('.body inbox-decision')!
+            .shadowRoot!.querySelector<HTMLElement>('[data-undo]');
+        // A quick second press is not an answer to what just opened.
+        await key(view, 'a', root(view).activeElement!);
+        expect(undo()).to.equal(null);
+        await new Promise((resolve) => setTimeout(resolve, 700));
+        await key(view, 'a', root(view).activeElement!);
+        await waitUntil(undo);
+        expect(votes()).to.have.length(0);
+        undo()!.click();
+        await waitUntil(() => !undo());
+        expect(votes()).to.have.length(0);
+      });
+
+      it('J takes the request that got the focus after a decision', async () => {
+        const view = await open();
+        await key(view, 'j');
+        expect(at(view)).to.equal('approval:req-1');
+        await view['focusAfter']('approval:req-1');
+        expect(at(view)).to.equal('approval:req-2');
         await key(view, 'a', root(view).activeElement!);
         expect(votes()).to.have.length(0);
+        await key(view, 'j', root(view).activeElement!);
+        expect(at(view)).to.equal('approval:req-2');
+        // Once taken, J moves on again.
+        await key(view, 'j', root(view).activeElement!);
+        expect(at(view)).not.to.equal('approval:req-2');
       });
 
       it('ignores a held key and modifiers, and offers Undo on a deliberate approval', async () => {

@@ -384,11 +384,19 @@ export class ApprovalView extends AuthedElement {
     )
       return;
     const target = event.composedPath()[0];
-    if (target !== this && target !== document.body && target !== document)
-      return;
     const key = event.key.toLowerCase();
+    const moves = ['j', 'k', 'arrowup', 'arrowdown'].includes(key);
+    // A case opens with the focus on its title, so a move may start there.
+    const onTitle = target instanceof HTMLElement && target.matches('h1');
+    if (
+      target !== this &&
+      target !== document.body &&
+      target !== document &&
+      !(moves && onTitle)
+    )
+      return;
     if (event.key.length === 1 && !letterKeysOn()) return;
-    if (['j', 'k', 'arrowup', 'arrowdown'].includes(key)) {
+    if (moves) {
       if (key.length === 1) event.preventDefault();
       this.decisionKeys.choose(this, this.requestId);
       return;

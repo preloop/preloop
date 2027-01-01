@@ -422,6 +422,9 @@ function callReview(rows: readonly InboxRow[]): unknown {
   });
 }
 
+/** After A opened a request, a second A sooner than this is not an answer. */
+const KEY_REVIEW_MS = 600;
+
 /** A held call this person may decide now. Questions need an answer instead. */
 function canDecideByKey(row: InboxRow): boolean {
   return (
@@ -2956,6 +2959,13 @@ export class InboxView extends LitElement {
 
   /** The row a person was on last, for a key pressed when nothing has focus. */
   private keyRow?: string;
+  /** The row A is opening for reading, until that row has opened. */
+  private keyReview?: string;
+  /** When A last opened a row: the next A decides only after a pause. */
+  private keyReviewedAt = -Infinity;
+  /** The row that took the focus by itself after a decision. */
+  private landedOn?: string;
+
   /** The letters can be turned off next to where they are listed. */
   @state() private letterKeys = letterKeysOn();
 
@@ -3011,9 +3021,11 @@ export class InboxView extends LitElement {
       mine.find((node) => node.localName === 'article')?.dataset.id ??
       this.keyRow;
     const index = rows.findIndex((row) => row.id === id);
+    this.keyReview = undefined;
     if (key === 'a' || key === 'd') {
       const row = rows[index];
       if (
+        performance.now() - this.keyReviewedAt < KEY_REVIEW_MS ||
         !focused ||
         !row ||
         this.sending.has(row.id) ||
@@ -3029,12 +3041,19 @@ export class InboxView extends LitElement {
       const decision = article?.querySelector<InboxDecision>('inbox-decision');
       if (!decision || decision.row?.id !== row.id) return;
       if (key === 'd') void decision.askReason();
-      else void decision.decide(true);
+      else {
+        this.keyReview = row.id;
+        void decision.decide(true);
+      }
       return;
     }
     if (arrow || key === 'j' || key === 'k') {
       if (this.decisionKeys.blocked(event)) return;
-      const step = key === 'j' || key === 'ArrowDown' ? 1 : -1;
+      // After a decision the next request already has the focus. The first J
+      // takes it instead of passing over it.
+      const landed =
+        key === 'j' && focused && !!id && this.landedOn === id && index >= 0;
+      const step = landed ? 0 : key === 'j' || key === 'ArrowDown' ? 1 : -1;
       const next = rows[index < 0 ? 0 : index + step];
       if (!next) return;
       event.preventDefault();
@@ -3052,6 +3071,7 @@ export class InboxView extends LitElement {
   /** Focus a row, and mount it first when it is outside the drawn window. */
   private async focusRow(id: string, deliberate = false): Promise<boolean> {
     this.decisionKeys.clear();
+    this.landedOn = undefined;
     const find = (): HTMLElement | null =>
       this.renderRoot.querySelector<HTMLElement>(
         `article[data-id="${CSS.escape(id)}"] .row`
@@ -3101,7 +3121,10 @@ export class InboxView extends LitElement {
     await this.dialogClosed();
     if (!this.isConnected || (waited && !this.focusNowhere())) return;
     const next = neighbour ?? this.neighbour(id);
-    if (next && (await this.focusRow(next.id))) return;
+    if (next && (await this.focusRow(next.id))) {
+      this.landedOn = next.id;
+      return;
+    }
     this.renderRoot
       .querySelector<HTMLElement>('h1')
       ?.focus({ preventScroll: true });
@@ -4037,7 +4060,9 @@ export class InboxView extends LitElement {
         .movedAt=${this.movedAt}
         @inbox-review=${(event: CustomEvent<{ reason?: boolean } | null>) => {
           event.preventDefault();
-          void this.openRow(row, event.detail?.reason);
+          if (this.keyReview === row.id && !event.detail?.reason)
+            void this.reviewByKey(row);
+          else void this.openRow(row, event.detail?.reason);
         }}
       ></inbox-decision>`;
     const answerable =
@@ -4208,6 +4233,17 @@ export class InboxView extends LitElement {
     return row.kind === 'discoveries' && row.state === 'waiting'
       ? evidenceOf(row).group
       : undefined;
+  }
+
+  /** Open a request that A may not approve unread. The next A decides it. */
+  private async reviewByKey(row: InboxRow): Promise<void> {
+    this.keyReview = undefined;
+    this.keyReviewedAt = performance.now();
+    await this.openRow(row);
+    const button = this.renderRoot.querySelector<HTMLElement>(
+      `article[data-id="${CSS.escape(row.id)}"] .row`
+    );
+    if (button?.matches(':focus')) this.decisionKeys.choose(button, row.id);
   }
 
   /** Open a row from its button and go to the first thing to read or do. */
