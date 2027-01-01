@@ -21,6 +21,8 @@ export function readAdvice(problem: string): string {
       return 'Only MCP server metadata is collected. Review its settings locally.';
     case 'no_text':
       return 'No text stored. Check content collection settings and report again.';
+    case 'builtin_plugin':
+      return 'This plugin is built into the agent and has no files to check.';
     case 'ok':
       return 'No hash reported. Update the CLI and report again.';
     default:

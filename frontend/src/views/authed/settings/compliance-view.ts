@@ -1384,8 +1384,8 @@ export class ComplianceView extends LitElement {
     return html`<section class="strip" aria-label="Summary">
       ${stat(
         'needs_decision',
-        'Needs a decision',
-        'Nobody approved or refused these yet',
+        'Unreviewed or unverified',
+        'Includes changed content and missing evidence',
         'stat-needs'
       )}
       ${stat(
@@ -2180,7 +2180,9 @@ export class ComplianceView extends LitElement {
                 ? 'success'
                 : item.verdict === 'not_allowed'
                   ? 'danger'
-                  : 'warning'
+                  : item.reason === 'unknown' || item.reason === 'undecided'
+                    ? 'neutral'
+                    : 'warning'
             }
             >${itemReasonLabel(item.reason)}</sl-badge
           >
@@ -2266,10 +2268,9 @@ export class ComplianceView extends LitElement {
       <h2 id="agent-types-title">Agent types</h2>
       <p class="meta">
         Decide which agent types are approved, and optionally which versions.
-        "Minimum version" refuses anything older; "Blocked versions" refuses
-        exact versions or a series such as <code>2.1.*</code>. An agent whose
-        device does not report a version needs a decision rather than being
-        refused. ${AGENT_POLICY_NOT_ENFORCED}
+        "Minimum version" refuses anything older. "Blocked versions" refuses
+        exact versions or a series such as <code>2.1.*</code>. A missing version
+        leaves the version check unverified. ${AGENT_POLICY_NOT_ENFORCED}
       </p>
       ${
         this.failed.includes('agents')

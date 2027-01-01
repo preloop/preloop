@@ -93,7 +93,7 @@ type Section<T> =
 type SectionKey =
   'teams' | 'devices' | 'runners' | 'agents' | 'sessions' | 'usage';
 
-/** What the person's devices report: devices, and extensions to decide. */
+/** What the person's devices report: devices and unreviewed or unverified extensions. */
 export interface PersonCompliance {
   devices: DiscoveryDevice[];
   pending: ExtensionAggregate[];
@@ -674,8 +674,8 @@ export class UserDetailView extends LitElement {
         </div>
         <div>
           <div class="card-title">
-            Needs a decision
-            <sl-badge class="chip" variant="warning" pill
+            Unreviewed or unverified
+            <sl-badge class="chip" variant="neutral" pill
               >${pending.length}</sl-badge
             >
           </div>
@@ -705,7 +705,9 @@ export class UserDetailView extends LitElement {
                       : nothing
                   }
                 </ul>`
-              : html`<p class="card-empty">Nothing waits for a decision.</p>`
+              : html`<p class="card-empty">
+                  No unreviewed, changed or unverified extensions.
+                </p>`
           }
         </div>
       </div>

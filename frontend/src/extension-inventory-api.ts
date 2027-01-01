@@ -248,7 +248,7 @@ export interface ExtensionFilters {
   person_id?: string;
   /** Only approvals from before Approve pinned content. */
   approval_mode?: 'legacy_any_version';
-  /** Only rows in this Compliance verdict, e.g. every state needing a decision. */
+  /** The needs_decision filter matches the actionable rows in the device counts. */
   verdict?: 'needs_decision' | 'not_allowed' | 'approved';
   cursor?: string;
 }
