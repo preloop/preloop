@@ -786,6 +786,47 @@ describe('ApprovalView', () => {
   }
 
   for (const modern of [true, false]) {
+    it(`shows partial requests before the warning (new console: ${modern})`, async () => {
+      setNewConsoleForTest(modern);
+      try {
+        const view = await renderRequest(
+          pendingRequest({
+            tool_name: 'execute',
+            tool_args: { code: "fetch('/graphql', {method:'POST'}); finish()" },
+            rule_context: {
+              code_inspection: {
+                complete: false,
+                requests: [
+                  { method: 'POST', path: '/graphql', resolved: true },
+                ],
+                reason: 'indirect or unknown function call on line 1',
+              },
+            },
+          })
+        );
+        const root = view.shadowRoot!;
+        const label = Array.from(root.querySelectorAll('h2')).find(
+          (h) => h.textContent?.trim() === 'Requests'
+        );
+        const section = label!.parentElement!;
+        const text = section.textContent!.replace(/\s+/g, ' ');
+        expect(text).to.contain('POST /graphql (counts as a write)');
+        expect(text).to.contain(
+          'Preloop could not work out every request in this code, so read it before approving.'
+        );
+        expect(text.indexOf('POST /graphql')).to.be.lessThan(
+          text.indexOf('Preloop could not')
+        );
+        const details = section.querySelector('details')!;
+        expect(details.open).to.equal(false);
+        expect(details.textContent).to.contain(
+          'unknown function call on line 1'
+        );
+      } finally {
+        resetConsolePreferencesForTest();
+      }
+    });
+
     it(`shows a failed note change after a vote (new console: ${modern})`, async () => {
       setNewConsoleForTest(modern);
       try {

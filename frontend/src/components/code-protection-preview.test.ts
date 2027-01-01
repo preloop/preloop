@@ -272,7 +272,11 @@ describe('upstream code protection preview', () => {
     await p.script(4);
     p.test();
     await waitUntil(() =>
-      p.text().includes('Could not read: computed call on line 4.')
+      p
+        .text()
+        .includes(
+          'Preloop could not work out every request in this code, so read it before approving.'
+        )
     );
     expect(p.text()).to.contain('unverified code');
     window.dispatchEvent(new CustomEvent('auth-change'));
@@ -290,8 +294,8 @@ describe('upstream code protection preview', () => {
     const p = await panel();
     await p.open();
     await p.select(0);
-    await p.edit('x'.repeat(8193));
-    expect(p.text()).to.contain('8,192');
+    await p.edit('x'.repeat(262145));
+    expect(p.text()).to.contain('262,144');
     expect(
       p.root.querySelector('sl-button')!.hasAttribute('disabled')
     ).to.equal(true);

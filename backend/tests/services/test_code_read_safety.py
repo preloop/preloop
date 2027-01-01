@@ -131,7 +131,12 @@ def test_reason_only_exposes_construct_and_line() -> None:
     assert result["reason"] == "computed call on line 4"
     shown = visible_inspection(result, source, source, CLOUDFLARE)
     assert shown and shown["reason"] == result["reason"]
-    assert result["reason"] in inspection_question("execute", shown)
+    summary = inspection_question("execute", shown)
+    assert result["reason"] not in summary
+    assert summary == (
+        "Allow execute? Found GET /zones. Preloop could not work out every request "
+        "in this code, so read it before approving."
+    )
     assert not visible_inspection(result, source, {"code": "hidden"}, CLOUDFLARE)
 
 

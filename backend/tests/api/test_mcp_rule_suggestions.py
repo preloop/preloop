@@ -1533,7 +1533,8 @@ def test_reviewed_script_preset_replaces_only_confirmed_blanket(
         ("execute", {"code": 'fetch("/items")'}, "allow"),
         ("execute", {"code": 'fetch("/items", {method:"DELETE"})'}, "require_approval"),
         ("execute", {"code": "fetch(destination, options)"}, "require_approval"),
-        ("execute", {"code": 'fetch("/items")' + " " * 8192}, "require_approval"),
+        ("execute", {"code": 'fetch("/items")' + " " * 8192}, "allow"),
+        ("execute", {"code": 'fetch("/items")' + " " * 262144}, "require_approval"),
         *((name, {}, "allow") for name in ("docs", "search", "whoami") if bulk),
     ]:
         outcome = evaluate_policy(

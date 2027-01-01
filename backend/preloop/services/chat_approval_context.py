@@ -364,17 +364,18 @@ def approval_context(
             rows.append(("Statements", shorten("\n".join(lines), 2900)))
             rows.extend(arguments)
         else:
-            lines = [
-                _display(f"{r['method']} {r['path']}") for r in inspection["requests"]
-            ]
-            requests = shorten("\n".join(lines), 2900)
-            if not inspection["complete"]:
-                reason = inspection.get("reason")
-                requests += (
-                    f"\nCould not read: {_display(reason)}."
-                    if reason
-                    else "\nThe code could not be fully read."
-                )
+            from preloop.services.code_call_profiles import (
+                INCOMPLETE_CODE,
+                request_label,
+            )
+
+            lines = [_display(request_label(r)) for r in inspection["requests"]]
+            # Reserve the warning even in Mattermost's 1,500-unit field.
+            warning = "" if inspection["complete"] else INCOMPLETE_CODE
+            limit = 1499 - len(warning) if warning else 2900
+            requests = shorten("\n".join(lines), limit)
+            if warning:
+                requests = f"{requests}\n{warning}" if requests else warning
             rows.append(("Requests", requests))
             rows.append(("Code", "hidden, open in Preloop"))
     else:

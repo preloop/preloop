@@ -94123,7 +94123,7 @@ components:
           title: Tool Id
         source:
           type: string
-          maxLength: 8192
+          maxLength: 262144
           minLength: 1
           title: Source
       additionalProperties: false
