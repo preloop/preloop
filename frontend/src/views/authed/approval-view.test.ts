@@ -1210,7 +1210,7 @@ describe('ApprovalView', () => {
       ).to.contain('Comment');
     });
 
-    it('decides nothing on a letter', async () => {
+    it('ignores decision letters without a deliberate choice', async () => {
       await renderRequest(pendingRequest());
       for (const key of ['a', 'd', 'A', 'D'])
         document.dispatchEvent(new KeyboardEvent('keydown', { key }));
@@ -1218,6 +1218,32 @@ describe('ApprovalView', () => {
       expect(decisionCall('approve')).to.equal(undefined);
       expect(decisionCall('decline')).to.equal(undefined);
       expect(document.querySelector('confirm-dialog')).to.equal(null);
+    });
+
+    it('keeps a held public keyboard approval bound to the original link on pagehide', async () => {
+      setUndoWindowForTest(5000);
+      const element = await renderRequest(pendingRequest());
+      const view = element as any;
+      view.publicOnly = true;
+      const previous = location.href;
+      try {
+        history.replaceState({}, '', '?token=first');
+        const pending = view.handleApprove(true);
+        await waitUntil(() => element.shadowRoot!.querySelector('[data-undo]'));
+        history.replaceState({}, '', '?token=second');
+        view.requestId = 'req-2';
+        window.dispatchEvent(new Event('pagehide'));
+        await pending;
+        const call = fetchStub
+          .getCalls()
+          .find((c) => String(c.args[0]).includes('/decide?'));
+        expect(String(call?.args[0])).to.include(
+          '/approval/req-1/decide?token=first'
+        );
+        expect((call?.args[1] as RequestInit).keepalive).to.equal(true);
+      } finally {
+        history.replaceState({}, '', previous);
+      }
     });
 
     it('sends an approval only after Undo was offered', async () => {

@@ -323,6 +323,7 @@ def test_decisions_filter_private_requests_before_processing(
         assert service.approve_request.await_args.args[0] == ordinary.id
         if bound:
             _act_as(app, peer)
+            service.approve_request.return_value = row
             response = client.post(f"{QUEUE}/{row.id}/approve", json={})
             assert response.status_code == 200
             assert service.approve_request.await_args.args[0] == row.id

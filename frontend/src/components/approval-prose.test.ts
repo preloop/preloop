@@ -30,6 +30,8 @@ describe('reading approval arguments', () => {
   });
 
   for (const source of [
+    '[unused]: https://example.com "hidden title"',
+    '[see][ref]\n\n[ref]: https://example.com',
     '<!-- private -->\nHello',
     '<strong>raw</strong>',
     '![alt](https://example.com/a)',
@@ -43,6 +45,26 @@ describe('reading approval arguments', () => {
       expect(body.querySelector('img, a')).to.equal(null);
     });
   }
+
+  it('bounds prose, checks the hidden tail and expands the complete source', async () => {
+    const body = '**Read** ' + 'word '.repeat(200) + '<!-- end -->';
+    const root = await read({ body });
+    const prose = root.querySelector<ApprovalProse>('approval-prose')!;
+    const content = prose.shadowRoot!;
+    expect(content.querySelector('.warning')).to.exist;
+    expect(content.querySelector('pre')!.textContent!.length).to.equal(601);
+    expect(content.textContent).not.to.include('end -->');
+    content.querySelector<HTMLButtonElement>('[aria-expanded]')!.click();
+    await prose.updateComplete;
+    expect(content.querySelector('pre')?.textContent).to.equal(body);
+    prose.limit = 0;
+    prose.source = body.replace('<!-- end -->', 'last word');
+    await prose.updateComplete;
+    expect(content.querySelector('[aria-expanded]')).to.equal(null);
+    expect(content.querySelector('.markdown-body')?.textContent).to.include(
+      'last word'
+    );
+  });
 
   it('leaves code, inspected, masked and flagged values in the source reader', async () => {
     const root = await read({

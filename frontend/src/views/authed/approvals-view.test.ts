@@ -1275,6 +1275,21 @@ describe('ApprovalsView', () => {
       ]);
     });
 
+    it('honors the live reason policy without reloading the page', async () => {
+      const element = await renderList([]);
+      const refresh = sinon.spy(element as any, 'refreshDecisionCausesSoon');
+      (element as any).handleWebSocketMessage({
+        type: 'approval_created',
+        approval_request_id: 'incoming',
+        tool_name: 'example_tool',
+        require_reason: true,
+        expires_at: inMinutes(1),
+      });
+      await element.updateComplete;
+      expect(rows(element)[0].querySelector('.row-approve')).to.equal(null);
+      expect(refresh.called).to.equal(false);
+    });
+
     it('refreshes an OAuth label omitted from a shared broadcast', async () => {
       const element = await renderList([]);
       const refresh = sinon.spy(element as any, 'refreshDecisionCausesSoon');

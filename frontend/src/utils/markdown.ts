@@ -177,6 +177,7 @@ export function renderUntrustedMarkdownChecked(
     breaks: false,
     walkTokens(token) {
       if (
+        token.type === 'def' ||
         token.type === 'html' ||
         token.type === 'image' ||
         (token.type === 'link' && token.title)

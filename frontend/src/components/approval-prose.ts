@@ -18,6 +18,10 @@ import { visibleText } from '../utils/visible-text';
 @customElement('approval-prose')
 export class ApprovalProse extends LitElement {
   @property() source = '';
+  @property({ type: Number }) limit = 0;
+  @state() private expanded = false;
+  private excerpt = '';
+  private excerptHtml = '';
   @state() private showSource = false;
   private preview = { html: '', omitted: 0 };
 
@@ -58,17 +62,46 @@ export class ApprovalProse extends LitElement {
   `;
 
   protected willUpdate(changes: PropertyValues<this>): void {
-    if (!changes.has('source')) return;
+    if (!changes.has('source') && !changes.has('limit')) return;
+    this.expanded = false;
+    this.excerpt = '';
+    // Check the whole argument, including anything beyond the excerpt.
     this.preview = renderUntrustedMarkdownChecked(
       visibleText(this.source),
       true
     );
     this.showSource = this.preview.omitted > 0;
+    if (this.limit && this.source.length > this.limit) {
+      const prefix = Array.from(this.source).slice(0, this.limit).join('');
+      if (prefix === this.source) return;
+      this.excerpt = visibleText(prefix) + '…';
+      const checked = renderUntrustedMarkdownChecked(this.excerpt, true);
+      this.excerptHtml = checked.html;
+      if (checked.omitted) this.showSource = true;
+    }
   }
 
   render(): unknown {
+    const short = this.excerpt && !this.expanded;
     return html`
-      ${this.preview.omitted ? html`<p class="warning">Preview omits content. Read the source before approving.</p>` : nothing}
+      ${
+        this.excerpt
+          ? html`<button
+              type="button"
+              aria-expanded=${String(this.expanded)}
+              @click=${() => (this.expanded = !this.expanded)}
+            >
+              ${this.expanded ? 'Show less' : 'Show full content'}
+            </button>`
+          : nothing
+      }
+      ${
+        this.preview.omitted
+          ? html`<p class="warning">
+              Preview omits content. Read the source before approving.
+            </p>`
+          : nothing
+      }
       <button
         type="button"
         @click=${() => (this.showSource = !this.showSource)}
@@ -77,9 +110,9 @@ export class ApprovalProse extends LitElement {
       </button>
       ${
         this.showSource
-          ? html`<pre>${visibleText(this.source)}</pre>`
+          ? html`<pre>${short ? this.excerpt : visibleText(this.source)}</pre>`
           : html`<div class="markdown-body">
-              ${unsafeHTML(this.preview.html)}
+              ${unsafeHTML(short ? this.excerptHtml : this.preview.html)}
             </div>`
       }
     `;

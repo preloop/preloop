@@ -98,7 +98,7 @@ export function proseArgument(field: string, value: unknown): boolean {
   if (
     !/[\n\r]/.test(value) &&
     !/(^|[_-])(markdown|md)$/.test(name) &&
-    !/(?:[*`]|~~|(?:^|\s)_[^_]+_|\[.+?\][([]|<\S|^#{1,6} |^[-+>] )/.test(value)
+    !/(?:[*`]|~~|(?:^|\s)_[^_]+_|\[.+?\][([:]|<\S|^#{1,6} |^[-+>] )/.test(value)
   )
     return false;
   if (

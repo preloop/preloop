@@ -365,6 +365,10 @@ class TestApproveRequest:
 
         updated_request = MagicMock()
         updated_request.id = mock_approval_request.id
+        updated_request.account_id = mock_approval_request.account_id
+        updated_request.approval_workflow = MagicMock(
+            account_id=updated_request.account_id, require_reason=True
+        )
         updated_request.status = "approved"
 
         # Build expected Pydantic response
@@ -399,6 +403,7 @@ class TestApproveRequest:
                         db=mock_db_session,
                     )
 
+                    assert result.require_reason is True
                     assert result == expected_response
                     mock_response_cls.model_validate.assert_called_once_with(
                         updated_request

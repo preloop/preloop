@@ -1619,13 +1619,7 @@ export class ConsoleHeader extends LitElement {
             // The new preview accepts only the recipient-filtered server rows.
             // An event too large for the broker arrives without the call's
             // details, so the list is read again instead.
-            if (
-              !this.newFrame &&
-              (message.details_omitted ||
-                (!message.has_answer_form &&
-                  !message.is_question &&
-                  message.require_reason == null))
-            )
+            if (!this.newFrame && message.details_omitted)
               void this.loadPendingApprovals();
             else if (!this.newFrame)
               this._pendingApprovals = [newApproval, ...this._pendingApprovals];

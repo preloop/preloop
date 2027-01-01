@@ -23,6 +23,7 @@ from preloop.models.crud import (
     crud_approval_workflow,
     crud_user,
 )
+from preloop.models.db.session import SyncApprovalSession
 from preloop.models.models.approval_request import ApprovalRequest
 from preloop.models.models.tool_configuration import ToolConfiguration
 from preloop.models.schemas.tool_configuration import ApprovalWorkflowCreate
@@ -49,13 +50,20 @@ def _colleague(db: Session, account_id: Any) -> models.User:
 
 
 def _pending_with_vote(
-    db: Session, account_id: Any, voter_id: Any, decision: str
+    db: Session,
+    account_id: Any,
+    voter_id: Any,
+    decision: str,
+    *,
+    require_reason: bool = False,
 ) -> ApprovalRequest:
     """Store a pending question that one approver has already voted on."""
     workflow = crud_approval_workflow.create(
         db,
         obj_in=ApprovalWorkflowCreate(
-            name=f"Two approvers {uuid4().hex[:8]}", approval_type="manual"
+            name=f"Two approvers {uuid4().hex[:8]}",
+            approval_type="manual",
+            require_reason=require_reason,
         ),
         account_id=str(account_id),
     )
@@ -127,7 +135,9 @@ def test_decline_response_reports_the_recorded_vote(
     client: TestClient, db_session: Session, test_user: models.User
 ) -> None:
     """A decline that only records a vote says so instead of looking ignored."""
-    row = _pending_with_vote(db_session, test_user.account_id, test_user.id, "declined")
+    row = _pending_with_vote(
+        db_session, test_user.account_id, test_user.id, "declined", require_reason=True
+    )
     service = MagicMock()
     service.get_approval_request = AsyncMock(
         return_value=MagicMock(
@@ -144,12 +154,18 @@ def test_decline_response_reports_the_recorded_vote(
         patch(f"{base}._reject_managed_maintenance_decision"),
         patch(f"{base}._advance_security_maintenance", new=AsyncMock()),
     ):
-        get_session.return_value.__aenter__.return_value = MagicMock()
-        response = client.post(f"/api/v1/approval-requests/{row.id}/decline")
+        get_session.return_value.__aenter__.return_value = SyncApprovalSession(
+            db_session
+        )
+        response = client.post(
+            f"/api/v1/approval-requests/{row.id}/decline",
+            json={"comment": "Check the date"},
+        )
 
     assert response.status_code == 200, response.text
     assert response.json()["status"] == "pending"
     assert response.json()["my_decision"] == "declined"
+    assert response.json()["require_reason"] is True
 
 
 @pytest.mark.asyncio

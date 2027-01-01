@@ -147,7 +147,10 @@ export class ApprovalRequestContent extends LitElement {
         this.inspection?.argument !== path &&
         proseArgument(field, text)
       )
-        return html`<approval-prose .source=${text}></approval-prose>`;
+        return html`<approval-prose
+          .source=${text}
+          .limit=${this.full ? 0 : PREVIEW_LENGTH}
+        ></approval-prose>`;
       if (language !== 'text' || text.length > PREVIEW_LENGTH)
         return html`<approval-code
           ?full=${this.full}

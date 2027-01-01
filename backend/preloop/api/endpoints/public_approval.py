@@ -38,7 +38,7 @@ from preloop.models.schemas.approval_request import (
     is_question_tool,
 )
 from preloop.services.approval_outcome import approval_user_label
-from preloop.services.approval_service import ApprovalService
+from preloop.services.approval_service import ApprovalService, requires_reason
 from preloop.services.approval_window import (
     ASKED_LOCALLY_BY,
     ASKED_LOCALLY_ON_EXPIRY,
@@ -299,12 +299,7 @@ def _to_public_request(
             approval_request.tool_name, args, approval_request.rule_context
         ),
         tool_args={},
-        require_reason=getattr(
-            getattr(approval_request, "approval_workflow", None),
-            "require_reason",
-            False,
-        )
-        is True,
+        require_reason=requires_reason(approval_request),
         arguments_version=len(edits_of(approval_request)),
         changed_arguments=changed_names(approval_request),
         managed_agent_name=agent_name or None,

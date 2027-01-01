@@ -9,6 +9,7 @@ from typing import Any
 from sqlalchemy import Engine
 
 import pytest
+from fastapi import HTTPException
 from nats.errors import MaxPayloadError
 from preloop.models.models import ApprovalWorkflow, ApprovalRequest
 from preloop.models.schemas.approval_request import ApprovalRequestUpdate
@@ -94,6 +95,32 @@ def sample_approval_request():
 
 class TestDecisionGuards:
     """approve/decline must not re-decide resolved or expired requests."""
+
+    @pytest.mark.parametrize("method", ["approve_request", "decline_request"])
+    @pytest.mark.parametrize("comment", [None, "  "])
+    async def test_required_reason_before_vote(
+        self,
+        approval_service: ApprovalService,
+        sample_approval_request: MagicMock,
+        method: str,
+        comment: str | None,
+    ) -> None:
+        """Ordinary decisions cannot skip a required comment."""
+        row = sample_approval_request
+        row.responses = []
+        row.approval_workflow = MagicMock(
+            account_id=row.account_id, require_reason=True
+        )
+        with (
+            patch.object(
+                approval_service, "get_approval_request_for_update", return_value=row
+            ),
+            patch.object(approval_service, "_record_event") as record,
+        ):
+            with pytest.raises(HTTPException) as error:
+                await getattr(approval_service, method)(row.id, comment)
+            assert error.value.status_code == 422
+            record.assert_not_called()
 
     async def test_approve_already_resolved_is_noop(
         self, approval_service, sample_approval_request
@@ -471,6 +498,9 @@ class TestBroadcastApprovalUpdate:
         mock_get_publisher.return_value = mock_task_publisher
         approval_request = self._make_serializable_approval_request()
 
+        approval_request.approval_workflow = MagicMock(
+            account_id=approval_request.account_id, require_reason=True
+        )
         await approval_service._broadcast_approval_update(approval_request, "created")
 
         mock_task_publisher.nc.publish.assert_called_once()
@@ -478,8 +508,35 @@ class TestBroadcastApprovalUpdate:
         assert call_args[0][0] == "approval-updates"
         data = json.loads(call_args[0][1].decode())
         assert data["type"] == "approval_created"
+        assert data["require_reason"] is True
         assert data["approval_request_id"] == str(approval_request.id)
         assert data["status"] == "pending"
+
+    async def test_created_reason_from_unloaded_route(
+        self,
+        approval_service: ApprovalService,
+        mock_task_publisher: AsyncMock,
+    ) -> None:
+        """A freshly created row needs an account-scoped route lookup."""
+        row = self._make_serializable_approval_request()
+        with (
+            patch(
+                "preloop.services.approval_service.get_task_publisher",
+                return_value=mock_task_publisher,
+            ),
+            patch(
+                "preloop.models.crud.approval_workflow.get_approval_workflow_async",
+                return_value=MagicMock(account_id=row.account_id, require_reason=True),
+            ) as load,
+        ):
+            await approval_service._broadcast_approval_update(row, "created")
+        load.assert_awaited_once_with(
+            approval_service.db,
+            workflow_id=row.approval_workflow_id,
+            account_id=row.account_id,
+        )
+        payload = json.loads(mock_task_publisher.nc.publish.call_args.args[1])
+        assert payload["require_reason"] is True
 
     @patch("preloop.services.approval_service.get_task_publisher")
     async def test_broadcast_approval_update_over_broker_limit(
@@ -756,6 +813,8 @@ class TestApproveRequest:
         # Set up the approval request with policy (quorum=1 by default)
         sample_approval_request.approval_workflow = sample_approval_workflow
         sample_approval_request.responses = []
+        sample_approval_workflow.account_id = sample_approval_request.account_id
+        sample_approval_workflow.require_reason = True
         sample_approval_workflow.approvals_required = 1
 
         # Mock get_approval_request_for_update and update_approval_request
@@ -911,6 +970,8 @@ class TestDeclineRequest:
         # Set up the approval request with policy
         sample_approval_request.approval_workflow = sample_approval_workflow
         sample_approval_request.responses = []
+        sample_approval_workflow.account_id = sample_approval_request.account_id
+        sample_approval_workflow.require_reason = True
         sample_approval_workflow.approvals_required = 1
 
         with patch.object(

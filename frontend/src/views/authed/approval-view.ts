@@ -401,7 +401,9 @@ export class ApprovalView extends AuthedElement {
     const button = this.renderRoot.querySelector<
       HTMLElement & { disabled: boolean }
     >(key === 'a' ? '.approve' : '.deny');
-    if (button && !button.disabled) button.click();
+    if (!button || button.disabled) return;
+    if (key === 'a' && this.publicOnly) void this.handleApprove(true);
+    else button.click();
   };
 
   private confirming = false;
@@ -1571,7 +1573,8 @@ export class ApprovalView extends AuthedElement {
   private async submitDecision(
     action: 'approve' | 'decline',
     options: ApprovalDecisionOptions,
-    successMessage: string
+    successMessage: string,
+    keyboard = false
   ) {
     if (
       !this.approvalRequest ||
@@ -1621,8 +1624,17 @@ export class ApprovalView extends AuthedElement {
     this.editError = '';
 
     const publicRequest = this.publicOnly;
+    // A public click posts immediately. A keyboard approval can outlive
+    // this page, so bind the token to its request before offering Undo.
+    const token = publicRequest
+      ? new URLSearchParams(window.location.search).get('token')
+      : null;
     let held = false;
-    if (action === 'approve' && !this.isQuestion) {
+    if (
+      action === 'approve' &&
+      !this.isQuestion &&
+      (!publicRequest || keyboard)
+    ) {
       const waiting = holdApproval(
         [`approval:${requestId}`],
         this.approvalRequest.expires_at ?? null
@@ -1644,25 +1656,25 @@ export class ApprovalView extends AuthedElement {
     // Public-token rendering (viewer outside the account): the decision goes
     // through the token endpoint, which authorizes exactly this request.
     if (publicRequest) {
-      if (requestId !== this.requestId || generation !== this.requestGeneration)
-        return;
-      const token = new URLSearchParams(window.location.search).get('token');
       try {
+        const sent = JSON.stringify({
+          action: action === 'approve' ? 'approve' : 'decline',
+          comment: options.comment || null,
+          ...(options.answer ? { answer: options.answer } : {}),
+          ...(body.arguments_version != null
+            ? { arguments_version: body.arguments_version }
+            : {}),
+        });
         const response = await fetch(
           `/approval/${requestId}/decide?token=${encodeURIComponent(
             token || ''
           )}`,
           {
             method: 'POST',
+            // Browsers reject oversized keepalive requests even on an open page.
+            keepalive: keyboard && new Blob([sent]).size <= 64 * 1024,
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              action: action === 'approve' ? 'approve' : 'decline',
-              comment: options.comment || null,
-              ...(options.answer ? { answer: options.answer } : {}),
-              ...(body.arguments_version != null
-                ? { arguments_version: body.arguments_version }
-                : {}),
-            }),
+            body: sent,
           }
         );
         if (!response.ok) {
@@ -2094,7 +2106,7 @@ export class ApprovalView extends AuthedElement {
       : nothing;
   }
 
-  private async handleApprove() {
+  private async handleApprove(keyboard = false) {
     if (this.approvalRequest?.require_reason && !this.comment.trim()) {
       this.renderRoot.querySelector<HTMLElement>('.decision-comment')?.focus();
       showToast('Give a reason before approving.', 'warning');
@@ -2124,7 +2136,8 @@ export class ApprovalView extends AuthedElement {
         answer: form ? form.answer : null,
         ...correction,
       },
-      correction ? 'Approved with changes.' : 'Request approved.'
+      correction ? 'Approved with changes.' : 'Request approved.',
+      keyboard
     );
   }
 
@@ -3726,7 +3739,7 @@ ${visibleText(JSON.stringify(items[first.index], null, 2))}</pre>
                   class="approve"
                   ?loading=${this.submitting}
                   ?disabled=${this.submitting || data?.can_approve === false}
-                  @click=${this.handleApprove}
+                  @click=${() => this.handleApprove()}
                   >${this.approveLabel}</sl-button
                 >`
         }`
@@ -4454,7 +4467,7 @@ ${visibleText(JSON.stringify(items[first.index], null, 2))}</pre>
               : html`<sl-button
                     class="approve"
                     variant="success"
-                    @click=${this.handleApprove}
+                    @click=${() => this.handleApprove()}
                     ?loading=${this.submitting}
                     ?disabled=${this.submitting}
                   >
