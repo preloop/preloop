@@ -4629,18 +4629,13 @@ async def proxied_tool_wrapper({params_str}):
                 del checked
             if owner_action == "deny":
                 return await _refuse("Tool call denied by the resource owner's policy")
-            if owner_action == "require_approval" and action != "deny":
-                action = "require_approval"
-                approval_workflow_id = await run_db_off_loop(
-                    lambda: _resolve_approval_workflow_id(user_context.account_id, None)
-                )
-                reason = "Resource owner requires consumer approval"
             set_requires_approval = (
                 set_action == "require_approval" and action == "allow"
             )
-            if set_requires_approval and not (
+            sensitive_requires_approval = bool(
                 args_outcome and args_outcome.action == "require_approval"
-            ):
+            )
+            if set_requires_approval and not sensitive_requires_approval:
                 action = "require_approval"
                 pinned = (
                     user_context.tool_surface.write_workflows.get(
@@ -4656,6 +4651,18 @@ async def proxied_tool_wrapper({params_str}):
                     lambda: _resolve_approval_workflow_id(user_context.account_id, None)
                 )
                 reason = f"{set_name} requires approval for {set_rule}"
+            if (
+                owner_action == "require_approval"
+                and action == "allow"
+                and not sensitive_requires_approval
+            ):
+                # The owner asks for an approval by the consumer's people. A
+                # consumer rule that already asks keeps the route it chose.
+                action = "require_approval"
+                approval_workflow_id = await run_db_off_loop(
+                    lambda: _resolve_approval_workflow_id(user_context.account_id, None)
+                )
+                reason = "Resource owner requires consumer approval"
             matched_rule_description = reason
 
             logger.info(
