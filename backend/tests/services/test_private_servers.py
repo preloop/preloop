@@ -404,3 +404,88 @@ def test_private_url_create(
             hidden=False,
         )
     ]
+
+
+def test_team_policy_collision(db_session: Session, test_user: models.User) -> None:
+    """A portable tool set resolves to the same team route as dispatch."""
+    from preloop.models.crud import server_access, tool_sets
+    from preloop.services.policy.schema import PolicyToolSet
+
+    db, owner = db_session, test_user
+    team, personal = [
+        crud_mcp_server.create(
+            db,
+            obj_in=dict(
+                name="Reports",
+                url="https://example.com/mcp",
+                owner_user_id=owner.id,
+                account_id=owner.account_id,
+                only_me=mine,
+            ),
+        )
+        for mine in (False, True)
+    ]
+    selection = PolicyToolSet.model_validate(
+        dict(
+            name="Reports",
+            slug="reports",
+            members=[dict(server="Reports")],
+            rules=[dict(server="Reports", tool_name="read", decision="deny")],
+        )
+    )
+    tool_sets.apply_policy_sets(
+        db, owner.account_id, owner.id, [selection], private_owner=owner.id
+    )
+    db.flush()
+    saved = next(
+        s for s in tool_sets.list_sets(db, owner.account_id) if s.slug == "reports"
+    )
+    assert {row.mcp_server_id for row in saved.members} == {team.id}
+    assert {row.mcp_server_id for row in saved.rules} == {team.id}
+    for server in (team, personal):
+        data = dict(
+            mcp_servers=[dict(name="Reports", server_id=str(server.id))],
+            tools=[dict(source="Reports", server_id=str(server.id))],
+        )
+        assert server_access.snapshot_available(db, str(owner.account_id), data) == (
+            server.id == team.id
+        )
+
+
+def test_preview_only_for_owner(db_session: Session, test_user: models.User) -> None:
+    """A personal tool is sampled only for its owner looking at their own access."""
+    from preloop.models import crud
+    from preloop.services.effective_access import preview_samples
+
+    db, owner = db_session, test_user
+    other = _user(db, owner.account_id, "Other")
+    server = crud_mcp_server.create(
+        db,
+        obj_in=dict(
+            name="Personal",
+            url="https://example.com/mcp",
+            owner_user_id=owner.id,
+            account_id=owner.account_id,
+            only_me=True,
+        ),
+    )
+    crud.crud_mcp_tool.replace_inventory(
+        db,
+        server_id=server.id,
+        tools=[
+            dict(
+                name="read", input_schema={"type": "object"}, discovered_at="2026-01-01"
+            )
+        ],
+    )
+    for viewer, subject in ((owner, owner), (other, owner), (owner, other)):
+        rows = preview_samples(
+            db,
+            account_id=owner.account_id,
+            viewer=viewer,
+            subject_kind="member",
+            subject_id=str(subject.id),
+        )
+        assert [row.server_name for row in rows] == (
+            ["Personal"] if viewer == subject else []
+        )

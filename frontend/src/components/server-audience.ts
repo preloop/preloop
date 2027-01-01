@@ -93,6 +93,23 @@ export class ServerAudience extends LitElement {
       gap: 0.5rem;
       align-items: center;
     }
+    @media (max-width: 380px) {
+      :host {
+        margin: 0.35rem 0;
+      }
+      .bar {
+        gap: 0.25rem;
+      }
+      .bar sl-button::part(label) {
+        padding-inline: 0.375rem;
+      }
+      .bar sl-button:last-child::part(base) {
+        min-width: 0;
+      }
+      .bar .extra {
+        display: none;
+      }
+    }
     .row {
       padding: 0.8rem 0;
       border-bottom: 1px solid var(--sl-color-neutral-200);
@@ -278,7 +295,7 @@ export class ServerAudience extends LitElement {
           size="small"
           ?loading=${this.busy && !this.data}
           @click=${() => this.run(() => this.load())}
-          >Manage servers</sl-button
+          >Manage<span class="extra"> servers</span></sl-button
         >
       </div>
       ${

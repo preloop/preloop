@@ -15,7 +15,8 @@ def snapshot_available(db: Session, account_id: str, data: dict[str, Any]) -> bo
     """Never replay or disclose a team version that now references a private route."""
     sources = data.get("mcp_servers") or []
     tools = data.get("tools") or []
-    names = {row.get("name") for row in sources} | {row.get("source") for row in tools}
+    names = {row.get("name") for row in sources if not row.get("server_id")}
+    names.update(row.get("source") for row in tools if not row.get("server_id"))
     ids = {str(row["server_id"]) for row in [*sources, *tools] if row.get("server_id")}
     for selection in data.get("tool_sets") or []:
         for field in ("members", "rules"):
@@ -23,12 +24,15 @@ def snapshot_available(db: Session, account_id: str, data: dict[str, Any]) -> bo
     if not names and not ids:
         return True
     s = models.MCPServer
-    return not any(
-        str(sid) in ids or label in names
-        for sid, label in db.execute(
-            select(s.id, s.name).where(s.account_id == account_id, private_sql(s))
-        )
-    )
+    blocked: set[str] = set()
+    team: set[str] = set()
+    for sid, label, personal in db.execute(
+        select(s.id, s.name, private_sql(s)).where(s.account_id == account_id)
+    ):
+        if personal and str(sid) in ids:
+            return False
+        (blocked if personal else team).add(label)
+    return not names.intersection(blocked - team)
 
 
 def account_assets(db: Session, account_id: UUID, *, tools: bool) -> list[Any]:
@@ -164,6 +168,13 @@ def key_member(db: Session, caller: Any) -> UUID | None:
         caller.runtime_principal_id
     ) != str(agent_id):
         return None
+    return exclusive_agent_member(db, account, agent_id, key)
+
+
+def exclusive_agent_member(
+    db: Session, account: UUID, agent_id: UUID, key: UUID | None
+) -> UUID | None:
+    """Check the sole live issuance for an agent preview or an exact dispatch key."""
     a, k, c = models.ManagedAgent, models.ApiKey, models.ManagedAgentCredential
     issued, share, member = models.AgentAccess, models.ResourceShare, models.User
     other = aliased(c)
@@ -190,7 +201,7 @@ def key_member(db: Session, caller: Any) -> UUID | None:
             c.managed_agent_id == a.id,
             c.status == "active",
             c.revoked_at.is_(None),
-            k.id == key,
+            k.id == key if key is not None else k.id.is_not(None),
             k.user_id == member.id,
             k.account_id == account,
             k.is_active,

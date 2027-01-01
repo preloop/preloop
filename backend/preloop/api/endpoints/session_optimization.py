@@ -592,13 +592,13 @@ def _samples(
     params = proposal.suggestion["action"]["params"]
     agent = params["subject_id"]
     subject = {"managed_agent_id": agent}
-    inventory = access_samples.inventory(db, account.id)
+    inventory = access_samples.inventory(db, account.id, viewer=user)
     names = {
         f"{t.server_id}/{t.tool_name}": exposed_tool_name(t.tool_prefix, t.tool_name)
         for t in inventory
     }
     picks = preview_samples(
-        db, account_id=account.id, subject_kind="agent", subject_id=agent
+        db, viewer=user, account_id=account.id, subject_kind="agent", subject_id=agent
     )
     # Reserve one slot for a newly affected write when the five busiest
     # tools are all reads. Evaluate the same caller with blank arguments.

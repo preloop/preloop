@@ -1014,6 +1014,36 @@ async def test_gateway_read(
 
     from preloop.models.crud import crud_managed_agent_credential, server_access
 
+    from preloop.models.crud import crud_mcp_server
+    from preloop.services.effective_access import agent_tool_limit, preview_samples
+
+    target = crud_mcp_server.get(db_session, id=sid)
+    assert target
+    target.owner_user_id = test_user.id
+    server_access.change(db_session, target, True)
+
+    def has_personal_preview() -> bool:
+        """Both projections must agree with the live agent credential."""
+        limit = agent_tool_limit(
+            db_session,
+            test_user.account_id,
+            UUID(issued["agent_id"]),
+            lambda _: True,
+            viewer=test_user,
+        )
+        samples = preview_samples(
+            db_session,
+            account_id=test_user.account_id,
+            subject_kind="agent",
+            subject_id=issued["agent_id"],
+            viewer=test_user,
+        )
+        visible = any(row.server_name == target.name for row in samples)
+        assert limit is not None
+        assert any(row["server_id"] == str(sid) for row in limit.tools) == visible
+        return visible
+
+    assert has_personal_preview()
     second, _ = crud_api_key.issue(
         db_session,
         obj_in=dict(
@@ -1032,6 +1062,7 @@ async def test_gateway_read(
         name="Additional credential",
     )
     assert server_access.key_member(db_session, context) is None
+    assert not has_personal_preview()
     assert not server_access.dispatch_allowed(db_session, server, context)
 
 

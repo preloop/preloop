@@ -308,7 +308,7 @@ def _field_types(spec: dict[str, Any]) -> list[str]:
     return [t for t in _INPUT_TYPES if t in types]
 
 
-def _sample_schema(db: Session, account_id: UUID, tool_id: str) -> SampleSchema:
+def _sample_schema(db: Session, user: models.User, tool_id: str) -> SampleSchema:
     """Resolve exactly one choice. Discard descriptions, defaults and credentials."""
     try:
         server_id, name = parse_tool_id(tool_id)
@@ -318,7 +318,9 @@ def _sample_schema(db: Session, account_id: UUID, tool_id: str) -> SampleSchema:
         builtin = next((t for t in BUILTIN_TOOLS if t["name"] == name), None)
         raw = (builtin.get("schema") or {}) if builtin else None
     else:
-        raw = access_samples.tool_schema(db, account_id, server_id, name)
+        raw = access_samples.tool_schema(
+            db, user.account_id, server_id, name, viewer=user
+        )
     if raw is None:
         raise HTTPException(404, "Tool not found")
 
@@ -386,7 +388,7 @@ def sample_schema(
 ) -> SampleSchema:
     """Get safe input fields for a single tool visible to this previewer."""
     response.headers["Cache-Control"] = "no-store"
-    return _sample_schema(db, user.account_id, tool_id)
+    return _sample_schema(db, user, tool_id)
 
 
 def _check_key_agent(db: Session, user: models.User, agent_id: UUID) -> None:
@@ -545,7 +547,7 @@ def validate_call(
 ) -> None:
     """Validate a custom sample against the current safe schema."""
     if payload.schema_revision is not None:
-        current = _sample_schema(db, user.account_id, payload.tool_id)
+        current = _sample_schema(db, user, payload.tool_id)
         if current.revision != payload.schema_revision:
             if isinstance(payload, DraftCall):
                 raise HTTPException(409, {"code": "schema_changed"})
@@ -731,6 +733,7 @@ def samples(
         proposal = _proposal(db, user, payload)
         rows = preview_samples(
             db,
+            viewer=user,
             show_conditions=has_permission(user, "view_policies", db),
             include_client_history=payload.subject.kind == "client"
             and has_permission(user, "view_approvals", db),
@@ -800,6 +803,8 @@ def choices(
     ]
     tools.extend(
         Choice(kind="mcp", id=f"{server_id}/{name}", name=name, detail=server)
-        for server_id, server, name in access_samples.tool_choices(db, user.account_id)
+        for server_id, server, name in access_samples.tool_choices(
+            db, user.account_id, viewer=user
+        )
     )
     return Choices(subjects=subjects, tools=tools)

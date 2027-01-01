@@ -373,6 +373,7 @@ export async function warmTools(session: ConsoleSession): Promise<void> {
     );
     await primeDirectory(session.cache, inventory, {
       ...filters,
+      audience: 'visible',
       server_id: '',
       sort: 'name',
     });

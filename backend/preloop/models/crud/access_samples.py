@@ -127,21 +127,33 @@ def recent_client_calls(
     ]
 
 
-def tool_choices(db: Session, account_id: UUID) -> list[tuple[UUID, str, str]]:
+def tool_choices(
+    db: Session, account_id: UUID, *, viewer: models.User | None = None
+) -> list[tuple[UUID, str, str]]:
     """List selectable identities, including inactive servers, without schemas."""
     server, tool = models.MCPServer, models.MCPTool
     return list(
         db.execute(
             select(server.id, server.name, tool.name)
             .join(tool, tool.mcp_server_id == server.id)
-            .where(server.account_id == account_id, ~private_sql(server))
+            .where(
+                server.account_id == account_id,
+                visible_sql(server, viewer)
+                if viewer is not None
+                else ~private_sql(server),
+            )
             .order_by(server.name, tool.name, server.id)
         ).tuples()
     )
 
 
 def tool_schema(
-    db: Session, account_id: UUID, server_id: UUID, name: str
+    db: Session,
+    account_id: UUID,
+    server_id: UUID,
+    name: str,
+    *,
+    viewer: models.User | None = None,
 ) -> dict[str, Any] | None:
     """Read just one discovered definition within the same account as choices."""
     server, tool = models.MCPServer, models.MCPTool
@@ -151,7 +163,7 @@ def tool_schema(
         .where(
             server.account_id == account_id,
             server.id == server_id,
-            ~private_sql(server),
+            visible_sql(server, viewer) if viewer is not None else ~private_sql(server),
             tool.name == name,
         )
     ).first()

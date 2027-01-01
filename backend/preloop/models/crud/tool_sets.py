@@ -1063,13 +1063,14 @@ def apply_policy_sets(
             item.mcp_server_id in unavailable for item in [*row.members, *row.rules]
         ):
             raise ValueError("Tool set unavailable")
-    servers = dict(
-        db.execute(
-            select(models.MCPServer.name, models.MCPServer.id).where(
-                ~hidden, models.MCPServer.account_id == account_id
-            )
-        ).all()
-    )
+    # Portable references follow the same team-first order as get_by_name.
+    servers: dict[str, UUID] = {}
+    for name, sid in db.execute(
+        select(s.name, s.id)
+        .where(~hidden, s.account_id == account_id)
+        .order_by(private_sql(s), s.id)
+    ):
+        servers.setdefault(name, sid)
     for item in sets:
         save(
             db,
