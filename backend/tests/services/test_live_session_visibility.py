@@ -137,6 +137,21 @@ async def test_a_command_without_a_session_follows_its_agent(
     assert owner.send_text.await_count == 2
 
 
+async def test_a_command_with_an_unreadable_agent_id_is_not_sent(
+    manager: WebSocketManager,  # noqa: F811
+    test_user: models.User,
+) -> None:
+    data = notice(
+        test_user,
+        "agent_control",
+        "managed_agent_command_sent",
+        managed_agent_id="not-an-id",
+    )
+    _, owner = await _connect(manager, test_user)
+    await manager.broadcast_json(data, data["account_id"])
+    owner.send_text.assert_not_awaited()
+
+
 @pytest.mark.parametrize(
     ("topic", "kind"),
     [

@@ -82,7 +82,7 @@ class EventScope:
 
 def _activity_scope(
     event: dict[str, Any], kind: str | None, topic: str | None, refs: References
-) -> EventScope:
+) -> EventScope | None:
     """Name the session, run or agent whose activity an account event shows.
 
     Args:
@@ -92,7 +92,8 @@ def _activity_scope(
         refs: Its checked associations.
 
     Returns:
-        The scope each recipient is checked against.
+        The scope each recipient is checked against, or None when the agent
+        cannot be identified.
     """
     if (
         topic in _SHARED_TOPICS
@@ -111,7 +112,10 @@ def _activity_scope(
     agent = event.get("managed_agent_id")
     if topic == ACCOUNT_TOPIC_AGENT_CONTROL and agent:
         # A command can carry its text before it has a session.
-        return EventScope(agent_id=UUID(str(agent)))
+        try:
+            return EventScope(agent_id=UUID(str(agent)))
+        except ValueError:
+            return None
     return EventScope()
 
 
