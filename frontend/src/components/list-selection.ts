@@ -681,6 +681,8 @@ export function reportBulkResult<T extends BulkItem>(
 }
 
 export interface SelectionControllerOptions<T> {
+  /** Whether X and Shift+X are enabled for this collection. */
+  letterKeys?: () => boolean;
   idOf: (item: T) => string;
   /** True when a row can be selected at all (a revoked key cannot). */
   selectable?: (item: T) => boolean;
@@ -978,6 +980,7 @@ export class ListSelectionController<T> implements ReactiveController {
       return;
     }
     if (event.key !== 'x' && event.key !== 'X') return;
+    if (this.options.letterKeys?.() === false) return;
     const id = selectionIdFromEvent(event);
     if (!id || !this.order.includes(id)) return;
     event.preventDefault();

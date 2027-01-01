@@ -3180,6 +3180,7 @@ export interface AnswerFieldError {
  * the plain approve/decline UI.
  */
 export interface ApprovalRequest extends ChangedArguments, PersonalDelivery {
+  require_reason?: boolean;
   /** An approver can change the arguments before approving. */
   can_edit_arguments?: boolean;
   /** Why the arguments cannot be changed. */

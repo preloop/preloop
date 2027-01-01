@@ -501,6 +501,36 @@ def mcp_call_digest(account_id: Any, arguments: Dict[str, Any]) -> str:
     ).hexdigest()
 
 
+def requires_reason(request: ApprovalRequest) -> bool:
+    """Read the reason policy from a loaded, account-owned workflow."""
+    workflow = getattr(request, "approval_workflow", None)
+    return (
+        workflow is not None
+        and getattr(workflow, "account_id", None) == request.account_id
+        and getattr(workflow, "require_reason", False) is True
+    )
+
+
+async def requires_reason_async(db: AsyncSession, request: ApprovalRequest) -> bool:
+    """Resolve the route without lazy I/O after a create or refresh."""
+    if "approval_workflow" in vars(request):
+        return requires_reason(request)
+    from preloop.models.crud.approval_workflow import get_approval_workflow_async
+
+    workflow = await get_approval_workflow_async(
+        db, workflow_id=request.approval_workflow_id, account_id=request.account_id
+    )
+    return workflow is not None and getattr(workflow, "require_reason", False) is True
+
+
+def _check_reason(request: ApprovalRequest, comment: str | None) -> None:
+    """Reject blank reasons before an edit, vote or generated decision text."""
+    if requires_reason(request) and not (comment or "").strip():
+        from fastapi import HTTPException
+
+        raise HTTPException(422, "Give a reason for this decision.")
+
+
 class ApprovalService:
     """Service for handling approval requests."""
 
@@ -609,6 +639,11 @@ class ApprovalService:
 
         try:
             consent = await get_by_approval_async(self.db, approval_request.id)
+            require_reason = (
+                await requires_reason_async(self.db, approval_request)
+                if event_type == "created"
+                else None
+            )
         except Exception as exc:
             # Delivery is best effort. Never fall back to publishing the payload.
             logger.warning("Approval audience lookup failed: %s", type(exc).__name__)
@@ -726,6 +761,9 @@ class ApprovalService:
                 "auto_approved_reason": approval_request.auto_approved_reason,
                 "timestamp": utc_isoformat(datetime.utcnow()),
             }
+
+            if require_reason is not None:
+                update_data["require_reason"] = require_reason
 
             # Quorum updates may add fields but cannot replace the stored route.
             if extra_data:
@@ -2536,11 +2574,7 @@ class ApprovalService:
 
             if scope != "once" or result is not None or structured_answer is not None:
                 raise HTTPException(422, "Approve only this list.")
-            if (
-                approval_request.approval_workflow.require_reason
-                and not (comment or "").strip()
-            ):
-                raise HTTPException(422, "Give a reason for this approval.")
+        _check_reason(approval_request, comment)
         if prepared is not None and user_id is not None:
             await self._apply_edit(
                 approval_request, prepared, user_id=user_id, channel=channel
@@ -2782,6 +2816,7 @@ class ApprovalService:
         if guarded is not None:
             return guarded
 
+        _check_reason(approval_request, comment)
         comment = self._item_decision_text(approval_request, comment, approving=False)
         result_fields = await self._external_decision_fields(approval_request, result)
         approval_workflow = approval_request.approval_workflow

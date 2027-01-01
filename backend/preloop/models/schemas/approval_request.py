@@ -502,6 +502,7 @@ class ApprovalRequestResponse(ApprovalRequestBase):
         ),
     )
     approval_workflow_id: UUID
+    require_reason: bool = False
     execution_notice: Optional[str] = None
     # The agent already has the answer pending: the call runs when it asks again.
     awaiting_poll: bool = False

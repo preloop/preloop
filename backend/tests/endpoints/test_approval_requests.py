@@ -149,6 +149,9 @@ class TestListApprovalRequests:
             mock_crud.tool_sources.return_value = {
                 mock_approval_request.tool_configuration_id: "builtin"
             }
+            mock_approval_request.approval_workflow = models.ApprovalWorkflow(
+                account_id=mock_approval_request.account_id, require_reason=True
+            )
             mock_crud.get_multi_by_account.return_value = [mock_approval_request]
 
             result = approval_requests.list_approval_requests(
@@ -163,10 +166,15 @@ class TestListApprovalRequests:
             )
 
             assert len(result) == 1
+            assert result[0].require_reason
             assert result[0] == ApprovalRequestResponse.model_validate(
                 mock_approval_request
             ).model_copy(
-                update={"chat_delivery_status": "sent", "tool_source": "builtin"}
+                update={
+                    "chat_delivery_status": "sent",
+                    "tool_source": "builtin",
+                    "require_reason": True,
+                }
             )
             # The list is a pure read; the periodic sweep writes expiry.
             mock_crud.expire_stale_pending.assert_not_called()
@@ -357,6 +365,10 @@ class TestApproveRequest:
 
         updated_request = MagicMock()
         updated_request.id = mock_approval_request.id
+        updated_request.account_id = mock_approval_request.account_id
+        updated_request.approval_workflow = MagicMock(
+            account_id=updated_request.account_id, require_reason=True
+        )
         updated_request.status = "approved"
 
         # Build expected Pydantic response
@@ -391,6 +403,7 @@ class TestApproveRequest:
                         db=mock_db_session,
                     )
 
+                    assert result.require_reason is True
                     assert result == expected_response
                     mock_response_cls.model_validate.assert_called_once_with(
                         updated_request

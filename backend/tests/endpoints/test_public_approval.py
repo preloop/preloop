@@ -75,7 +75,9 @@ class TestPublicApprovalGetData:
         # Create approval workflow
         workflow = crud_approval_workflow.create(
             db_session,
-            obj_in=ApprovalWorkflowCreate(name="Test Workflow", approval_type="manual"),
+            obj_in=ApprovalWorkflowCreate(
+                name="Test Workflow", approval_type="manual", require_reason=True
+            ),
             account_id=str(test_user.account_id),
         )
         db_session.flush()
@@ -117,6 +119,7 @@ class TestPublicApprovalGetData:
         assert data["tool_name"] == "test_tool"
         assert data["rule_draft_eligible"] is True
         assert data["tool_args"] == {}
+        assert data["require_reason"] is True
         assert "value1" not in response.text
         assert data["agent_reasoning"] == "Test reasoning"
         assert data["status"] == "pending"

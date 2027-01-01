@@ -637,7 +637,11 @@ describe('Needs you and the Inbox badge', () => {
     const labels = [...card.querySelectorAll('sl-button')]
       .map((b) => b.textContent!.trim())
       .filter(Boolean);
-    expect(labels).to.deep.equal(['Deny and resume', 'Approve and resume']);
+    expect(labels).to.deep.equal([
+      'Reason…',
+      'Deny and resume',
+      'Approve and resume',
+    ]);
     expect(card.querySelector('.said')!.textContent).to.contain(
       'Your decision resumes docs on example-host'
     );
@@ -3036,7 +3040,7 @@ describe('Needs you: a saved read that the refresh changes', () => {
       [...decision.querySelectorAll('sl-button')].map((button) =>
         button.textContent!.trim()
       )
-    ).to.deep.equal(['', 'Deny', 'Review']);
+    ).to.deep.equal(['Reason…', 'Deny', 'Review']);
     expect(writes).to.deep.equal([]);
   });
 

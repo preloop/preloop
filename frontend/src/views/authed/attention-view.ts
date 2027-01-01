@@ -71,7 +71,11 @@ import {
   type BudgetPolicy,
   type UserPermissions,
 } from '../../api';
-import { confirmDialog, showToast } from '../../components/confirm-dialog';
+import {
+  confirmDialog,
+  confirmWithReason,
+  showToast,
+} from '../../components/confirm-dialog';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
 import consoleStyles from '../../styles/console-styles.css?inline';
 import type {
@@ -1245,7 +1249,7 @@ export class AttentionView extends AuthedElement {
       const changed = !!item.approval.changes?.length;
       return html`
         ${
-          changed
+          changed || item.approval.requireReason
             ? nothing
             : html`<sl-button
                 class="row-approve"
@@ -1875,19 +1879,22 @@ export class AttentionView extends AuthedElement {
   private async denyFromRow(item: AttentionItem): Promise<void> {
     const approval = item.approval;
     if (!approval || !this.permissionsReady) return;
-    const confirmed = await confirmDialog({
-      title: 'Deny this request?',
-      message: `${approval.toolName} will not run.`,
-      detail: approval.requester
-        ? `${visibleLine(approval.requester)} is told no and continues without it.`
-        : 'The agent is told no and continues without it.',
-      confirmLabel: 'Deny',
-      variant: 'danger',
-    });
-    if (!confirmed) return;
+    const comment = await confirmWithReason(
+      {
+        title: 'Deny this request?',
+        message: `${approval.toolName} will not run.`,
+        detail: approval.requester
+          ? `${visibleLine(approval.requester)} is told no and continues without it.`
+          : 'The agent is told no and continues without it.',
+        confirmLabel: 'Deny',
+        variant: 'danger',
+      },
+      approval.requireReason
+    );
+    if (comment === null) return;
     this.busyItemId = item.id;
     try {
-      await declineRequest(approval.id);
+      await declineRequest(approval.id, { comment: comment || null });
       this.resolvedApprovalIds.add(approval.id);
       this.approvals = this.approvals.filter(
         (request) => request.id !== approval.id

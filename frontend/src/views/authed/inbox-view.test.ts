@@ -1164,8 +1164,10 @@ describe('Inbox, the routed queue', () => {
           '[data-id="approval:req-2"] .row'
         )!;
         row.focus();
-        for (const key of ' jxk') type(key, row);
+        field.remove();
+        for (const key of 'ad jxkad') type(key, row);
         await view.updateComplete;
+        expect(votes()).to.have.length(0);
         expect(root(view).activeElement).to.equal(row);
         expect(view['selected'].size).to.equal(0);
         expect(type(' ', row).defaultPrevented).to.equal(true);
@@ -1222,6 +1224,100 @@ describe('Inbox, the routed queue', () => {
         (document.activeElement as HTMLElement | null)?.blur();
         return view;
       };
+
+      it('ignores stray words and auto-focus, including when a row disappears', async () => {
+        const view = await open();
+        for (const word of ['banana', 'Dana said'])
+          for (const letter of word) await key(view, letter);
+        expect(votes()).to.have.length(0);
+        await key(view, 'Escape');
+        await key(view, 'j');
+        expect(at(view)).to.equal('approval:req-1');
+        view['removeCompleted']([approval(1)]);
+        await view.updateComplete;
+        expect(root(view).querySelector('[data-id="approval:req-1"]')).to.equal(
+          null
+        );
+        for (const letter of 'ad') await press(view, 'approval:req-2', letter);
+        expect(votes()).to.have.length(0);
+        expect(root(view).querySelector('.body inbox-decision')).to.equal(null);
+      });
+
+      it('uses the row’s Review action for A and waits for another move', async () => {
+        pages = () =>
+          json({
+            items: [
+              approval(1, {
+                evidence: { ...approval(1).evidence, high_risk: true },
+              }),
+            ],
+            next_cursor: null,
+          });
+        const view = await open();
+        await key(view, 'j');
+        await key(view, 'a', root(view).activeElement!);
+        await waitUntil(() => root(view).querySelector('.body inbox-decision'));
+        await key(view, 'a', root(view).activeElement!);
+        expect(votes()).to.have.length(0);
+      });
+
+      it('ignores a held key and modifiers, and offers Undo on a deliberate approval', async () => {
+        setUndoWindowForTest(5000);
+        pages = () =>
+          json({
+            items: [
+              approval(1, {
+                evidence: {
+                  ...approval(1).evidence,
+                  arguments: { region: 'West' },
+                },
+              }),
+            ],
+            next_cursor: null,
+          });
+        const view = await open();
+        await key(view, 'j');
+        const row = root(view).activeElement!;
+        for (const options of [
+          { repeat: true },
+          { shiftKey: true },
+          { metaKey: true },
+          { ctrlKey: true },
+          { altKey: true },
+        ])
+          row.dispatchEvent(
+            new KeyboardEvent('keydown', {
+              key: 'a',
+              bubbles: true,
+              composed: true,
+              ...options,
+            })
+          );
+        const undo = () =>
+          root(view)
+            .querySelector('inbox-decision')!
+            .shadowRoot!.querySelector<HTMLElement>('[data-undo]');
+        await nextFrame();
+        expect(undo()).to.equal(null);
+        await key(view, 'a', row);
+        await waitUntil(undo);
+        undo()!.click();
+        await waitUntil(() => !undo());
+        expect(votes()).to.have.length(0);
+      });
+
+      it('opens a focused reason on D and Enter sends an optional blank denial', async () => {
+        const view = await open();
+        await key(view, 'j');
+        await key(view, 'd', root(view).activeElement!);
+        const decision = root(view).querySelector(
+          '.body inbox-decision'
+        )!.shadowRoot!;
+        await waitUntil(() => decision.activeElement?.id === 'reason');
+        await key(view, 'Enter', decision.activeElement!);
+        await waitUntil(() => votes().length === 1);
+        expect(votes()[0].pathname).to.include('/req-1/decline');
+      });
 
       it('J and K start at the first row', async () => {
         const view = await open();

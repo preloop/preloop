@@ -54,7 +54,9 @@ import {
   isApprovalQuestion,
   hasChangedArguments,
   requestNeedsForm,
+  denyConfirmation,
 } from '../actions/approval-actions';
+import { confirmWithReason } from './confirm-dialog';
 import type { ApprovalRequest } from '../types';
 import { approvalRequesterName } from '../utils/approval-identity';
 import {
@@ -1350,10 +1352,27 @@ export class ConsoleHeader extends LitElement {
 
   private async handleDecline(approvalId: string, event: Event) {
     event.stopPropagation();
+    const request = this._pendingApprovals.find(({ id }) => id === approvalId);
+    if (!request) return;
+    const comment = await confirmWithReason(
+      denyConfirmation({
+        tool: request.tool_name,
+        agent: request.managed_agent_name,
+      }),
+      request.require_reason
+    );
+    if (
+      comment === null ||
+      !this._pendingApprovals.some(({ id }) => id === approvalId)
+    )
+      return;
     this._processingApproval = approvalId;
     try {
-      await api.declineRequest(approvalId);
-      this.markApprovalResolved(approvalId);
+      const response = await api.declineRequest(approvalId, {
+        comment: comment || null,
+      });
+      if (response?.status !== 'pending') this.markApprovalResolved(approvalId);
+      else this.refreshPendingApprovals();
     } catch (error) {
       console.error('Failed to decline request:', error);
       showToast(decisionErrorMessage(error, 'decline'), 'danger');
@@ -1579,6 +1598,7 @@ export class ConsoleHeader extends LitElement {
             allow_free_text: message.allow_free_text,
             question_schema: message.question_schema,
             has_answer_form: message.has_answer_form,
+            require_reason: message.require_reason,
             status: 'pending',
             requested_at: message.requested_at || new Date().toISOString(),
             expires_at: message.expires_at,
@@ -2181,16 +2201,20 @@ export class ConsoleHeader extends LitElement {
     if (hasChangedArguments(approval))
       return html`<a href=${approvalDetailUrl(approval)}>Review changes</a>`;
     return html`
-      <sl-button
-        size="small"
-        variant="success"
-        ?loading=${this._processingApproval === approval.id}
-        ?disabled=${this._processingApproval !== null}
-        @click=${(e: Event) => this.handleApprove(approval.id, e)}
-      >
-        <sl-icon slot="prefix" name="check-lg"></sl-icon>
-        Approve
-      </sl-button>
+      ${
+        approval.require_reason
+          ? html`<a href=${approvalDetailUrl(approval)}>Review</a>`
+          : html`<sl-button
+              size="small"
+              variant="success"
+              ?loading=${this._processingApproval === approval.id}
+              ?disabled=${this._processingApproval !== null}
+              @click=${(e: Event) => this.handleApprove(approval.id, e)}
+            >
+              <sl-icon slot="prefix" name="check-lg"></sl-icon>
+              Approve
+            </sl-button>`
+      }
       <sl-button
         size="small"
         variant="danger"

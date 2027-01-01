@@ -224,6 +224,7 @@ export interface AttentionItem {
 
 /** What an attention row needs to approve or deny an approval in place. */
 export interface AttentionApprovalRef {
+  requireReason?: boolean;
   id: string;
   toolName: string;
   requester: string;
@@ -295,6 +296,7 @@ export interface AttentionResult {
  * lines instead of forty. The real API types are assignable to these.
  */
 export interface AttentionApproval {
+  require_reason?: boolean;
   id: string;
   arguments_version?: number;
   argument_changes?: ArgumentChange[];
@@ -588,6 +590,7 @@ function approvalItems(
         dismissable: false,
         approval: {
           id: approval.id,
+          ...(approval.require_reason && { requireReason: true }),
           toolName: callLabel(approval) || subject,
           requester,
           // The window bounds nothing once the agent has gone.

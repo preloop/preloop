@@ -24,6 +24,7 @@ from preloop.models.crud import (
     crud_chat,
 )
 from preloop.services.approval_edit import edits_of
+from preloop.services.approval_service import requires_reason
 from preloop.services.approval_outcome import approval_user_label
 from preloop.services.approval_review import (
     Excerpt,
@@ -319,6 +320,22 @@ def call_blocks(
     return blocks, headline, who, consequence, review
 
 
+def _reason_input(*, required: bool) -> dict[str, Any]:
+    """Collect a decision comment in the signed Slack view."""
+    return {
+        "type": "input",
+        "block_id": "reason",
+        "label": plain("Reason"),
+        "optional": not required,
+        "element": {
+            "type": "plain_text_input",
+            "action_id": "reason",
+            "multiline": True,
+            "max_length": 1000,
+        },
+    }
+
+
 def review_modal(
     request: models.ApprovalRequest,
     receipt: str,
@@ -357,6 +374,8 @@ def review_modal(
             return modal
         remaining -= size
         modal["blocks"].append(block)
+    if requires_reason(request):
+        modal["blocks"].append(_reason_input(required=True))
     modal["submit"] = plain("Approve")
     return modal
 
@@ -533,6 +552,8 @@ def approval_message(
     # Said without a time: the message is not edited again after the call ran.
     on_poll = ordinary and getattr(request, "awaiting_poll", None) is True
     runs_later = "The call runs when the agent asks again."
+    if not ordinary and requires_reason(request):
+        buttons = [button for button in buttons if button["action_id"] != "approve"]
     if ordinary:
         blocks, headline, who, consequence, review = call_blocks(
             request, api_key_name, requester
@@ -647,7 +668,9 @@ def approval_message(
     }, status == "pending"
 
 
-def decline_modal(receipt: str, ordinary: bool = True) -> dict[str, Any]:
+def decline_modal(
+    receipt: str, ordinary: bool = True, *, required: bool = False
+) -> dict[str, Any]:
     """Keep the original delivery reference in Slack's signed modal state."""
     return {
         "type": "modal",
@@ -656,20 +679,7 @@ def decline_modal(receipt: str, ordinary: bool = True) -> dict[str, Any]:
         "title": plain("Deny request" if ordinary else "Decline request"),
         "submit": plain("Deny" if ordinary else "Decline"),
         "close": plain("Cancel"),
-        "blocks": [
-            {
-                "type": "input",
-                "block_id": "reason",
-                "label": plain("Reason"),
-                "optional": True,
-                "element": {
-                    "type": "plain_text_input",
-                    "action_id": "reason",
-                    "multiline": True,
-                    "max_length": 1000,
-                },
-            }
-        ],
+        "blocks": [_reason_input(required=required)],
     }
 
 
@@ -959,7 +969,7 @@ def handle_interaction(
             receipt, version = _read_ref(view["private_metadata"])
             values = view.get("state", {}).get("values", {})
             if action == "approve":
-                reason = ""
+                reason = values.get("reason", {}).get("reason", {}).get("value") or ""
             elif action == "answer":
                 answer = values["answer"]["answer"]["value"]
                 if not isinstance(answer, str) or not 1 <= len(answer) <= 1000:
@@ -1071,11 +1081,27 @@ def handle_interaction(
     note = (request.rule_context or {}).get("connection_note_review") is True
     if note and not row.payload.get("actor_id"):
         raise ChatProviderError("Open the full request to decide.")
+    required = requires_reason(request)
+    if required and (
+        (submission and action != "answer" and not reason.strip())
+        or (action == "approve" and not ordinary_call(request))
+    ):
+        # A modal or button can predate a change to the route.
+        link = console_url(f"/console/approval/{request.id}")
+        background.add_task(
+            _interaction_response,
+            config,
+            "chat.postEphemeral",
+            channel=channel,
+            user=user_id,
+            text=f"A reason is required. <{link}|Open in Preloop> to decide.",
+        )
+        return {}
     if action == "review" or (action == "approve" and ordinary_call(request)):
         if not ordinary_call(request):
             raise ChatProviderError("Invalid Slack action")
         if not submission and (
-            action == "review" or call_blocks(request, name, requester)[-1]
+            required or action == "review" or call_blocks(request, name, requester)[-1]
         ):
             background.add_task(
                 _interaction_response,
@@ -1091,11 +1117,13 @@ def handle_interaction(
             request, str(receipt), name, requester
         ):
             raise ChatProviderError("Invalid Slack action")
-    elif not submission and action in {"decline", "answer"} and not note:
+    elif not submission and action in {"decline", "answer"} and (not note or required):
         view = (
             answer_modal(str(receipt))
             if action == "answer"
-            else decline_modal(str(receipt), ordinary_call(request))
+            else decline_modal(
+                _shown_ref(receipt, request), ordinary_call(request), required=required
+            )
         )
         headline, _ = approval_context_for_request(
             request, api_key_name=name, requester=requester, slack=True

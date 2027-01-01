@@ -1,4 +1,5 @@
 import { marked, Marked } from 'marked';
+import { visibleLine } from './visible-text';
 import DOMPurify from 'dompurify';
 
 /**
@@ -162,15 +163,40 @@ const BENIGN_DROPPED_ATTRIBUTES = new Set(['class', 'align', 'start']);
  * this is above zero.
  */
 export function renderUntrustedMarkdownChecked(
-  source: string | null | undefined
+  source: string | null | undefined,
+  forApproval = false
 ): { html: string; omitted: number } {
   const text = source || '';
   if (!text.trim()) return { html: '', omitted: 0 };
-  const parsed = marked.parse(text, { async: false, gfm: true, breaks: false });
-  return sanitizeUntrusted(typeof parsed === 'string' ? parsed : '');
+  // A leading comment can disappear in the HTML parser before DOMPurify
+  // sees it. Even allowed HTML tags can hide source from an approver.
+  let hidden = false;
+  const parsed = marked.parse(text, {
+    async: false,
+    gfm: true,
+    breaks: false,
+    walkTokens(token) {
+      if (
+        token.type === 'def' ||
+        token.type === 'html' ||
+        token.type === 'image' ||
+        (token.type === 'link' && token.title)
+      )
+        hidden = true;
+    },
+  });
+  const result = sanitizeUntrusted(
+    typeof parsed === 'string' ? parsed : '',
+    forApproval
+  );
+  if (forApproval && hidden && !result.omitted) result.omitted = 1;
+  return result;
 }
 
-function sanitizeUntrusted(parsed: string): { html: string; omitted: number } {
+function sanitizeUntrusted(
+  parsed: string,
+  forApproval = false
+): { html: string; omitted: number } {
   const fragment = DOMPurify.sanitize(parsed, {
     ALLOWED_TAGS: UNTRUSTED_TAGS,
     ALLOWED_ATTR: ['href'],
@@ -211,6 +237,10 @@ function sanitizeUntrusted(parsed: string): { html: string; omitted: number } {
       omitted++;
       link.replaceWith(...Array.from(link.childNodes));
       continue;
+    }
+    if (forApproval) {
+      const target = visibleLine(link.getAttribute('href')!);
+      if (target !== link.textContent) link.after(' (' + target + ')');
     }
     link.setAttribute('target', '_blank');
     link.setAttribute('rel', 'noopener noreferrer nofollow');

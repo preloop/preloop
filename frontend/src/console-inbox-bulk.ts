@@ -243,7 +243,7 @@ export function seenKey(row: InboxRow): string {
 
 const KEYS_STORAGE_KEY = 'preloop.inbox.letterKeys';
 
-/** Whether J, K and X act in the Inbox. On until turned off here. */
+/** Whether letter shortcuts act in either console. */
 export function letterKeysOn(): boolean {
   try {
     return window.localStorage.getItem(KEYS_STORAGE_KEY) !== 'off';

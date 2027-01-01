@@ -11,6 +11,10 @@ import { approvalRuleAction } from '../../utils/approval-question';
 import { testedArguments } from '../../utils/rule-words';
 import { approvalDecisionCause } from '../../utils/approvals';
 import { hasExternalDecision } from '../../actions/approval-actions';
+import { DecisionKeys } from '../../utils/decision-keys';
+import { letterKeysOn, saveLetterKeys } from '../../console-inbox-bulk';
+import { holdApproval, undoHeld } from '../../approval-hold';
+import '@shoelace-style/shoelace/dist/components/switch/switch.js';
 import '../../components/approval-request-content';
 import { visibleApprovalArguments } from '../../utils/approval-identity';
 import { deliveryFailureText } from '../../services/chat-api';
@@ -77,10 +81,11 @@ import {
 } from '../../actions/approval-actions';
 import { intersectActions, offersAction } from '../../actions/registry';
 import type { ResourceAction } from '../../components/resource-actions';
-import { confirmDialog, showToast } from '../../components/confirm-dialog';
+import { confirmWithReason, showToast } from '../../components/confirm-dialog';
 import {
   ListSelectionController,
   confirmBulkAction,
+  formatItemNames,
   type BulkAction,
   type BulkItem,
   type BulkResult,
@@ -317,6 +322,7 @@ export class ApprovalsView extends AuthedElement {
    */
   private selection = new ListSelectionController<ApprovalRequest>(this, {
     idOf: (request) => request.id,
+    letterKeys: () => this.letterKeys,
   });
 
   /** Selected ids, in the order they were picked. Read by the tests. */
@@ -333,6 +339,9 @@ export class ApprovalsView extends AuthedElement {
 
   /** Set when the focused row must be focused after the next render. */
   private pendingFocus = false;
+  private decisionKeys = new DecisionKeys(this);
+  @state() private letterKeys = letterKeysOn();
+  @state() private holding = '';
 
   private unsubscribe?: () => void;
   private tickTimer?: ReturnType<typeof setInterval>;
@@ -733,7 +742,7 @@ export class ApprovalsView extends AuthedElement {
     this.readFilterLocation();
     window.addEventListener('popstate', this.onFilterNavigation);
     window.addEventListener(LOCATION_CHANGED, this.onFilterNavigation);
-    this.addEventListener('keydown', this.onKeyDown);
+    window.addEventListener('keydown', this.onKeyDown);
     void this.loadFlowGrants();
     this.connectWebSocket();
     this.refreshTimer = window.setInterval(() => {
@@ -806,7 +815,7 @@ export class ApprovalsView extends AuthedElement {
     window.removeEventListener(LOCATION_CHANGED, this.onFilterNavigation);
     if (this.filterSearchTimer !== null)
       window.clearTimeout(this.filterSearchTimer);
-    this.removeEventListener('keydown', this.onKeyDown);
+    window.removeEventListener('keydown', this.onKeyDown);
     this.unsubscribe?.();
     this.unsubscribe = undefined;
     this.stopTicking();
@@ -858,6 +867,7 @@ export class ApprovalsView extends AuthedElement {
     return this.waitingRequests.filter(
       (request) =>
         isDecidableRequest(request, this.nowMs) &&
+        !request.require_reason &&
         !requestNeedsForm(request) &&
         !hasChangedArguments(request)
     );
@@ -901,12 +911,8 @@ export class ApprovalsView extends AuthedElement {
   }
 
   /**
-   * Keys are handled on the host so a focused row, the list, or the page
-   * itself all reach the same handler. Typing in a filter, and keys that
-   * already belong to a button or link, are left alone.
-   *
-   * No key decides a request: a word typed while a row has the focus must not
-   * approve or deny it. Approve and Deny are buttons.
+   * J and K can start from the page. A and D require the exact row a
+   * person deliberately focused, even when a refresh reuses its DOM node.
    *
    * X, shift+X and Escape are not here: selection keys belong to the shared
    * `ListSelectionController`, which every other console collection installs,
@@ -914,8 +920,15 @@ export class ApprovalsView extends AuthedElement {
    * focus there).
    */
   private handleKeyDown(event: KeyboardEvent) {
-    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    if (this.confirming || this.decisionKeys.blocked(event)) return;
     const path = event.composedPath();
+    if (
+      !path.includes(this) &&
+      path[0] !== document.body &&
+      path[0] !== document
+    )
+      return;
+    if (event.key.length === 1 && (!this.letterKeys || !letterKeysOn())) return;
     const interactive = path.some((node) => {
       const tag = (node as HTMLElement)?.tagName?.toLowerCase();
       return (
@@ -954,7 +967,26 @@ export class ApprovalsView extends AuthedElement {
     const focused = requests.find((request) => request.id === this.focusedId);
     if (!focused) return;
 
-    if (key === 'Enter') {
+    if (key.toLowerCase() === 'a' || key.toLowerCase() === 'd') {
+      if (
+        this.decidingId ||
+        this.selection.busy ||
+        !this.decisionKeys.take(event, focused.id)
+      )
+        return;
+      const approve = key.toLowerCase() === 'a';
+      const action = this.requestActions(focused).find(
+        (item) => item.id === (approve ? 'approve' : 'deny')
+      );
+      if (action && !action.disabled) {
+        if (approve) void this.handleRowApprove(focused, true);
+        else action.onClick?.();
+      } else if (approve && !action && focused.status === 'pending') {
+        Router.go(approvalDetailUrl(focused));
+      }
+      return;
+    }
+    if (key === 'Enter' && path.includes(this)) {
       event.preventDefault();
       Router.go(consoleHref(`/console/approval/${focused.id}`));
       return;
@@ -968,6 +1000,7 @@ export class ApprovalsView extends AuthedElement {
     const next = current < 0 ? 0 : current + delta;
     this.focusedId = requests[Math.min(Math.max(next, 0), last)]?.id ?? null;
     this.pendingFocus = true;
+    this.requestUpdate();
   }
 
   /**
@@ -984,6 +1017,7 @@ export class ApprovalsView extends AuthedElement {
     // A focused request that left the list clears the focus. It never slides
     // onto whichever request now sits at the same position.
     if (this.focusedId && this.focusedIndex < 0) {
+      this.decisionKeys.clear();
       this.focusedId = null;
     }
   }
@@ -996,6 +1030,7 @@ export class ApprovalsView extends AuthedElement {
       `.approval-item[data-request-id="${CSS.escape(this.focusedId)}"]`
     );
     row?.focus();
+    if (row) this.decisionKeys.choose(row, this.focusedId);
   }
 
   private connectWebSocket() {
@@ -1060,6 +1095,7 @@ export class ApprovalsView extends AuthedElement {
         question_items: message.question_items || [],
         question_schema: message.question_schema || null,
         has_answer_form: message.has_answer_form === true,
+        require_reason: message.require_reason,
       };
 
       if (!isUnexpiredPendingRequest(newApproval)) {
@@ -1629,7 +1665,7 @@ export class ApprovalsView extends AuthedElement {
    */
   private requestActions(request: ApprovalRequest): ResourceAction[] {
     return approvalActions(request, {
-      busy: this.decidingId === request.id,
+      busy: this.decidingId === request.id || !!this.holding,
       now: this.nowMs,
       onApprove: (target) => void this.handleRowApprove(target),
       onDeny: (target) => void this.handleRowDeny(target),
@@ -1686,10 +1722,29 @@ export class ApprovalsView extends AuthedElement {
    * Row-level approve: the same call the detail page makes, taken where the
    * request is seen. Approving is not destructive, so it does not confirm.
    */
-  private async handleRowApprove(request: ApprovalRequest) {
+  private async handleRowApprove(request: ApprovalRequest, keyboard = false) {
     if (!this.ensureStillWaiting(request)) return;
     this.decidingId = request.id;
     try {
+      if (keyboard) {
+        const id = 'approval:' + request.id;
+        this.holding = request.id;
+        const going = await holdApproval([id], request.expires_at);
+        this.holding = '';
+        const current = this.waitingRequests.find(
+          (row) => row.id === request.id
+        );
+        if (
+          !going.has(id) ||
+          !current ||
+          current.require_reason ||
+          hasChangedArguments(current) ||
+          requestNeedsForm(current) ||
+          current.arguments_version !== request.arguments_version ||
+          !this.ensureStillWaiting(current)
+        )
+          return;
+      }
       const updated = await approveRequest(request.id, {
         arguments_version: request.arguments_version,
       });
@@ -1713,19 +1768,22 @@ export class ApprovalsView extends AuthedElement {
   private async handleRowDeny(request: ApprovalRequest) {
     if (!this.ensureStillWaiting(request)) return;
     this.confirming = true;
-    const confirmed = await confirmDialog(
+    const comment = await confirmWithReason(
       denyConfirmation({
         tool: request.tool_name,
         agent: request.managed_agent_name,
         // The list does not carry how many approvals a request needs.
-      })
+      }),
+      request.require_reason
     );
     this.confirming = false;
-    if (!confirmed) return;
+    if (comment === null) return;
     if (!this.ensureStillWaiting(request)) return;
     this.decidingId = request.id;
     try {
-      const updated = await declineRequest(request.id);
+      const updated = await declineRequest(request.id, {
+        comment: comment || null,
+      });
       this.applyResolution(request.id, decisionOutcome('declined', updated));
       showToast(
         updated?.status === 'pending'
@@ -1794,24 +1852,32 @@ export class ApprovalsView extends AuthedElement {
 
     const noun = items.length === 1 ? 'request' : 'requests';
     this.confirming = true;
-    const confirmed = await confirmBulkAction({
-      title: approved
-        ? `Approve ${items.length} ${noun}?`
-        : `Deny ${items.length} ${noun}?`,
-      message: approved
-        ? 'These tool calls run as soon as you confirm.'
-        : 'These tool calls will not run.',
-      names: items.map((item) => item.name),
-      confirmLabel: approved ? 'Approve' : 'Deny',
-      variant: approved ? 'primary' : 'danger',
-    });
+    const names = items.map((item) => item.name);
+    const comment = approved
+      ? undefined
+      : await confirmWithReason({
+          title: `Deny ${items.length} ${noun}?`,
+          message: `These tool calls will not run.\n\n${formatItemNames(names)}`,
+          confirmLabel: 'Deny',
+          variant: 'danger',
+        });
+    const confirmed =
+      !approved ||
+      (await confirmBulkAction({
+        title: `Approve ${items.length} ${noun}?`,
+        message: 'These tool calls run as soon as you confirm.',
+        names,
+        confirmLabel: 'Approve',
+        variant: 'primary',
+      }));
     this.confirming = false;
-    if (!confirmed) return;
+    if (!confirmed || comment === null) return;
 
     await this.selection.runBatch(
       approved ? 'approve' : 'deny',
       items,
-      async (picked) => this.sendBatchDecision(picked, approved),
+      async (picked) =>
+        this.sendBatchDecision(picked, approved, comment || undefined),
       {
         verb: approved ? 'approve' : 'deny',
         verbPast: approved ? 'approved' : 'denied',
@@ -1823,12 +1889,13 @@ export class ApprovalsView extends AuthedElement {
   /** One POST for the whole selection, mapped back to per row outcomes. */
   private async sendBatchDecision<T extends BulkItem>(
     items: readonly T[],
-    approved: boolean
+    approved: boolean,
+    comment?: string
   ): Promise<BulkResult<T>> {
     const response = await decideApprovalsBatch(
       items.map((item) => item.id),
       approved,
-      undefined,
+      comment,
       Object.fromEntries(
         this.approvalRequests
           .filter(({ id }) => items.some((item) => item.id === id))
@@ -2338,8 +2405,20 @@ export class ApprovalsView extends AuthedElement {
         ${
           waiting
             ? html`<span class="key-legend"
-                >J and K move · X select · Enter opens</span
-              >`
+                  >${this.letterKeys ? 'J and K move · X select · A approve or review · D deny with a reason · ' : ''}Enter
+                  opens</span
+                >
+                <sl-switch
+                  size="small"
+                  ?checked=${this.letterKeys}
+                  @sl-change=${(event: Event) => {
+                    this.letterKeys = (
+                      event.currentTarget as HTMLInputElement
+                    ).checked;
+                    saveLetterKeys(this.letterKeys);
+                  }}
+                  >Letter keys</sl-switch
+                >`
             : ''
         }
       </div>
@@ -2447,6 +2526,22 @@ export class ApprovalsView extends AuthedElement {
         tabindex=${focused || (!this.focusedId && index === 0) ? 0 : -1}
         @focus=${() => {
           this.focusedId = request.id;
+        }}
+        @click=${(event: MouseEvent) => {
+          const row = event.currentTarget as HTMLElement;
+          if (
+            event.detail === 1 &&
+            !event
+              .composedPath()
+              .some(
+                (node) =>
+                  node instanceof Element &&
+                  node.matches(
+                    'a,button,sl-button,details,input,sl-checkbox,list-select-checkbox'
+                  )
+              )
+          )
+            this.decisionKeys.choose(row, request.id);
         }}
       >
         <div class="approval-row" role="gridcell">
@@ -2670,23 +2765,33 @@ export class ApprovalsView extends AuthedElement {
             </div>
           </div>
           <div class="approval-actions">
-            ${actions
-              .filter((action) => action.id !== 'details')
-              .map(
-                (action) => html`
-                  <sl-button
-                    class=${`row-${action.id === 'approve' ? 'approve' : 'deny'}`}
-                    size="small"
-                    variant=${action.variant || 'default'}
-                    ?outline=${action.outline === true}
-                    ?loading=${action.loading === true}
-                    ?disabled=${action.disabled === true}
-                    @click=${() => action.onClick?.()}
-                  >
-                    ${action.label}
-                  </sl-button>
-                `
-              )}
+            ${
+              this.holding === request.id
+                ? html`<span role="status">Approving…</span>
+                    <sl-button
+                      size="small"
+                      data-undo
+                      @click=${() => undoHeld('approval:' + request.id)}
+                      >Undo</sl-button
+                    >`
+                : actions
+                    .filter((action) => action.id !== 'details')
+                    .map(
+                      (action) => html`
+                        <sl-button
+                          class=${`row-${action.id === 'approve' ? 'approve' : 'deny'}`}
+                          size="small"
+                          variant=${action.variant || 'default'}
+                          ?outline=${action.outline === true}
+                          ?loading=${action.loading === true}
+                          ?disabled=${action.disabled === true}
+                          @click=${() => action.onClick?.()}
+                        >
+                          ${action.label}
+                        </sl-button>
+                      `
+                    )
+            }
             <a class="row-details" href=${detailsAction?.href ?? '#'}
               >${detailsAction?.label ?? 'View'}</a
             >

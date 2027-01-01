@@ -1033,7 +1033,13 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
             inbox_recipient=inbox_recipient,
         )
         return (
-            query.order_by(self.model.requested_at.desc(), self.model.id.desc())
+            query.options(
+                selectinload(self.model.approval_workflow).load_only(
+                    models.ApprovalWorkflow.account_id,
+                    models.ApprovalWorkflow.require_reason,
+                )
+            )
+            .order_by(self.model.requested_at.desc(), self.model.id.desc())
             .offset(skip)
             .limit(limit)
             .all()

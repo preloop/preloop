@@ -1275,6 +1275,21 @@ describe('ApprovalsView', () => {
       ]);
     });
 
+    it('honors the live reason policy without reloading the page', async () => {
+      const element = await renderList([]);
+      const refresh = sinon.spy(element as any, 'refreshDecisionCausesSoon');
+      (element as any).handleWebSocketMessage({
+        type: 'approval_created',
+        approval_request_id: 'incoming',
+        tool_name: 'example_tool',
+        require_reason: true,
+        expires_at: inMinutes(1),
+      });
+      await element.updateComplete;
+      expect(rows(element)[0].querySelector('.row-approve')).to.equal(null);
+      expect(refresh.called).to.equal(false);
+    });
+
     it('refreshes an OAuth label omitted from a shared broadcast', async () => {
       const element = await renderList([]);
       const refresh = sinon.spy(element as any, 'refreshDecisionCausesSoon');
@@ -1348,17 +1363,60 @@ describe('ApprovalsView', () => {
       expect(location.href, 'opened a neighbour').to.equal(before);
     });
 
-    it('decides nothing when letters are typed on a focused row', async () => {
+    it('holds a deliberate approval for Undo and never arms a programmatic focus', async () => {
       const element = await renderList([
         baseRequest({ id: 'ar-1', expires_at: inMinutes(10) }),
       ]);
-      await press(element, 'j');
-      expect((element as any).focusedId).to.equal('ar-1');
-      for (const key of 'aAdD') await press(element, key);
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      expect(decisionCall('approve'), 'a letter approved').to.be.undefined;
-      expect(decisionCall('decline'), 'a letter denied').to.be.undefined;
+      rows(element)[0].focus();
+      for (const key of 'ad') await press(element, key);
+      expect(element.shadowRoot!.querySelector('[data-undo]')).to.equal(null);
       expect(document.querySelector('confirm-dialog')).to.equal(null);
+      await press(element, 'j');
+      await press(element, 'a', { shiftKey: true });
+      expect(element.shadowRoot!.querySelector('[data-undo]')).to.equal(null);
+      await press(element, 'a');
+      const undo =
+        element.shadowRoot!.querySelector<HTMLElement>('[data-undo]')!;
+      expect(undo).to.exist;
+      undo.click();
+      await waitUntil(() => !element.shadowRoot!.querySelector('[data-undo]'));
+      expect(decisionCall('approve')).to.equal(undefined);
+    });
+
+    it('focuses the reason on D, blocks blank required reasons and sends the comment on Enter', async () => {
+      const element = await renderList([
+        baseRequest({
+          id: 'ar-1',
+          expires_at: inMinutes(10),
+          require_reason: true,
+        }),
+      ]);
+      expect(rows(element)[0].querySelector('.row-approve')).to.equal(null);
+      await press(element, 'j');
+      await press(element, 'd');
+      const root = document.querySelector('confirm-dialog')!.shadowRoot!;
+      await waitUntil(() => root.activeElement?.localName === 'textarea');
+      const field = root.querySelector('textarea')!;
+      const enter = () =>
+        field.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: 'Enter',
+            bubbles: true,
+            composed: true,
+          })
+        );
+      field.value = '  ';
+      enter();
+      await nextFrame();
+      expect(decisionCall('decline')).to.equal(undefined);
+      field.value = 'Check the date';
+      enter();
+      await waitUntil(() => !!decisionCall('decline'));
+      expect(
+        JSON.parse(
+          String((decisionCall('decline')!.args[1] as RequestInit).body)
+        ).comment
+      ).to.equal('Check the date');
     });
 
     it('selects the focused row with x and says so to a screen reader', async () => {
@@ -1444,7 +1502,7 @@ describe('ApprovalsView', () => {
       const legend = element.shadowRoot?.querySelector('.key-legend');
       expect(legend, 'expected a key legend').to.exist;
       expect(legend?.textContent).to.contain('X select');
-      expect(legend?.textContent).to.not.match(/approve|deny/i);
+      expect(legend?.textContent).to.include('A approve or review · D deny');
     });
   });
 

@@ -44,7 +44,11 @@ from preloop.services.approval_attribution import (
     console_summary,
     notification_caller,
 )
-from preloop.services.approval_service import ApprovalService
+from preloop.services.approval_service import (
+    ApprovalService,
+    requires_reason,
+    requires_reason_async,
+)
 from preloop.services.member_scope import own_work_user_id
 from preloop.models.crud.member_display import member_name
 from preloop.services.continuation import (
@@ -785,6 +789,7 @@ def _for_caller(
     row: Any,
     current_user: User,
     *,
+    require_reason: bool | None = None,
     has_vote_event: bool = False,
     own_only: bool = False,
 ) -> ApprovalRequestResponse:
@@ -793,6 +798,7 @@ def _for_caller(
     Args:
         row: The approval request row (attribution already attached).
         current_user: The user the response is for.
+        require_reason: Policy resolved on the async session for decisions.
         has_vote_event: Whether CRUD found a recorded vote for this request.
         own_only: Only show the reader their own attribution.
 
@@ -804,6 +810,9 @@ def _for_caller(
     from preloop.services.approval_outcome import decline_count
 
     item = ApprovalRequestResponse.model_validate(row)
+    item.require_reason = (
+        requires_reason(row) if require_reason is None else require_reason
+    )
     if own_only and getattr(row, "requester_user_id", None) != current_user.id:
         item.requester_name = None
     item.managed_agent_name = console_caller(row, current_user.id if own_only else None)
@@ -1510,6 +1519,7 @@ async def approve_request(
         item = _for_caller(
             await attributed_async(async_db, updated),
             current_user,
+            require_reason=await requires_reason_async(async_db, updated),
             own_only=await run_db_off_loop(
                 lambda: own_work_user_id(db, current_user) is not None
             ),
@@ -1623,6 +1633,7 @@ async def decline_request(
         item = _for_caller(
             await attributed_async(async_db, updated),
             current_user,
+            require_reason=await requires_reason_async(async_db, updated),
             own_only=await run_db_off_loop(
                 lambda: own_work_user_id(db, current_user) is not None
             ),
@@ -1780,6 +1791,7 @@ async def decide_request(
         item = _for_caller(
             await attributed_async(async_db, updated),
             current_user,
+            require_reason=await requires_reason_async(async_db, updated),
             own_only=await run_db_off_loop(
                 lambda: own_work_user_id(db, current_user) is not None
             ),

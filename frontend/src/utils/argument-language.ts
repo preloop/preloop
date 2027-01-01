@@ -71,3 +71,50 @@ export function argumentLanguage(
     return 'javascript';
   return 'text';
 }
+
+/** Only prose fields can become Markdown, even when code contains markup. */
+export function proseArgument(field: string, value: unknown): boolean {
+  if (
+    typeof value !== 'string' ||
+    !value.trim() ||
+    /^(?:\*{3,}|\[?(?:redacted|masked|withheld)\]?|hidden, open in Preloop)$/i.test(
+      value.trim()
+    )
+  )
+    return false;
+  const name = field.replace(/([a-z])([A-Z])/g, '$1_$2').toLowerCase();
+  if (
+    /(^|[_-])(code|sql|query|script|cmd|command|shell|json|source|diff|patch)([_-]|$)/.test(
+      name
+    )
+  )
+    return false;
+  if (
+    !/(^|[_-])(markdown|md|message|body|description|comment|note|text|reply|content|summary|instructions?|reason|intent)([_-]|$)/.test(
+      name
+    )
+  )
+    return false;
+  if (
+    !/[\n\r]/.test(value) &&
+    !/(^|[_-])(markdown|md)$/.test(name) &&
+    !/(?:[*`]|~~|(?:^|\s)_[^_]+_|\[.+?\][([:]|<\S|^#{1,6} |^[-+>] )/.test(value)
+  )
+    return false;
+  if (
+    /^\s*(?:#!|(?:def|class|from|import|return|echo|curl|sudo|git|npm|python\d*)\s|\w+\s*=)/.test(
+      value
+    )
+  )
+    return false;
+  return argumentLanguage(value, field) === 'text';
+}
+
+/** A one-line summary cannot substitute for the formatted argument. */
+export function needsArgumentReader(args: Record<string, unknown>): boolean {
+  return Object.entries(args ?? {}).some(
+    ([name, value]) =>
+      (name === 'intent' && typeof value === 'string') ||
+      proseArgument(name, value)
+  );
+}

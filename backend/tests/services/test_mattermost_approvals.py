@@ -483,6 +483,32 @@ def test_buttons_need_a_reachable_callback(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("already_sent", [False, True])
+async def test_required_reason_uses_console(
+    mattermost: SimpleNamespace, real_app: FastAPI, already_sent: bool
+) -> None:
+    """Deny requires a reason even when policy changed after delivery."""
+    f = mattermost
+    request = make_request(f)
+    if already_sent:
+        await deliver(f, real_app, request)
+    crud_approval_workflow.update(
+        f.db, db_obj=request.approval_workflow, obj_in={"require_reason": True}
+    )
+    if already_sent:
+        response = await press(f, real_app, buttons(f)["Deny"])
+        assert "reason" in response.json()["ephemeral_text"]
+    else:
+        await deliver(f, real_app, request)
+        (attachment,) = f.posts[-1]["attachments"]
+        assert not attachment.get("actions")
+        assert "reason" in attachment["text"]
+    assert f"/console/approval/{request.id}" in f.posts[-1]["text"]
+    f.db.refresh(request)
+    assert request.status == "pending" and not request.responses
+
+
+@pytest.mark.asyncio
 async def test_loopback_instance_keeps_links(
     mattermost: SimpleNamespace, real_app: FastAPI, monkeypatch: pytest.MonkeyPatch
 ) -> None:

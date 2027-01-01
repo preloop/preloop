@@ -15,6 +15,7 @@ export interface ConfirmDialogOptions {
   /** Extra muted line under the message, for consequences worth spelling out. */
   detail?: string;
   content?: HTMLElement;
+  reason?: { required: boolean; value: string };
   validate?: () => boolean;
   /** Nested shadow DOM hides the actual trigger from document.activeElement. */
   returnFocusOnCancel?: HTMLElement;
@@ -213,6 +214,16 @@ export class ConfirmDialog extends LitElement {
   }
 
   private confirm(): void {
+    const reason = this.options?.reason;
+    if (reason) {
+      const field =
+        this.renderRoot.querySelector<HTMLTextAreaElement>('[data-reason]')!;
+      reason.value = field.value.trim();
+      field.setCustomValidity(
+        reason.required && !reason.value ? 'Give a reason before deciding.' : ''
+      );
+      if (!field.reportValidity()) return;
+    }
     if (this.options?.validate && !this.options.validate()) return;
     this.returnFocusOnCancel = undefined;
     if (this.remember && this.options?.rememberKey)
@@ -243,11 +254,11 @@ export class ConfirmDialog extends LitElement {
     });
   }
 
-  /** The least destructive answer takes focus when the dialog opens. */
-  private focusCancel(event: Event): void {
+  /** Focus the reason when requested, otherwise start on Cancel. */
+  private focusInitial(event: Event): void {
     if (event.target !== event.currentTarget) return;
     const cancel = this.renderRoot.querySelector(
-      'sl-button.cancel'
+      this.options?.reason ? '[data-reason]' : 'sl-button.cancel'
     ) as HTMLElement | null;
     if (!cancel) return;
     event.preventDefault();
@@ -279,7 +290,7 @@ export class ConfirmDialog extends LitElement {
             : nothing
         }
         ?open=${this.isOpen}
-        @sl-initial-focus=${(event: Event) => this.focusCancel(event)}
+        @sl-initial-focus=${(event: Event) => this.focusInitial(event)}
         @sl-after-hide=${(event: Event) => {
           if (event.target !== event.currentTarget) return;
           this.isOpen = false;
@@ -288,7 +299,10 @@ export class ConfirmDialog extends LitElement {
           const trigger = this.returnFocusOnCancel;
           this.returnFocusOnCancel = undefined;
           if (trigger?.isConnected) trigger.focus({ preventScroll: true });
-          if (options.consoleForm && this.options === options)
+          if (
+            (options.consoleForm || options.reason) &&
+            this.options === options
+          )
             this.options = null;
         }}
       >
@@ -304,6 +318,34 @@ export class ConfirmDialog extends LitElement {
             : nothing
         }
         ${options.content ?? nothing}
+        ${
+          options.reason
+            ? html`<label
+                >Reason (${options.reason.required ? 'required' : 'optional'})
+                <textarea
+                  data-reason
+                  rows="2"
+                  maxlength="2000"
+                  .value=${options.reason.value}
+                  ?required=${options.reason.required}
+                  @input=${(event: Event) => (event.target as HTMLTextAreaElement).setCustomValidity('')}
+                  @keydown=${(event: KeyboardEvent) => {
+                    if (
+                      event.key !== 'Enter' ||
+                      event.shiftKey ||
+                      event.isComposing ||
+                      event.ctrlKey ||
+                      event.metaKey ||
+                      event.altKey
+                    )
+                      return;
+                    event.preventDefault();
+                    if (!event.repeat) this.confirm();
+                  }}
+                ></textarea>
+              </label>`
+            : nothing
+        }
         ${
           options.rememberKey
             ? html`<sl-checkbox
@@ -361,6 +403,16 @@ function getConfirmDialog(): ConfirmDialog {
  */
 export function confirmDialog(options: ConfirmDialogOptions): Promise<boolean> {
   return getConfirmDialog().ask(options);
+}
+
+/** Return null on cancellation. An empty optional reason confirms the decision. */
+export async function confirmWithReason(
+  options: ConfirmDialogOptions,
+  required = false,
+  initial = ''
+): Promise<string | null> {
+  const reason = { required, value: initial };
+  return (await confirmDialog({ ...options, reason })) ? reason.value : null;
 }
 
 /** Test seam: drops the singleton so each case starts from a clean dialog. */

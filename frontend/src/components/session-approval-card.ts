@@ -26,7 +26,7 @@ import './argument-changes';
 import './approval-request-content';
 import { visibleApprovalArguments } from '../utils/approval-identity';
 import { requestNeedsForm } from '../actions/approval-actions';
-import { confirmDialog } from './confirm-dialog';
+import { confirmWithReason } from './confirm-dialog';
 import './question-answer-panel';
 import type { QuestionAnswerDetail } from './question-answer-panel';
 import './answer-form';
@@ -284,6 +284,11 @@ export class SessionApprovalCard extends LitElement {
   private async approve(
     scope: 'once' | 'session' | 'always' | null = null
   ): Promise<void> {
+    if (this.request.require_reason && !this.comment.trim()) {
+      this.error = 'Give a reason before approving.';
+      this.renderRoot.querySelector('textarea')?.focus();
+      return;
+    }
     const form = this.renderRoot.querySelector<AnswerForm>('answer-form');
     if (form && !form.validate()) return;
     await this.decide(true, {
@@ -296,17 +301,21 @@ export class SessionApprovalCard extends LitElement {
     const id = this.request.id;
     this.confirming = true;
     try {
-      if (
-        (await confirmDialog({
+      const comment = await confirmWithReason(
+        {
           title: 'Deny this request?',
           message: `${callLabel(this.request)} will not run.`,
           detail: 'The agent receives the denial and continues without it.',
           confirmLabel: 'Deny',
           variant: 'danger',
-        })) &&
-        this.request.id === id
-      )
+        },
+        this.request.require_reason,
+        this.comment
+      );
+      if (comment !== null && this.request.id === id) {
+        this.comment = comment;
         await this.decide(false);
+      }
     } finally {
       this.confirming = false;
     }
@@ -358,8 +367,11 @@ export class SessionApprovalCard extends LitElement {
         >
       </article>`;
     }
-    const command = commandOf(r.tool_args);
-    const args = visibleApprovalArguments(r.tool_args);
+    const withheld =
+      r.rule_context?.reference_only ||
+      r.tool_args?._preloop_reference === true;
+    const args = withheld ? {} : visibleApprovalArguments(r.tool_args);
+    const command = commandOf(args);
     const batches = hasToolArguments(r) ? batchLines(args) : [];
     return html`<article
       aria-label=${`Approval for ${callLabel(r)}`}
@@ -404,14 +416,18 @@ export class SessionApprovalCard extends LitElement {
       <approval-rule-context-block
         .ruleContext=${r.rule_context ?? null}
       ></approval-rule-context-block>
-      <details>
-        <summary>Arguments</summary>
-        <approval-request-content
-          outline
-          .args=${args}
-          .inspection=${argumentInspection(r.rule_context)}
-        ></approval-request-content>
-      </details>
+      ${
+        withheld
+          ? html`<p>Arguments withheld</p>`
+          : html`<details>
+              <summary>Arguments</summary>
+              <approval-request-content
+                outline
+                .args=${args}
+                .inspection=${argumentInspection(r.rule_context)}
+              ></approval-request-content>
+            </details>`
+      }
       ${batches.length ? html`<p data-batch>${batches.join(' · ')}</p>` : nothing}
       ${
         enabled
@@ -431,7 +447,7 @@ export class SessionApprovalCard extends LitElement {
                   ></question-answer-panel>`
                 : html` ${requestNeedsForm(r) ? html`<answer-form .schema=${r.question_schema} .items=${r.question_items || []} .author=${this.author} .disabled=${this.busy}></answer-form>` : nothing}
                     <label
-                      >Comment (optional)<textarea
+                      >${r.require_reason ? 'Reason (required)' : 'Comment (optional)'}<textarea
                         .value=${this.comment}
                         ?disabled=${this.busy}
                         @input=${(event: Event) => (this.comment = (event.target as HTMLTextAreaElement).value)}

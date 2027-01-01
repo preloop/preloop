@@ -117,8 +117,10 @@ import {
   defaultApplied,
   timeoutNotice,
 } from '../../utils/approvals';
+import { DecisionKeys } from '../../utils/decision-keys';
+import { letterKeysOn } from '../../console-inbox-bulk';
 import { isDecidableRequest } from '../../actions/approval-actions';
-import { confirmDialog, showToast } from '../../components/confirm-dialog';
+import { confirmWithReason, showToast } from '../../components/confirm-dialog';
 import { formatRelativeTime, parseUTCDate } from '../../utils/date';
 import { claudePromptSettingLink } from '../../utils/claude-prompts';
 import { formatAnswerValue } from '../../utils/question-form';
@@ -350,11 +352,60 @@ export class ApprovalView extends AuthedElement {
   @state()
   private decisionAuthor = '';
 
-  /**
-   * True while the deny confirmation is on screen. The decision keys listen on
-   * the document, so without this an A pressed over an open "Deny this
-   * request?" dialog would approve behind it.
-   */
+  private decisionKeys = new DecisionKeys(this);
+
+  private choosePage = (event: MouseEvent): void => {
+    if (
+      event.detail !== 1 ||
+      !this.canDecide ||
+      event
+        .composedPath()
+        .some(
+          (node) =>
+            node instanceof HTMLElement &&
+            (node.isContentEditable ||
+              node.matches(
+                'a,button,summary,input,textarea,select,sl-button,sl-checkbox,sl-dropdown,sl-menu,sl-dialog,sl-drawer,[role=button]'
+              ))
+        )
+    )
+      return;
+    this.decisionKeys.choose(this, this.requestId);
+  };
+
+  private pageKey = (event: KeyboardEvent): void => {
+    if (
+      !this.canDecide ||
+      this.submitting ||
+      this.confirming ||
+      !this.isLive ||
+      this.approvalRequest?.id !== this.requestId ||
+      this.decisionKeys.blocked(event)
+    )
+      return;
+    const target = event.composedPath()[0];
+    if (target !== this && target !== document.body && target !== document)
+      return;
+    const key = event.key.toLowerCase();
+    if (event.key.length === 1 && !letterKeysOn()) return;
+    if (['j', 'k', 'arrowup', 'arrowdown'].includes(key)) {
+      if (key.length === 1) event.preventDefault();
+      this.decisionKeys.choose(this, this.requestId);
+      return;
+    }
+    if (
+      !['a', 'd'].includes(key) ||
+      !this.decisionKeys.take(event, this.requestId)
+    )
+      return;
+    const button = this.renderRoot.querySelector<
+      HTMLElement & { disabled: boolean }
+    >(key === 'a' ? '.approve' : '.deny');
+    if (!button || button.disabled) return;
+    if (key === 'a' && this.publicOnly) void this.handleApprove(true);
+    else button.click();
+  };
+
   private confirming = false;
 
   private unsubscribe?: () => void;
@@ -1034,6 +1085,7 @@ export class ApprovalView extends AuthedElement {
   protected willUpdate(changed: PropertyValues) {
     super.willUpdate(changed);
     if (changed.has('requestId')) {
+      this.decisionKeys.clear();
       this.hiddenCallLines = 0;
       void this.loadApprovalRequest();
     }
@@ -1061,9 +1113,9 @@ export class ApprovalView extends AuthedElement {
     // Connect to WebSocket for real-time approval updates
     this.connectWebSocket();
 
-    // The decision keys work wherever focus is, so the listener sits on the
-    // document rather than on the host: a key pressed before anything inside
-    // the page is focused never reaches the host element.
+    this.tabIndex = -1;
+    this.addEventListener('click', this.choosePage);
+    window.addEventListener('keydown', this.pageKey);
     this.startTicking();
     void this.loadPermissions();
   }
@@ -1089,6 +1141,8 @@ export class ApprovalView extends AuthedElement {
   }
 
   disconnectedCallback() {
+    this.removeEventListener('click', this.choosePage);
+    window.removeEventListener('keydown', this.pageKey);
     ++this.requestGeneration;
     this.caseAbort?.abort();
     this.receiptDelays = [];
@@ -1519,7 +1573,8 @@ export class ApprovalView extends AuthedElement {
   private async submitDecision(
     action: 'approve' | 'decline',
     options: ApprovalDecisionOptions,
-    successMessage: string
+    successMessage: string,
+    keyboard = false
   ) {
     if (
       !this.approvalRequest ||
@@ -1568,26 +1623,58 @@ export class ApprovalView extends AuthedElement {
     }
     this.editError = '';
 
+    const publicRequest = this.publicOnly;
+    // A public click posts immediately. A keyboard approval can outlive
+    // this page, so bind the token to its request before offering Undo.
+    const token = publicRequest
+      ? new URLSearchParams(window.location.search).get('token')
+      : null;
+    let held = false;
+    if (
+      action === 'approve' &&
+      !this.isQuestion &&
+      (!publicRequest || keyboard)
+    ) {
+      const waiting = holdApproval(
+        [`approval:${requestId}`],
+        this.approvalRequest.expires_at ?? null
+      );
+      held = this.undoable;
+      if (held) {
+        await this.updateComplete;
+        this.renderRoot
+          .querySelector<HTMLElement>('[data-undo]')
+          ?.focus({ preventScroll: true });
+      }
+      const going = await waiting;
+      // The page may show another request by now, or this one again. The
+      // approval still goes out.
+      if (requestId === this.requestId) this.submitting = going.size > 0;
+      if (!going.size) return;
+    }
+
     // Public-token rendering (viewer outside the account): the decision goes
     // through the token endpoint, which authorizes exactly this request.
-    if (this.publicOnly) {
-      const token = new URLSearchParams(window.location.search).get('token');
+    if (publicRequest) {
       try {
+        const sent = JSON.stringify({
+          action: action === 'approve' ? 'approve' : 'decline',
+          comment: options.comment || null,
+          ...(options.answer ? { answer: options.answer } : {}),
+          ...(body.arguments_version != null
+            ? { arguments_version: body.arguments_version }
+            : {}),
+        });
         const response = await fetch(
           `/approval/${requestId}/decide?token=${encodeURIComponent(
             token || ''
           )}`,
           {
             method: 'POST',
+            // Browsers reject oversized keepalive requests even on an open page.
+            keepalive: keyboard && new Blob([sent]).size <= 64 * 1024,
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              action: action === 'approve' ? 'approve' : 'decline',
-              comment: options.comment || null,
-              ...(options.answer ? { answer: options.answer } : {}),
-              ...(body.arguments_version != null
-                ? { arguments_version: body.arguments_version }
-                : {}),
-            }),
+            body: sent,
           }
         );
         if (!response.ok) {
@@ -1648,26 +1735,6 @@ export class ApprovalView extends AuthedElement {
           this.submitting = false;
       }
       return;
-    }
-
-    let held = false;
-    if (action === 'approve' && !this.isQuestion) {
-      const waiting = holdApproval(
-        [`approval:${requestId}`],
-        this.approvalRequest.expires_at ?? null
-      );
-      held = this.undoable;
-      if (held) {
-        await this.updateComplete;
-        this.renderRoot
-          .querySelector<HTMLElement>('[data-undo]')
-          ?.focus({ preventScroll: true });
-      }
-      const going = await waiting;
-      // The page may show another request by now, or this one again. The
-      // approval still goes out.
-      if (requestId === this.requestId) this.submitting = going.size > 0;
-      if (!going.size) return;
     }
 
     try {
@@ -2030,7 +2097,21 @@ export class ApprovalView extends AuthedElement {
     }
   }
 
-  private async handleApprove() {
+  private keyLegend(): unknown {
+    return letterKeysOn()
+      ? html`<small
+          >Click the request or press J or K to focus · A approve · D deny with
+          a reason</small
+        >`
+      : nothing;
+  }
+
+  private async handleApprove(keyboard = false) {
+    if (this.approvalRequest?.require_reason && !this.comment.trim()) {
+      this.renderRoot.querySelector<HTMLElement>('.decision-comment')?.focus();
+      showToast('Give a reason before approving.', 'warning');
+      return;
+    }
     let correction: ArgumentCorrection | null = null;
     if (this.editing) {
       const answer = this.editor?.correction() ?? null;
@@ -2055,7 +2136,8 @@ export class ApprovalView extends AuthedElement {
         answer: form ? form.answer : null,
         ...correction,
       },
-      correction ? 'Approved with changes.' : 'Request approved.'
+      correction ? 'Approved with changes.' : 'Request approved.',
+      keyboard
     );
   }
 
@@ -2064,19 +2146,22 @@ export class ApprovalView extends AuthedElement {
     const request = this.approvalRequest;
     if (!request || this.confirming) return;
     this.confirming = true;
-    let confirmed = false;
+    let comment: string | null;
     try {
-      confirmed = await confirmDialog(
+      comment = await confirmWithReason(
         denyConfirmation({
           tool: request.tool_name,
           agent: request.managed_agent_name,
           approvalsRequired: this.caseData?.routing.approvals_required,
-        })
+        }),
+        request.require_reason,
+        this.comment
       );
     } finally {
       this.confirming = false;
     }
-    if (!confirmed || request !== this.approvalRequest) return;
+    if (comment === null || request !== this.approvalRequest) return;
+    this.comment = comment;
     await this.submitDecision(
       'decline',
       { comment: this.comment },
@@ -3428,10 +3513,12 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
   /** Comment and standing-allow choices sent with the header decision. */
   private renderCaseDecision(request: ApprovalRequest) {
     return html`<div class="case-decision">
+      ${this.keyLegend()}
       <sl-input
         class="decision-comment"
         size="small"
-        placeholder="Comment (optional), sent with your decision"
+        ?required=${request.require_reason}
+        placeholder=${request.require_reason ? 'Reason (required)' : 'Comment (optional), sent with your decision'}
         aria-label="Comment, sent with your decision"
         .value=${this.comment}
         @sl-input=${(e: any) => (this.comment = e.target.value)}
@@ -3652,7 +3739,7 @@ ${visibleText(JSON.stringify(items[first.index], null, 2))}</pre>
                   class="approve"
                   ?loading=${this.submitting}
                   ?disabled=${this.submitting || data?.can_approve === false}
-                  @click=${this.handleApprove}
+                  @click=${() => this.handleApprove()}
                   >${this.approveLabel}</sl-button
                 >`
         }`
@@ -4331,11 +4418,13 @@ ${visibleText(JSON.stringify(items[first.index], null, 2))}</pre>
               : ''
           }
         </div>
+        ${this.keyLegend()}
         <sl-input
           class="decision-comment"
           size="small"
-          label="Comment (optional)"
-          placeholder="Comment (optional)"
+          ?required=${request.require_reason}
+          label=${request.require_reason ? 'Reason (required)' : 'Comment (optional)'}
+          placeholder=${request.require_reason ? 'Reason (required)' : 'Comment (optional)'}
           .value=${this.comment}
           @sl-input=${(e: any) => (this.comment = e.target.value)}
           ?disabled=${this.submitting}
@@ -4378,7 +4467,7 @@ ${visibleText(JSON.stringify(items[first.index], null, 2))}</pre>
               : html`<sl-button
                     class="approve"
                     variant="success"
-                    @click=${this.handleApprove}
+                    @click=${() => this.handleApprove()}
                     ?loading=${this.submitting}
                     ?disabled=${this.submitting}
                   >
