@@ -145,6 +145,26 @@ def sign_in_method_allowed(user: models.User, methods: list[str]) -> bool:
     return any(method in PASSKEY_ONLY_ALLOWED_METHODS for method in methods)
 
 
+def _relies_on_unrelated_sso(
+    db: Session, user: models.User, context: Mapping[str, Any]
+) -> bool:
+    """Whether the only strong method is SSO of an account that is not above this one.
+
+    The identity provider of an account speaks for its own members and for
+    those of its sub-accounts. A passkey belongs to the person, so it counts
+    wherever it was used. A context without the signing-in account predates
+    that claim and is accepted, as in :func:`has_sso_context`.
+    """
+    source = context.get("auth_account_id")
+    if "passkey" in context.get("amr", []) or source in (None, str(user.account_id)):
+        return False
+    from preloop.models.crud import crud_account
+
+    account = crud_account.get(db, id=user.account_id)
+    above = [str(value) for value in (getattr(account, "hierarchy_path", None) or [])]
+    return source not in above
+
+
 def passkey_only_refusal() -> HTTPException:
     """The 401 every refused sign-in path returns for a passkey-only user."""
     return HTTPException(
@@ -172,6 +192,8 @@ def _enforce_core_policy(
       generation was ended (passkey-only enable, recovery reset) and is
       refused on access, refresh and exchange.
     * A passkey-only membership refuses sessions proven by a weaker method.
+      SSO of an unrelated account does not open a session or a grant either;
+      a session opened before that rule continues until it expires.
     """
     if (
         purpose not in {"login", "switch"}
@@ -186,7 +208,12 @@ def _enforce_core_policy(
             raise HTTPException(401, "Invalid channel authentication context")
         return
     methods = list(context.get("amr", []))
-    if sign_in_method_allowed(user, methods):
+    if sign_in_method_allowed(user, methods) and not (
+        purpose in {"switch", "exchange"}
+        and methods
+        and is_passkey_only(user)
+        and _relies_on_unrelated_sso(db, user, context)
+    ):
         return
     # Enabling the policy replaces the current strongly authenticated session.
     # Keep its original assurance while allowing only that membership's session
