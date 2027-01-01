@@ -1,5 +1,6 @@
 import { setViewport } from '@web/test-runner-commands';
 import { html, fixture, expect, nextFrame, waitUntil } from '@open-wc/testing';
+import { replayText } from './rule-proposal-summary';
 import { policyProposalPage } from '../policy-proposals-api';
 import sinon from 'sinon';
 import { invalidateUserProfileCache } from '../api';
@@ -44,6 +45,73 @@ describe('Rule proposals', () => {
       ],
     },
   };
+
+  it('distinguishes no calls, no changes and an incomplete replay', () => {
+    const empty = { days: 7, sampled: 0, compared: 0, changed: 0 };
+    expect(replayText(empty)).to.include('No recent calls');
+    expect(replayText({ ...empty, sampled: 3 })).to.include('3 skipped');
+    expect(replayText({ ...empty, sampled: 3, compared: 1 })).to.include(
+      'No decisions would change in 1 checked'
+    );
+  });
+
+  it('explains a conditional allowance and reports replay gaps', async () => {
+    const row = {
+      ...proposal,
+      proposer_name: 'Editor',
+      submitted_at: '2026-01-01T10:00:00Z',
+      effect: {
+        caller: 'All callers',
+        decision: 'Conditional',
+        risk: 'loosens',
+        groups: [
+          {
+            server: 'Analytics',
+            tools: ['write'],
+            before: 'Ask Review',
+            after: 'Depends on arguments',
+          },
+        ],
+        branches: [
+          {
+            server: 'Analytics',
+            tool: 'write',
+            action: 'Allow',
+            when: 'when count is above 2',
+            condition: 'args.count > 2',
+            description: 'Batch writes',
+            before: 'Ask Review',
+            otherwise: 'Ask Review',
+          },
+        ],
+      },
+      simulation: {
+        days: 7,
+        compared: 1,
+        changed: 1,
+        sampled: 2,
+        changes: [
+          { tool: 'write', before: 'require_approval', after: 'allow' },
+        ],
+      },
+    };
+    const view = await fixture<PolicyProposals>(
+      html`<policy-proposals expanded .proposal=${row}></policy-proposals>`
+    );
+    const root = view.shadowRoot!;
+    for (const text of [
+      'without approval',
+      'Other calls',
+      'Batch writes',
+      '1 skipped',
+      'Ask → Allow',
+      'May loosen access',
+    ])
+      expect(root.textContent?.replace(/\s+/g, ' ')).to.contain(text);
+    expect(
+      root.querySelector('details:not([open]) code')?.textContent
+    ).to.contain('args.count');
+  });
 
   it('shows the signed-in reviewer their own channels', async () => {
     const row = {

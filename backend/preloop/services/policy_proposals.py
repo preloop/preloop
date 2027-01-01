@@ -28,6 +28,43 @@ from preloop.services.policy_changes import (
 from preloop.services.policy_replay import replay
 
 
+def review_fields(row: models.PolicyProposal) -> dict[str, Any]:
+    """Explain queued tool edits from their frozen evidence, without rereading live rules."""
+    review = {k: v for k, v in row.review.items() if k != "tool_revision"}
+    effect = review.get("effect") or {}
+    if "tool_revision" not in row.review or effect.get("branches"):
+        return review
+    prior = {
+        (group["server"], name): group["before"]
+        for group in effect.get("groups", [])
+        if group["after"] == "Depends on arguments"
+        for name in group["tools"]
+    }
+    if not prior:
+        return review
+    try:
+        patch = PolicyDocument.model_validate(row.patch)
+    except ValidationError:
+        return review
+    # Only an explicit fallback in the patch is evidence of the old proposal's
+    # behavior on a miss. The account defaults may have changed since submission.
+    preview = tool_effect(PolicyDocument(metadata=patch.metadata), patch)
+    branches = preview.get("branches", [])
+    for branch in branches:
+        key = (branch["server"], branch["tool"])
+        if key not in prior:
+            return review
+        branch["before"] = prior[key]
+    if branches and len(branches) == len(prior):
+        review["effect"] = {**effect, "branches": branches}
+        if any(
+            b["action"] == "Allow" and b["before"].startswith("Ask ") for b in branches
+        ):
+            review["effect"]["risk"] = "loosens"
+            review["summary"] = {**review["summary"], "loosens": True}
+    return review
+
+
 def display(
     row: models.PolicyProposal, *, summary_only: bool = False
 ) -> dict[str, Any]:
@@ -51,9 +88,10 @@ def display(
         )
     return dict(
         **result,
+        submitted_at=row.created_at.replace(tzinfo=UTC).isoformat(),
         proposer=row.proposer,
         decided_by=str(row.decided_by) if row.decided_by else None,
-        **{k: v for k, v in row.review.items() if k != "tool_revision"},
+        **review_fields(row),
     )
 
 
@@ -186,7 +224,7 @@ def review_change(
             raise ValueError("Proposer unavailable")
         review["tool_revision"] = tool_revision(db, member, current, patch, origins)
         review["effect"] = tool_effect(current, patch)
-        if replay_loosens:
+        if review["summary"]["loosens"]:
             review["effect"]["risk"] = "loosens"
         review["summary"]["loosens"] = review["effect"]["risk"] == "loosens"
     row = queue.create(

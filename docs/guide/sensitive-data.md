@@ -247,6 +247,41 @@ names; builtins use `preloop-mcp`) and `scope.agents` (managed agent IDs). Model
 targets honor agent scope, not tool/server scopes. An empty scope covers every
 call for its targets. Detectors run only when a rule is in scope.
 
+Choose **All tools except** to hide addresses by default and let one tool
+receive the original address. Search for the tool or its server, check the
+server name, then select the tool. Remove a selection with its × button.
+
+[Download the example](examples/sensitive-data/tool-exceptions.yaml).
+
+```yaml
+version: "1.0"
+metadata:
+  name: Tool exceptions
+sensitive_data:
+  rules:
+    - id: hide-addresses
+      "on": [tool.args, tool.result]
+      action: redact
+      redact_upstream: true
+      types: [email]
+      scope:
+        exclude_tools:
+          - server: mail
+            tool: send-email
+```
+
+This skips the rule for both live and stored content on that exact route.
+A new tool or a tool called `send-email` on another server stays covered.
+To exempt an entire server, add `exclude_servers: [archive]` under `scope`.
+This includes future tools on that server. Use exact, case-sensitive names.
+Check validation warnings for unavailable routes before applying.
+
+The same exceptions work in `reference_only` entries. Nonempty inclusion
+lists must all match. An exception wins over any inclusion in the same rule.
+Other rules still apply. Tool exceptions never exempt model prompts or replies.
+Older clients can keep sending the original scope fields. Use an updated
+server to enforce exceptions.
+
 `preloop policy apply` rejects a tool rule or `reference_only` entry whose
 `scope.servers` names a server that is neither under `mcp_servers` in the file
 nor configured in or shared with the account. Such a rule would match no call.
@@ -290,8 +325,9 @@ keeps or expires the remaining records; it cannot recover omitted payloads.
 
 ## Reference-only records and verification
 
-`sensitive_data.reference_only` must name a tool, server or agent; an empty
-scope is refused. `keep_fields` names the minimum metadata to retain:
+Each `sensitive_data.reference_only` entry must select a tool, server or agent
+or specify at least one exception. An empty scope is refused. Use
+`keep_fields` to choose the minimum metadata to retain.
 
 - `$.consent_id` reads an argument; `$result.consent_id` reads a structured
   result or its first JSON text block.
@@ -489,8 +525,9 @@ What it covers:
 | Session timeline (`runtime_session_activity`) | `summary` (tool rules), `metadata` and the content of its model calls in `gateway_call_body` and `gateway_request_context` (account-wide rules) | As the timeline writer applies them |
 | Session search index | chunk text | Account-wide redact rules, as the indexer applies them. A changed chunk loses its embedding and is queued to be embedded again from the redacted text. |
 
-Stored audit and approval rows do not record the MCP server of a call. On
-those rows a rule that names both tools and servers applies by tool name; a
+When a stored row records the resolved server, the same exceptions apply.
+A row without a known server cannot qualify for a tool or server exception.
+On those older rows a rule that names both tools and servers applies by tool name; a
 rule that names only servers does not apply. Agent-scoped rules apply where
 the row records the agent: an approval's managed agent, or an audit row whose
 `managed_agent_id` is set or whose runtime principal is a managed agent. A

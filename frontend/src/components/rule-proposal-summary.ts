@@ -1,5 +1,9 @@
 import { html, nothing } from 'lit';
-import type { PolicyProposal, RuleEffect } from '../policy-proposals-api';
+import type {
+  PolicyProposal,
+  RuleEffect,
+  RuleBranch,
+} from '../policy-proposals-api';
 import { formatFutureRelativeTime } from '../utils/date';
 import { showToast } from './confirm-dialog';
 
@@ -29,17 +33,59 @@ export function ruleCount(row: ReviewSummary): string {
   return count + (count === 1 ? ' rule' : ' rules');
 }
 
+export function branchText(branch: RuleBranch): string {
+  const who = branch.server + ' / ' + branch.tool;
+  const action =
+    branch.action === 'Allow'
+      ? 'can run without approval'
+      : branch.action === 'Deny'
+        ? 'is blocked'
+        : branch.action === 'Ask'
+          ? 'requires approval'
+          : 'needs further evaluation';
+  const fallback = branch.otherwise;
+  const other = fallback.startsWith('Ask ')
+    ? 'Other calls ' +
+      (branch.before.startsWith('Ask ') ? 'still ' : '') +
+      'follow the approval rules' +
+      (branch.other_route ? ' for ' + branch.other_route : '') +
+      '.'
+    : fallback.startsWith('Allowed') || fallback === 'Explicitly allowed'
+      ? 'Other calls are allowed.'
+      : fallback.startsWith('Blocked')
+        ? 'Other calls are blocked.'
+        : 'Other calls need further evaluation.';
+  return (
+    who +
+    ' ' +
+    action +
+    ' ' +
+    (branch.when || 'when the condition matches') +
+    '. ' +
+    other
+  );
+}
+
 export function sentence(row: ReviewSummary): string {
   const e = row.effect;
   if (!e) return 'Review the proposed changes to the active rules.';
   if (!e.caller) return missingMember;
+  if (
+    e.branches?.length === 1 &&
+    e.groups.flatMap((group) => group.tools).length === 1
+  )
+    return 'For ' + e.caller.toLowerCase() + ', ' + branchText(e.branches[0]);
+  if (e.branches?.length)
+    return 'Change approval conditions for ' + scope(e) + ' at account level.';
   if (e.caller === 'All callers' && e.risk === 'reroutes')
     return `Change who approves or how often for ${scope(e)} at account level.`;
   if (e.caller === 'All callers')
     return `Apply ${ruleCount(row)} to ${scope(e)} at account level.`;
   const target = scope(e);
   const when =
-    e.condition && e.condition !== 'true' ? ' when the condition matches' : '';
+    e.condition && e.condition !== 'true'
+      ? ' ' + (e.when || 'when the condition matches')
+      : '';
   const uncertain = e.groups.some((g) => g.after === 'Impact unknown');
   if (
     uncertain ||
@@ -66,6 +112,7 @@ export function sentence(row: ReviewSummary): string {
 }
 
 export function riskLabel(row: ReviewSummary): string {
+  if (row.summary.loosens) return 'May loosen access';
   switch (row.effect?.risk) {
     case 'tightens':
       return 'Tightens access';
@@ -76,9 +123,7 @@ export function riskLabel(row: ReviewSummary): string {
     case 'loosens':
       return 'May loosen access';
     default:
-      return !row.effect && row.summary.loosens
-        ? 'May loosen access'
-        : 'Impact unknown · check before applying';
+      return 'Impact unknown · check before applying';
   }
 }
 
@@ -106,30 +151,73 @@ export function copyId(id: string): unknown {
 
 export type ProposalPreview = Pick<
   PolicyProposal,
-  'id' | 'status' | 'effect' | 'proposer_name' | 'expires_at'
->;
+  'id' | 'status' | 'effect' | 'proposer_name' | 'expires_at' | 'submitted_at'
+> &
+  Partial<Pick<PolicyProposal, 'simulation' | 'summary'>>;
 
 export function people(row: ProposalPreview): string {
   const e = row.effect;
-  if (!e)
-    return `Caller · Not recorded · Proposed by ${row.proposer_name || missingMember} · See technical details`;
-  return `Caller · ${e.caller ?? missingMember} · Proposed by ${row.proposer_name || missingMember} · Approval route (who approves future calls) · ${e.recipient || (['Allow', 'Deny'].includes(e.decision) ? 'No approval needed' : 'Check rules')}`;
+  const by =
+    'Proposed by ' +
+    (row.proposer_name || missingMember) +
+    (row.submitted_at
+      ? ' · ' + new Date(row.submitted_at).toLocaleString()
+      : '');
+  if (e?.branches?.length)
+    return (
+      by +
+      ' · Account rule for all callers. Other restrictions may still apply.'
+    );
+  if (!e) return `Caller · Not recorded · ${by} · See technical details`;
+  return `Caller · ${e.caller ?? missingMember} · ${by} · Approval route (who approves future calls) · ${e.recipient || (['Allow', 'Deny'].includes(e.decision) ? 'No approval needed' : 'Check rules')}`;
 }
 
 export function inboxRow(row: ProposalPreview, target: string): unknown {
-  const title = row.effect
-    ? row.effect.decision + ' · ' + scope(row.effect)
-    : 'Rule proposal';
+  const title =
+    row.effect?.branches?.length === 1 &&
+    row.effect.groups.flatMap((g) => g.tools).length === 1
+      ? branchText(row.effect.branches[0])
+      : row.effect
+        ? row.effect.decision + ' · ' + scope(row.effect)
+        : 'Rule proposal';
   return html`<div class="proposal-link">
     <a href=${target + '?proposal=' + encodeURIComponent(row.id)}>
       <span
         ><strong>${title}</strong>
         · ${row.status === 'conflict' ? 'Conflict · ' : ''}Expires
         ${formatFutureRelativeTime(row.expires_at, new Date())}
-        <br />${people(row)}</span
+        <br />${people(row)}
+        ${row.summary?.loosens || row.effect?.risk === 'loosens' ? html`<br /><strong>May loosen access</strong>` : nothing}
+        ${row.simulation ? html`<br />${replayText(row.simulation)}` : nothing}</span
       > </a
     >${copyId(row.id)}
   </div>`;
+}
+
+export function replayText(simulation: PolicyProposal['simulation']): string {
+  if (!simulation.days) return 'No past calls checked';
+  const skipped = simulation.sampled - simulation.compared;
+  const result = !simulation.sampled
+    ? 'No recent calls found'
+    : !simulation.compared
+      ? 'No past calls checked'
+      : simulation.changed
+        ? simulation.changed +
+          ' of ' +
+          simulation.compared +
+          ' decisions would change'
+        : 'No decisions would change in ' +
+          simulation.compared +
+          ' checked calls';
+  return (
+    'Last ' +
+    simulation.days +
+    ' days · ' +
+    result +
+    ' · ' +
+    skipped +
+    ' skipped'
+  );
 }
 
 export function receipt(

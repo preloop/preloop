@@ -2,6 +2,8 @@ import { disclose } from '../../console-motion';
 import '../../components/policy-simulator';
 import '../../components/policy-explorer';
 import '../../components/sensitive-data-panel';
+import '../../components/sensitive-scope';
+import type { ScopeRoute } from '../../components/sensitive-scope';
 import type { SensitiveDataPanel } from '../../components/sensitive-data-panel';
 import { html, nothing } from 'lit';
 import { isMap, parseDocument, stringify } from 'yaml';
@@ -26,6 +28,12 @@ import { confirmDialog } from '../../components/confirm-dialog';
 import { statusBadge } from '../../utils/status-badge';
 import {
   blockYaml,
+  readScope,
+  scopeMode,
+  scopeLabel,
+  hasExceptions,
+  type Scope,
+  type ScopeMode,
   readSensitiveData,
   ALL_TARGETS,
   TARGET_LABELS,
@@ -73,7 +81,7 @@ interface DataRow {
   upstream: boolean;
   restore_to?: RestoreDestination[];
   conditional?: boolean;
-  scope: Record<string, string[]>;
+  scope: Partial<Scope>;
 }
 interface DraftRule {
   id: string;
@@ -81,7 +89,7 @@ interface DraftRule {
   on?: SensitiveTarget[];
   types?: string[];
   action?: string;
-  scope?: Record<string, string[]>;
+  scope?: Partial<Scope>;
   redact_upstream?: boolean;
   restore_to?: RestoreDestination[];
 }
@@ -112,7 +120,7 @@ interface Review {
     };
     source?: string;
     targets?: SensitiveTarget[];
-    scope?: Record<string, string[]>;
+    scope?: Partial<Scope>;
     effect?: string;
     workflow?: string;
     subjects?: unknown;
@@ -176,11 +184,8 @@ function download(text: string, name: string): void {
   anchor.click();
   setTimeout(() => URL.revokeObjectURL(anchor.href), 1000);
 }
-function describe(scope?: Record<string, string[]>): string {
-  const details = Object.entries(scope || {})
-    .filter(([, v]) => v?.length)
-    .map(([k, v]) => k + ' · ' + v.join(', '));
-  return details.join(' · ') || 'All agents and routes';
+function describe(scope?: Partial<Scope>): string {
+  return scopeLabel(scope || {});
 }
 
 /** Ephemeral editor state. Only an unsaved file survives navigation inside this scope. */
@@ -231,6 +236,9 @@ export class PolicyFiles {
   private typeOptions: SensitiveDataTypeInfo[] = [];
   private agents: { id: string; name: string }[] = [];
   private tools: string[] = [];
+  private routes: ScopeRoute[] = [];
+  private dataScope = readScope({});
+  private mode: ScopeMode = 'all';
   private servers: string[] = [];
   private optionsError = '';
   private openDraft = false;
@@ -1175,6 +1183,8 @@ sensitive_data:
   private async dataEditor(title: string, row?: DataRow): Promise<void> {
     this.open(title);
     this.editing = row;
+    this.dataScope = readScope(row?.scope);
+    this.mode = scopeMode(this.dataScope);
     this.restoreTo = [];
     this.chosen = {
       types: row?.types || [],
@@ -1222,6 +1232,7 @@ sensitive_data:
               name: a.display_name || a.id,
             })) || []
           : [];
+      this.routes = tools.status === 'fulfilled' ? tools.value || [] : [];
       this.tools =
         tools.status === 'fulfilled'
           ? [...new Set(tools.value?.map((t) => t.name))]
@@ -1303,7 +1314,7 @@ sensitive_data:
             : row.state === 'reference'
               ? 'Selected fields'
               : 'All types'),
-        row.source.length ? row.source.join(', ') : 'All routes',
+        describe(row.scope),
         targets(row.targets),
       ],
       actions: html`<section>
@@ -1393,16 +1404,22 @@ sensitive_data:
     const id = String(data.get('id')).trim();
     const on = data.getAll('on') as SensitiveTarget[];
     const types = data.getAll('type') as string[];
-    const scope = Object.fromEntries(
-      ['tools', 'servers', 'agents'].map((k) => [k, data.getAll(k) as string[]])
-    );
+    const scope = this.dataScope;
     const original = rules.find((rule) => rule.id === row?.name);
     if (!id || (!row && rules.some((r) => r.id === id)))
       this.error = 'Choose a unique rule name.';
     else if (!on.length || !types.length)
       this.error = 'Choose a data type and at least one direction.';
+    else if (this.mode === 'except' && !hasExceptions(scope))
+      this.error = 'Choose a tool or server to exclude.';
     else if (
-      (scope.tools.length || scope.servers.length) &&
+      this.mode === 'targets' &&
+      !scope.tools.length &&
+      !scope.servers.length
+    )
+      this.error = 'Choose a tool or server.';
+    else if (
+      (scope.tools.length || scope.servers.length || hasExceptions(scope)) &&
       !on.some((t) => t.startsWith('tool.'))
     )
       this.error = 'Select tool inputs or outputs for a tool or server scope.';
@@ -1451,6 +1468,7 @@ sensitive_data:
         .readonly=${!this.host.manage}
         .saving=${this.busy}
         .agents=${this.agents}
+        .routes=${this.routes}
         .tools=${this.tools}
         .servers=${this.servers}
         .optionsError=${this.optionsError}
@@ -1461,19 +1479,6 @@ sensitive_data:
     row?.types.forEach((t) => {
       if (!types.has(t)) types.set(t, t);
     });
-    const scope = (
-      key: string,
-      label: string,
-      choices: string[],
-      names?: string[]
-    ) => {
-      const selected = row?.scope[key] || [];
-      return html`<label
-        >${label}<select name=${key} multiple size="4">
-          ${[...new Set([...choices, ...selected])].map((id, i) => html`<option value=${id} ?selected=${selected.includes(id)}>${names?.[i] || id}</option>`)}
-        </select></label
-      >`;
-    };
     const choose = (e: Event) => {
       const form = (e.target as HTMLElement).closest('form');
       if (!form) return;
@@ -1528,18 +1533,20 @@ sensitive_data:
           : nothing
       }
       <details ?open=${!!row?.source.length}>
-        <summary>More options · Narrow scope</summary>
-        <p>
-          Empty selections cover all routes. Tools and servers only limit tool
-          traffic. Model checks cover all models used by selected agents.
-        </p>
-        ${scope(
-          'agents',
-          'Agents',
-          this.agents.map((a) => a.id),
-          this.agents.map((a) => a.name)
-        )}
-        ${scope('servers', 'Servers', this.servers)}${scope('tools', 'Tools', this.tools)}
+        <summary>Scope · ${scopeLabel(this.dataScope)}</summary>
+        <sensitive-scope
+          .scope=${this.dataScope}
+          .mode=${this.mode}
+          .routes=${this.routes}
+          .tools=${this.tools}
+          .agents=${this.agents}
+          .servers=${this.servers}
+          .changeScope=${(scope: Scope, mode: ScopeMode) => {
+            this.dataScope = scope;
+            this.mode = mode;
+            this.host.requestUpdate();
+          }}
+        ></sensitive-scope>
       </details>
     </form>`;
   }

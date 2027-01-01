@@ -778,3 +778,30 @@ tools:
         )
     assert result.decision == expected
     assert result.matched_rule == ("draft-2" if expected == "allow" else "draft-1")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("name", "expected"), [("lookup", "allow"), ("new", "deny")])
+async def test_sensitive_data_builtin_exception(name: str, expected: str) -> None:
+    """Simulation uses the same server identity for builtins as live enforcement."""
+    request = PolicyEvaluationRequest(
+        name=name,
+        args={"text": "jane@example.com"},
+        draft_yaml="""version: "1.0"
+metadata:
+  name: Example
+sensitive_data:
+  rules:
+    - id: email-rule
+      "on": [tool.args]
+      types: [email]
+      action: deny
+      scope:
+        exclude_tools:
+          - {server: preloop-mcp, tool: lookup}
+""",
+    )
+    result = await simulate_policy(
+        request, db=MagicMock(), account_id=uuid4(), user_id=uuid4()
+    )
+    assert result.decision == expected

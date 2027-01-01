@@ -1,0 +1,14 @@
+version: "1.0"
+metadata:
+  name: Tool exceptions
+sensitive_data:
+  rules:
+    - id: hide-addresses
+      "on": [tool.args, tool.result]
+      action: redact
+      redact_upstream: true
+      types: [email]
+      scope:
+        exclude_tools:
+          - server: mail
+            tool: send-email

@@ -935,22 +935,43 @@ SENSITIVE_DATA_RULE_ACTIONS = frozenset(
 )
 
 
+class ToolException(BaseModel):
+    """One exact client-visible route, including the server to avoid collisions."""
+
+    model_config = ConfigDict(extra="forbid")
+    server: str = Field(min_length=1, max_length=255)
+    tool: str = Field(min_length=1, max_length=255)
+
+
 class SensitiveDataScope(BaseModel):
     """Where a rule applies. Empty lists mean every agent, tool or server.
 
     ``agents`` holds managed agent ids. ``tools`` holds client-visible tool
     names. ``servers`` holds MCP server names; builtin tools belong to the
     ``preloop-mcp`` pseudo server. Scopes only narrow tool targets; model
-    targets honour ``agents`` and ignore the other two.
+    targets honour only ``agents``. Exceptions require a known server.
     """
+
+    model_config = ConfigDict(extra="forbid")
 
     agents: List[str] = Field(default_factory=list, description="Managed agent ids")
     tools: List[str] = Field(default_factory=list, description="Tool names")
     servers: List[str] = Field(default_factory=list, description="MCP server names")
 
+    exclude_tools: List[ToolException] = Field(
+        default_factory=list, exclude_if=lambda v: not v
+    )
+    exclude_servers: List[str] = Field(default_factory=list, exclude_if=lambda v: not v)
+
     def is_empty(self) -> bool:
         """True when the rule applies everywhere."""
-        return not (self.agents or self.tools or self.servers)
+        return not (
+            self.agents
+            or self.tools
+            or self.servers
+            or self.exclude_tools
+            or self.exclude_servers
+        )
 
     def matches(
         self,
@@ -959,7 +980,15 @@ class SensitiveDataScope(BaseModel):
         server_name: Optional[str] = None,
         managed_agent_id: Optional[str] = None,
     ) -> bool:
-        """Scope check for one call. Each non-empty list must match."""
+        """Intersect inclusions, then subtract exact exceptions."""
+        if server_name and (
+            server_name in self.exclude_servers
+            or any(
+                route.server == server_name and route.tool == tool_name
+                for route in self.exclude_tools
+            )
+        ):
+            return False
         if self.agents and (
             managed_agent_id is None or str(managed_agent_id) not in self.agents
         ):
@@ -1332,7 +1361,7 @@ class ReferenceOnlyRule(BaseModel):
         if self.scope.is_empty():
             raise ValueError(
                 f"reference_only rule '{self.id}' must set scope.tools, "
-                "scope.servers or scope.agents; an empty scope would stop "
+                "scope.servers, scope.agents or an exception; an empty scope would stop "
                 "every store from holding any tool payload"
             )
         return self

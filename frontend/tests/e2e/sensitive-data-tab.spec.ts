@@ -92,10 +92,11 @@ test('sensitive data tab: redact email, test, save, reload', async ({
   await panel.getByRole('button', { name: 'Add reference-only scope' }).click();
   const entry = panel.locator('[data-ref="0"]');
   await entry.getByLabel('Scope name').fill('patient-tools');
-  const tools = entry.getByLabel('Tools', { exact: true });
-  const firstTool = await tools.locator('option').first().getAttribute('value');
+  const tools = entry.locator('section[aria-label="Tools"]');
+  const first = tools.getByRole('checkbox').first();
+  const firstTool = await first.getAttribute('value');
   expect(firstTool).toBeTruthy();
-  await tools.selectOption([firstTool as string]);
+  await first.check();
   const keep = entry.getByLabel('Field to keep 1');
   await keep.fill('consent id');
   await expect(keep).toHaveAttribute('aria-invalid', 'true');
@@ -127,8 +128,11 @@ test('sensitive data tab: redact email, test, save, reload', async ({
   const saved = panel.locator('[data-ref="0"]');
   await expect(saved.getByLabel('Scope name')).toHaveValue('patient-tools');
   await expect(saved.getByLabel('Field to keep 1')).toHaveValue('$.consent_id');
-  await expect(saved.getByLabel('Tools', { exact: true })).toHaveValues([
-    firstTool as string,
-  ]);
+  await expect(saved.locator('section[aria-label="Tools"]')).toContainText(
+    '1 selected'
+  );
+  await expect(
+    saved.locator('section[aria-label="Tools"] button').first()
+  ).toContainText(firstTool!);
   await shot(page, 'sensitive-data-tab-persisted');
 });

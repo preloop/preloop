@@ -94,6 +94,48 @@ describe('sensitive-data-panel', () => {
     return parse($(el, '[data-testid="sensitive-yaml"]').textContent || '');
   }
 
+  it('keeps reference modes with their entries on removal and revert', async () => {
+    const el = await mount(
+      POLICY +
+        `    - id: second
+      scope: {tools: [lookup]}
+`
+    );
+    el.routes = [
+      { name: 'add', source: 'mcp', source_name: 'Records' },
+      { name: 'lookup', source: 'mcp', source_name: 'Records' },
+    ];
+    await el.updateComplete;
+    const picker = () => $(el, '[data-ref="0"] sensitive-scope').shadowRoot!;
+    const radio = (mode: string) =>
+      picker().querySelector<HTMLInputElement>(`input[value="${mode}"]`)!;
+    radio('except').click();
+    await el.updateComplete;
+    expect(radio('except').checked).to.be.true;
+    $<HTMLButtonElement>(
+      el,
+      '[aria-label="Remove reference-only scope patient-tools"]'
+    ).click();
+    await el.updateComplete;
+    expect(radio('targets').checked).to.be.true;
+    picker()
+      .querySelector<HTMLInputElement>('section input[type=checkbox]')!
+      .click();
+    await el.updateComplete;
+    const [remaining] = generated(el).sensitive_data.reference_only;
+    expect(remaining.id).to.equal('second');
+    expect(remaining.scope).to.deep.equal({ tools: ['lookup', 'add'] });
+
+    radio('except').click();
+    await el.updateComplete;
+    el.reset();
+    await el.updateComplete;
+    expect(radio('targets').checked).to.be.true;
+    expect(generated(el).sensitive_data.reference_only[0].scope).to.deep.equal({
+      tools: ['get_patient_record'],
+    });
+  });
+
   it('turns a checked type and action into the YAML block', async () => {
     const el = await mount();
     $<HTMLInputElement>(el, '#type-email').click();

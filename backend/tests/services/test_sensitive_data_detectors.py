@@ -650,3 +650,35 @@ def test_unix_timestamps_are_not_phone_or_card_numbers(stamp: str) -> None:
 def test_bare_phone_and_card_numbers_are_still_found(number: str) -> None:
     """Only shapes no phone or bank card has are skipped."""
     assert [m.length for m in detect(f"to {number}")] == [len(number)]
+
+
+@pytest.mark.parametrize(
+    "label",
+    ["Name", "patient name", "Customer", "Full name", "contact", "employee name"],
+)
+@pytest.mark.parametrize(
+    "value", ["Jane Doe", "jane doe", "Jane", "Jean-Luc Picard", "Renée O'Neil"]
+)
+def test_label_recall(label: str, value: str) -> None:
+    """Keep human labels, including lowercase and hyphenated names."""
+    assert _types(f"{label}: {value}", "person_name") == ["person_name"]
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["send-email", "list_accounts", "report.v2", "lookup", "ReadRecords", "policy-2"],
+)
+def test_policy_identifiers(value: str) -> None:
+    """Policy tool names must reach simulation unchanged."""
+    text = f"tools:\n  - name: {value}\n    source: mail\n"
+    assert not _types(text, "person_name")
+
+
+def test_policy_document_mixed_with_person() -> None:
+    """Keep labelled names alongside a full page of synthetic tool identifiers."""
+    text = "tools:\n" + "".join(
+        f"  - name: send_message_{i}\n    source: mail\n" for i in range(148)
+    )
+    text += "contact:\n  name: Jane Doe\n"
+    hits = detect(text, DetectorConfig(types=("person_name",)))
+    assert [text[hit.start : hit.end] for hit in hits] == ["Jane Doe"]

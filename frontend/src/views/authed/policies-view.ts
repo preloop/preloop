@@ -4266,6 +4266,7 @@ defaults:
                       ? html`<sensitive-data-panel
                           .policyYaml=${this._currentExportYaml}
                           .agents=${this._sensitiveAgents}
+                          .routes=${this._tools}
                           .tools=${[...new Set(this._tools.map((tool) => tool.name))]}
                           .servers=${this._sensitiveServers}
                           .optionsError=${this._sensitiveOptionsError}

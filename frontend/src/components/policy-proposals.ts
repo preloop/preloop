@@ -32,6 +32,8 @@ import {
   parseUtc,
 } from '../utils/date';
 import {
+  branchText,
+  replayText,
   copyId,
   people,
   proposalPrefix,
@@ -177,6 +179,25 @@ export class PolicyProposals extends LitElement {
       summary strong {
         margin-right: 12px;
         font-size: var(--console-text-card-title);
+      }
+      .branch,
+      .replay,
+      .headline,
+      code {
+        overflow-wrap: anywhere;
+        min-width: 0;
+      }
+      .branch,
+      .replay {
+        padding-block: 0.75rem;
+        border-top: 1px solid var(--console-hairline);
+      }
+      .branch p,
+      .replay p {
+        margin: 0.35rem 0;
+      }
+      .branch code {
+        white-space: pre-wrap;
       }
       details + details,
       .diff {
@@ -902,6 +923,45 @@ export class PolicyProposals extends LitElement {
     >`;
   }
 
+  private condition(expression: string, description?: string): unknown {
+    return html`<div class="branch">
+      ${description ? html`<p>Proposer’s description · <bdi>${description}</bdi></p>` : nothing}
+      <details>
+        <summary>Exact condition</summary>
+        <code>${expression}</code>
+      </details>
+    </div>`;
+  }
+
+  private replay(simulation: PolicyProposal['simulation']): unknown {
+    const labels: Record<string, string> = {
+      require_approval: 'Ask',
+      deny: 'Block',
+      allow: 'Allow',
+    };
+    const changes = simulation.changes || [];
+    const call = (item: (typeof changes)[number]) =>
+      html`<p>
+        ${item.tool} · ${labels[item.before] || item.before} →
+        ${labels[item.after] || item.after}
+        ${item.event_id ? html`<span class="meta"> · Event ${item.event_id.slice(0, 8)}</span>` : nothing}
+      </p>`;
+    return html`<section class="replay">
+      <strong>Recent calls</strong>
+      <div class="meta">${replayText(simulation)}</div>
+      ${changes.slice(0, 3).map(call)}
+      ${
+        changes.length > 3
+          ? html`<details>
+              <summary>Show ${changes.length - 3} more calls</summary>
+              ${changes.slice(3).map(call)}
+            </details>`
+          : nothing
+      }
+      ${Object.entries(simulation.skipped || {}).map(([reason, n]) => html`<div class="meta">${n} skipped · ${reason}</div>`)}
+    </section>`;
+  }
+
   private review(row: Proposal): unknown {
     const { effect } = row;
     const active = this.activeDeadline(row, this.now) !== undefined;
@@ -961,7 +1021,7 @@ export class PolicyProposals extends LitElement {
     return html`<details ?open=${expanded}>
       <summary>
         <strong
-          >${effect ? effect.decision + ' · ' + scope(effect) : 'Rule proposal · ' + ruleCount(row)}</strong
+          >${effect?.branches?.length ? 'Change approval conditions · ' + scope(effect) : effect ? effect.decision + ' · ' + scope(effect) : 'Rule proposal · ' + ruleCount(row)}</strong
         >
         Rule proposal ${copyId(row.id)}
         <span class="counts" role="status" title=${row.expires_at}
@@ -970,7 +1030,6 @@ export class PolicyProposals extends LitElement {
         <div class="meta">${people(row)}</div>
         ${notice}
       </summary>
-      ${notificationReceipts(row)}
       <div class="headline">
         <strong>${sentence(row)}</strong>
         <div>
@@ -985,17 +1044,32 @@ export class PolicyProposals extends LitElement {
           }
         </div>
       </div>
-      ${effect?.condition && effect.condition !== 'true' ? html`<p>Condition · <code>${effect.condition}</code></p>` : nothing}
-      ${effect?.groups.map(
-        (group) =>
-          html`<div class="comparison">
-            <strong
-              >${group.server} · ${group.before} → ${group.after} ·
-              ${group.tools.length}</strong
-            >
-            ${group.tools.slice(0, 3).join(', ')}${group.tools.length > 3 ? ' …' : ''}
+      ${effect?.branches?.map(
+        (branch) =>
+          html`<div class="branch">
+            ${tools.length > 1 ? html`<strong>${branchText(branch)}</strong>` : nothing}
+            <p>Current rule · ${branch.before}</p>
+            ${branch.otherwise.startsWith('Ask ') && branch.before !== branch.otherwise ? html`<p>Other calls · ${branch.otherwise}</p>` : nothing}
+            ${this.condition(branch.condition, branch.description)}
           </div>`
       )}
+      ${effect?.condition && effect.condition !== 'true' ? this.condition(effect.condition, effect.description) : effect?.description ? html`<p>Proposer’s description · <bdi>${effect.description}</bdi></p>` : nothing}
+      ${this.replay(simulation)} ${notificationReceipts(row)}
+      ${effect?.groups
+        .filter(
+          (g) =>
+            !(effect.branches?.length && g.after === 'Depends on arguments')
+        )
+        .map(
+          (group) =>
+            html`<div class="comparison">
+              <strong
+                >${group.server} · ${group.before} → ${group.after} ·
+                ${group.tools.length}</strong
+              >
+              ${group.tools.slice(0, 3).join(', ')}${group.tools.length > 3 ? ' …' : ''}
+            </div>`
+        )}
       ${
         this.comparing === row.id
           ? html`<div class="versions" tabindex="-1">
@@ -1019,9 +1093,6 @@ export class PolicyProposals extends LitElement {
             </div>`
           : nothing
       }
-      <div class="meta">
-        ${simulation.compared ? `Last ${simulation.days} days · ${simulation.changed} of ${simulation.compared} decisions would change · ${simulation.sampled - simulation.compared} skipped` : 'No past calls checked'}
-      </div>
       ${checks.warnings.map((w) => html`<p>${w}</p>`)}
       ${
         tools.length
