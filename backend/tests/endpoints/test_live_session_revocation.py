@@ -219,6 +219,9 @@ class LocalNats:
         ] = []
         self.deliveries: list[str] = []
 
+    async def flush(self, timeout: float) -> None:
+        """Local subscriptions take effect synchronously."""
+
     async def subscribe(
         self,
         subject: str,

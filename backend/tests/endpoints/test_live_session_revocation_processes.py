@@ -98,13 +98,17 @@ def serve_replica(port: int, nats_port: int, *, deliver: bool, interval: float) 
         websocket_manager.get_task_publisher = publisher
         realtime_publisher.start(lambda: nc)
         consumer = asyncio.create_task(websocket_manager.nats_consumer(manager))
-        # The worker's ready route must not race its subscription setup.
-        while len(nc._subs) < 6:
-            if consumer.done():
-                consumer.result()
-            await asyncio.sleep(0.01)
-        await nc.flush()
         try:
+            async with asyncio.timeout(5):
+                while not any(
+                    sub.subject == "auth.revoked" for sub in nc._subs.values()
+                ):
+                    if consumer.done():
+                        consumer.result()
+                        raise RuntimeError("NATS consumer stopped before startup")
+                    await asyncio.sleep(0.01)
+                await nc.flush()
+            app.state.nc = nc
             yield
         finally:
             consumer.cancel()
@@ -115,9 +119,13 @@ def serve_replica(port: int, nats_port: int, *, deliver: bool, interval: float) 
     app = api(lifespan=lifespan)
 
     @app.get("/ready")
-    def ready() -> dict[str, int]:
+    async def ready() -> dict[str, int]:
         return {
             **counts,
+            "account_feeds": sum(
+                sub.subject == "account-updates.*"
+                for sub in app.state.nc._subs.values()
+            ),
             "pid": os.getpid(),
             "sockets": len(manager.revocable_connections),
         }
@@ -207,10 +215,13 @@ def test_revocation_crosses_processes_with_local_nats(
                     # the event case must close before the 60-second timer.
                     while True:
                         before = (await client.get(f"{receiver}/ready")).json()
+                        assert before["sockets"] == 1, "JWT socket was not registered"
                         if before["checks"] >= 1:
                             break
                         await asyncio.sleep(0.01)
                     first = (await client.get(f"{source}/ready")).json()
+                    assert first["account_feeds"] == 0
+                    assert before["account_feeds"] == 1
                     assert first["pid"] != before["pid"]
                     assert first["sockets"] == 0 and before["sockets"] == 1
                     response = await client.post(
@@ -232,6 +243,12 @@ def test_revocation_crosses_processes_with_local_nats(
                         )["type"]
                         == "pong"
                     )
+
+                async with asyncio.timeout(2):
+                    while (await client.get(f"{receiver}/ready")).json()[
+                        "account_feeds"
+                    ]:
+                        await asyncio.sleep(0.01)
 
         asyncio.run(asyncio.wait_for(exercise(), timeout=10))
     finally:

@@ -504,7 +504,7 @@ async def test_mixed_relay_and_persistence(database: MagicMock) -> None:
             ready.set()
         return AsyncMock()
 
-    bus = SimpleNamespace(is_connected=True, subscribe=subscribe)
+    bus = SimpleNamespace(is_connected=True, subscribe=subscribe, flush=AsyncMock())
     event = {
         "type": "status_update",
         "execution_id": str(RUN),

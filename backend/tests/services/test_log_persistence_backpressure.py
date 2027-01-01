@@ -286,6 +286,7 @@ async def test_blocked_persister_does_not_stall_other_nats_subscriptions(
     client._error_cb = errors
     # Replace only the socket writes: subscribe, parser dispatch and callback
     # workers are the installed nats-py implementation used in production.
+    monkeypatch.setattr(client, "flush", AsyncMock())
     monkeypatch.setattr(client, "_send_subscribe", AsyncMock())
     monkeypatch.setattr(client, "_send_unsubscribe", AsyncMock())
     subscribe = client.subscribe
@@ -419,6 +420,14 @@ async def test_idle_replica_withdraws_only_account_interest(
     client = Client()
     client._status = Client.CONNECTED
     client._error_cb = AsyncMock()
+    flushing = asyncio.Event()
+    acknowledged = asyncio.Event()
+
+    async def flush(timeout: float) -> None:
+        flushing.set()
+        await acknowledged.wait()
+
+    monkeypatch.setattr(client, "flush", flush)
     monkeypatch.setattr(client, "_send_subscribe", AsyncMock())
     monkeypatch.setattr(client, "_send_unsubscribe", AsyncMock())
     monkeypatch.setattr(
@@ -438,10 +447,14 @@ async def test_idle_replica_withdraws_only_account_interest(
             assert account not in interests()
             fixed = interests()
             assert ("flow-updates.*", "log-persisters") in fixed
-            first, second = await asyncio.gather(
+            joining = asyncio.gather(
                 manager.connect_with_account(AsyncMock(), "first"),
                 manager.connect_with_account(AsyncMock(), "second"),
             )
+            await flushing.wait()
+            assert not manager.active_connections
+            acknowledged.set()
+            first, second = await joining
             assert interests().count(account) == 1
             manager.disconnect(first)
             await asyncio.sleep(0)
@@ -488,7 +501,7 @@ async def test_account_handshake_cancellation_and_retry(
             raise OSError("transient subscription failure")
         return replacement
 
-    bus = SimpleNamespace(is_connected=True, subscribe=subscribe)
+    bus = SimpleNamespace(is_connected=True, subscribe=subscribe, flush=AsyncMock())
     monkeypatch.setattr(
         logs, "get_task_publisher", AsyncMock(return_value=SimpleNamespace(nc=bus))
     )

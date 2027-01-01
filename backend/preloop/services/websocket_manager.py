@@ -1118,6 +1118,10 @@ async def nats_consumer(manager: "WebSocketManager"):
                         account_subscription = await nats_client.subscribe(
                             "account-updates.*", queue="", cb=message_handler
                         )
+                    if not interest.ready.is_set():
+                        # Wait for the broker to process SUB. Retry a failed
+                        # flush on this subscription without creating a second.
+                        await nats_client.flush(timeout=1)
                         interest.ready.set()
                 elif account_subscription is not None:
                     interest.ready.clear()
