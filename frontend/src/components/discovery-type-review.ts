@@ -46,8 +46,7 @@ interface Scope {
   last_event?: AgentDecisionEvent | null;
 }
 
-export type Outcome =
-  'Allowed' | 'Refused' | 'Cannot tell yet' | 'Needs a decision';
+export type Outcome = 'Allowed' | 'Refused' | 'Cannot tell yet' | 'No decision';
 
 /** Compare dotted releases numerically; suffixes only break exact ties. */
 export function compareVersions(a: string, b: string): number {
@@ -78,7 +77,7 @@ export function typeOutcome(
   version: string | null,
   rules: { release: string; minimum: string; excluded: string[] }
 ): Outcome {
-  if (choice === 'Reset decision') return 'Needs a decision';
+  if (choice === 'Reset decision') return 'No decision';
   if (choice === 'Deny type') return 'Refused';
   if (!version) return 'Cannot tell yet';
   if (choice === 'Pin version')
@@ -98,7 +97,7 @@ const OUTCOME_VARIANT: Record<Outcome, 'success' | 'warning' | 'neutral'> = {
   Allowed: 'success',
   Refused: 'warning',
   'Cannot tell yet': 'neutral',
-  'Needs a decision': 'neutral',
+  'No decision': 'neutral',
 };
 function chip(o: Outcome): unknown {
   return OUTCOME_VARIANT[o] === 'success'
@@ -113,7 +112,7 @@ const VERIFICATION: Record<string, string> = {
   absent: 'Later report shows it removed',
   approved: 'Later report matches the decision',
   not_allowed: 'Later report is outside the decision',
-  needs_decision: 'Later report needs a decision',
+  needs_decision: 'Later report has no current approval',
   unknown: 'Later report has no version',
 };
 @customElement('discovery-type-review')
@@ -327,7 +326,7 @@ export class DiscoveryTypeReview extends DiscoveryRead<Scope> {
               <small
                 >${r.installations}
                 installation${r.installations === 1 ? '' : 's'} ·
-                ${r.verdict === 'approved' ? 'Accepted today' : r.verdict === 'not_allowed' ? 'Outside policy today' : 'Needs a decision today'}</small
+                ${r.verdict === 'approved' ? 'Accepted today' : r.verdict === 'not_allowed' ? 'Outside policy today' : 'No current approval'}</small
               >
             </div>
           </div>`
@@ -345,7 +344,7 @@ export class DiscoveryTypeReview extends DiscoveryRead<Scope> {
       : this.choice === 'Deny type'
         ? 'Every installation of this type is marked outside policy.'
         : this.choice === 'Reset decision'
-          ? 'This type returns to review.'
+          ? 'This clears the decision for this type.'
           : 'Approve this type. Minimum ' +
             (rules.minimum || 'none') +
             ' · Exclusions ' +

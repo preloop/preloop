@@ -47,6 +47,29 @@ const plan: InventoryPlan = {
 };
 
 describe('inventory risk check', () => {
+  it('distinguishes built-in plugins from missing CLI hashes', async () => {
+    const entries = ['builtin_plugin', 'ok'].map((problem, i) => ({
+      ...plan.entries[0],
+      extension_id: i ? 'external' : 'example@builtin',
+      extension_kind: 'plugin',
+      content_hash: null,
+      problem,
+    }));
+    const el = await fixture<InventoryRiskCheck>(
+      html`<inventory-risk-check
+        .preview=${async () => ({ ...plan, items: [], entries })}
+      ></inventory-risk-check>`
+    );
+    const root = el.shadowRoot!;
+    root.querySelector<HTMLElement>('[data-open]')!.click();
+    await waitUntil(() => root.querySelectorAll('li').length === 2);
+    const [builtin, external] = root.querySelectorAll('li');
+    expect(builtin.textContent).to.contain(
+      'built into the agent and has no files to check'
+    );
+    expect(builtin.textContent).not.to.contain('Update the CLI');
+    expect(external.textContent).to.contain('No hash reported. Update the CLI');
+  });
   it('offers hosted estimates without a default and waits for confirmation', async () => {
     let calls = 0;
     const el = await fixture<InventoryRiskCheck>(

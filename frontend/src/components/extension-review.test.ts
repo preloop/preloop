@@ -9,6 +9,8 @@ import {
   type RecordedCall,
 } from '../test-helpers/capability-api';
 import {
+  decisionLabel,
+  type Review,
   route,
   path,
   inventory,
@@ -453,6 +455,39 @@ describe('Grouped extension decisions', () => {
       );
     expect(root.textContent).to.contain('Revision 4');
   });
+  it('keeps initial inventory available for optional review without a warning', async () => {
+    const base = page().body as (call: RecordedCall) => unknown;
+    api = mockApi({
+      routes: [
+        {
+          path: directory,
+          body: (call: RecordedCall) =>
+            new URLSearchParams(call.search).get('state') === 'waiting'
+              ? { matched: 0, total: 18, installations: 0, reported_only: 0 }
+              : base(call),
+        },
+      ],
+    });
+    const el = await fixture(
+      html`<extension-directory
+        .session=${session}
+        address=${inventory}
+      ></extension-directory>`
+    );
+    const root = el.shadowRoot!;
+    await waitUntil(() => !!root.querySelector('.notice.quiet'));
+    expect(root.querySelector('aside.notice')).to.be.null;
+    expect(find(root, 'Review discoveries')).to.be.undefined;
+    expect(root.textContent).not.to.contain('Review all');
+    await click(root, 'Select to review');
+    expect(find(root, 'Review selected')).to.exist;
+    const initial = { approval: null, needs_decision: false } as Review;
+    expect(decisionLabel(initial)).to.equal('Undecided');
+    expect(decisionLabel({ ...initial, needs_decision: true })).to.equal(
+      'Needs review'
+    );
+  });
+
   it('approves everything that waits in one review, and leaves mixed content out', async () => {
     const third = { ...key, extension_id: 'third' };
     const saved = (item: Key) => ({

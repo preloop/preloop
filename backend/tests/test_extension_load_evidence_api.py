@@ -260,6 +260,10 @@ def test_waiting_extensions_split_by_where_they_were_seen(
     the number Agents and Devices state, plus the part only reports name, and
     each part lists its own rows; fails_when=a part counts or lists a row of
     the other; no_claim=the strip's words (frontend tests)."""
+    from tests.test_extension_inventory import NOW
+
+    first = report([], at=NOW - timedelta(minutes=1))
+    assert client.post(REPORTS, json=first).status_code == 202
     assert client.post(REPORTS, json=report()).status_code == 202
     for name in ("only-reported", "also-reported"):
         _evidence(

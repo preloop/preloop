@@ -86,6 +86,26 @@ def after_inventory() -> Any:
     )
 
 
+def needs_decision_sql(
+    account_id: UUID, state: Any, *, inbox_only: bool = False
+) -> Any:
+    """Select actionable installations joined to their account approval.
+
+    A configured rule keeps the existing page verdicts. The unruled Inbox
+    and pages skip initial inventory unless an explicit approval is stale.
+    Keep the account rule lookup independent of the installation scan.
+    """
+    eligible = or_(
+        after_inventory(), models.ExtensionApproval.approval_state == "approved"
+    )
+    if not inbox_only:
+        rule = models.DiscoveryRule
+        eligible = or_(
+            select(rule.id).where(rule.account_id == account_id).exists(), eligible
+        )
+    return and_(state.in_(EXTENSION_VERDICT_STATES["needs_decision"]), eligible)
+
+
 class CRUDDiscoveredExtension:
     """Persist bounded reports and expose joined inventory for console and plugins."""
 
@@ -520,6 +540,25 @@ class CRUDDiscoveredExtension:
             "legacy_any_version": self._count_legacy(db, account_id=account_id),
         }
 
+    def count_waiting(
+        self, db: Session, *, account_id: UUID, require_evidence: bool = False
+    ) -> int:
+        """Count installed identities with at least one actionable observation."""
+        d = models.DiscoveredExtension
+        state = effective_state_sql(require_evidence=require_evidence)
+        keys = (
+            select(d.agent_kind, d.extension_kind, d.extension_id)
+            .outerjoin(models.ExtensionApproval, approval_join())
+            .where(
+                d.account_id == account_id,
+                d.present,
+                needs_decision_sql(account_id, state),
+            )
+            .distinct()
+            .subquery()
+        )
+        return int(db.scalar(select(func.count()).select_from(keys)) or 0)
+
     def device_counts(
         self,
         db: Session,
@@ -528,7 +567,7 @@ class CRUDDiscoveredExtension:
         fingerprints: list[str] | None = None,
         require_evidence: bool = False,
     ) -> list[dict[str, Any]]:
-        """Count each device's present extensions by Compliance verdict.
+        """Count each device's present extensions and actionable decisions.
 
         One grouped statement for the whole account, so a fleet list never
         asks once per device. Counts are present rows, one per profile, scope
@@ -543,7 +582,7 @@ class CRUDDiscoveredExtension:
 
         Returns:
             One dict per device with present extensions: ``fingerprint``,
-            ``total``, ``needs_decision`` (undecided, changed or unverified
+            ``total``, ``needs_decision`` (actionable new, changed or unverified
             content), ``not_allowed`` and ``changed`` (content changed since
             approval, also counted in ``needs_decision``).
         """
@@ -553,9 +592,7 @@ class CRUDDiscoveredExtension:
             select(
                 model.workstation_fingerprint,
                 func.count(),
-                func.count().filter(
-                    state.in_(EXTENSION_VERDICT_STATES["needs_decision"])
-                ),
+                func.count().filter(needs_decision_sql(account_id, state)),
                 func.count().filter(state == "unapproved"),
                 func.count().filter(state == "content_changed"),
             )
@@ -609,14 +646,11 @@ class CRUDDiscoveredExtension:
         if verdict == "present":
             return query
         state = effective_state_sql(require_evidence=require_evidence)
-        states = {
-            "needs_decision": tuple(EXTENSION_VERDICT_STATES["needs_decision"]),
-            "not_allowed": ("unapproved",),
-            "content_changed": ("content_changed",),
-        }[verdict]
-        return query.outerjoin(models.ExtensionApproval, approval_join()).where(
-            state.in_(states)
-        )
+        query = query.outerjoin(models.ExtensionApproval, approval_join())
+        if verdict == "needs_decision":
+            return query.where(needs_decision_sql(account_id, state))
+        states = {"not_allowed": "unapproved", "content_changed": "content_changed"}
+        return query.where(state == states[verdict])
 
     def _count_legacy(self, db: Session, *, account_id: UUID) -> int:
         """Count present identities whose approval predates content pinning."""
@@ -825,9 +859,8 @@ class CRUDDiscoveredExtension:
         ``person_id`` keeps rows whose latest report came from that user's
         sign-in or one of their API keys. ``approval_mode`` accepts only
         ``legacy_any_version``: approvals from before Approve pinned content.
-        ``verdict`` keeps rows whose effective state is in that Compliance
-        verdict (``EXTENSION_VERDICT_STATES``), such as every state that
-        needs a decision.
+        ``verdict=needs_decision`` returns actionable rows. Compliance reads
+        effective states directly, including unreviewed first scans.
 
         Name approval does not imply version compliance; callers evaluating a
         constraint can read version_constraint alongside observed version.
@@ -837,12 +870,6 @@ class CRUDDiscoveredExtension:
         model, approval = models.DiscoveredExtension, models.ExtensionApproval
         approval_state = func.coalesce(approval.approval_state, "unknown")
         filters = [model.account_id == account_id, model.present == present]
-        if inbox_only:
-            # An explicit pin that no longer matches is actionable even when
-            # this is the first time we have seen this machine.
-            filters.append(
-                or_(after_inventory(), approval.approval_state == "approved")
-            )
         for column, value in (
             (model.workstation_fingerprint, fingerprint),
             (model.agent_kind, agent_kind),
@@ -855,7 +882,13 @@ class CRUDDiscoveredExtension:
                 filters.append(column == value)
         if capability is not None:
             filters.append(model.capabilities.contains([capability]))
-        if verdict is not None:
+        if inbox_only or verdict == "needs_decision":
+            filters.append(
+                needs_decision_sql(
+                    account_id, effective_state_sql(), inbox_only=inbox_only
+                )
+            )
+        elif verdict is not None:
             filters.append(effective_state_sql().in_(EXTENSION_VERDICT_STATES[verdict]))
         if approval_mode == "legacy_any_version":
             # Every query below outer-joins the approval on its natural key.

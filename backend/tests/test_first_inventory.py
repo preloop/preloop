@@ -4,14 +4,32 @@ from datetime import timedelta
 from typing import Any
 from unittest.mock import patch
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from preloop.models import models
-from preloop.models.crud import console_inbox, crud_discovered_extension
+from preloop.models.crud import (
+    console_inbox,
+    crud_discovered_extension,
+    crud_extension_approval,
+    discovery_review,
+)
+from preloop.models.crud.extension_risk_check import crud_extension_risk_check
+from preloop.schemas.discovered_extension import (
+    ExtensionApprovalUpdate,
+    ExtensionPinCreate,
+)
 from tests.test_discovery_rules import MANAGER, save
-from tests.test_extension_inventory import NOW, REPORTS, extension, report, store
+from tests.test_extension_inventory import (
+    EXTENSIONS,
+    NOW,
+    REPORTS,
+    extension,
+    report,
+    store,
+)
 
 
 def inbox(db: Session, user: models.User) -> list[dict[str, Any]]:
@@ -80,6 +98,9 @@ def test_grouped_inventory(
     payload["device"] = {"hostname": "Example-Laptop"}
     payload["candidates"][0]["agent_version"] = "1.0"
     assert client.post(REPORTS, json=payload).status_code == 202
+    summary = client.get("/api/v1/agents/discovery-summary").json()
+    assert summary["types"] == ["claude_code"]
+    assert summary["definitions"] == 53
     rows = inbox(db_session, test_user)
     assert len(rows) == 1
     assert "example-laptop" in rows[0]["title"]
@@ -111,7 +132,7 @@ def test_upgrade_keeps_later_changes_and_rule_holds(
     db_session: Session, test_user: models.User
 ) -> None:
     """Pre-upgrade rows have no start marker and no implied decision."""
-    from preloop.models.crud import discovery_review, discovery_rule, inventory_review
+    from preloop.models.crud import discovery_rule, inventory_review
     from tests.test_discovery_rules import report as install
 
     db, account = db_session, test_user.account_id
@@ -150,8 +171,7 @@ def test_changed_group_is_not_accepted(
     db_session: Session, test_user: models.User
 ) -> None:
     """A second computer reporting different content cannot widen a bulk approval."""
-    import pytest
-    from preloop.models.crud import discovery_review, inventory_review
+    from preloop.models.crud import inventory_review
 
     db, account = db_session, test_user.account_id
     save(db, test_user)
@@ -193,7 +213,7 @@ def test_unverified_content_stays_open(
     db_session: Session, test_user: models.User
 ) -> None:
     """Apply the same stored evidence limits as individual bulk reviews."""
-    from preloop.models.crud import discovery_review, inventory_review
+    from preloop.models.crud import inventory_review
 
     db, account = db_session, test_user.account_id
     save(db, test_user)
@@ -248,3 +268,106 @@ def test_version_change_without_hash(
     assert event and console_inbox.can_act(
         db, test_user, MANAGER, event.item, event.phase
     )
+
+
+@pytest.mark.parametrize("ruled", [False, True])
+@pytest.mark.parametrize("case", ["first", "added", "changed", "stale"])
+def test_decision_surfaces(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    ruled: bool,
+    case: str,
+) -> None:
+    """Compare one installed identity across Inbox, both consoles and the fleet."""
+    db, account = db_session, test_user.account_id
+    if ruled:
+        save(db, test_user)
+    original = "sha256:" + "a" * 64
+    current = extension(content_hash="sha256:" + "b" * 64)
+    if case == "stale":
+        crud_extension_approval.set_state(
+            db,
+            account_id=account,
+            agent_kind="claude_code",
+            extension_kind="plugin",
+            extension_id=current["id"],
+            decided_by_user_id=test_user.id,
+            payload=ExtensionApprovalUpdate(
+                approval_state="approved",
+                content_scope="exact",
+                pin=ExtensionPinCreate(content_hash=original),
+            ),
+        )
+    if case in ("added", "changed"):
+        previous = [] if case == "added" else [extension(content_hash=original)]
+        store(db, account, report(previous))
+        discovery_review.reported(db, account, "a" * 64)
+    later = NOW + timedelta(hours=1)
+    store(db, account, report([current], at=later), now=later)
+    discovery_review.reported(db, account, "a" * 64)
+    db.commit()
+
+    expected = int(ruled or case != "first")
+    assert len(inbox(db, test_user)) == expected
+    if not ruled:
+        key = "discovery:claude_code:plugin:" + current["id"]
+        kinds, names, _ = discovery_review.notice_facts(db, account, {key})
+        assert len(kinds) == len(names) == expected
+    directory = EXTENSIONS + "/directory"
+    for state in ("waiting", "waiting_on_devices"):
+        params = {"state": state}
+        assert len(client.get(directory, params=params).json()["items"]) == expected
+        count = client.get(directory, params={**params, "count": True}).json()
+        assert count["matched"] == expected
+        assert count["total"] == 1
+    detail = client.get(
+        directory,
+        params={
+            "view": "review",
+            "extension_kind": "plugin",
+            "agent_kind": "claude_code",
+            "extension_id": current["id"],
+        },
+    ).json()
+    assert detail["decidable"] and detail["needs_decision"] == bool(expected)
+    frozen = client.get(directory + "?state=waiting&freeze=true").json()
+    assert len(frozen["items"]) == expected
+    classic = client.get(EXTENSIONS + "?group=extension&verdict=needs_decision")
+    assert len(classic.json()["items"]) == expected
+    assert (
+        client.get("/api/v1/agents/discovery-summary").json()["definitions"] == expected
+    )
+    (device,) = client.get(EXTENSIONS + "/device-counts").json()["items"]
+    assert device["needs_decision"] == expected
+    assert device["total"] == 1
+    devices = crud_discovered_extension.device_fingerprints(
+        account_id=account, verdict="needs_decision", require_evidence=True
+    )
+    assert len(db.scalars(devices).all()) == expected
+    counts = client.get(EXTENSIONS + "/state-counts").json()
+    assert counts["verdicts"]["needs_decision"] == 1
+    (entry,) = crud_extension_risk_check.inventory(db, account_id=account)
+    assert entry["content_hash"] == current["content_hash"]
+
+
+def test_builtin_risk_advice(db_session: Session, test_user: models.User) -> None:
+    """Only built-in plugins have no files by design."""
+    db, account = db_session, test_user.account_id
+    store(
+        db,
+        account,
+        report(
+            [
+                extension(id="cc-plugin-agents-md@builtin", source_kind="builtin"),
+                extension(id="other@builtin", source_kind="builtin"),
+                extension(),
+            ]
+        ),
+    )
+    entries = crud_extension_risk_check.inventory(db, account_id=account)
+    assert {e["extension_id"]: e["problem"] for e in entries} == {
+        "cc-plugin-agents-md@builtin": "builtin_plugin",
+        "other@builtin": "builtin_plugin",
+        "reviewer@community": "ok",
+    }

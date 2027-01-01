@@ -970,7 +970,7 @@ def test_inventory_filter(
     from preloop.models.crud import crud_extension_approval
     from preloop.schemas.discovered_extension import ExtensionApprovalUpdate
 
-    from tests.test_extension_inventory import extension, report, store
+    from tests.test_extension_inventory import NOW, extension, report, store
 
     db, user = db_session, test_user
     enable(db, user)
@@ -980,6 +980,10 @@ def test_inventory_filter(
     )
 
     def installed(account: UUID, fp: str, ids: list[str]) -> None:
+        initial = NOW - timedelta(minutes=1)
+        start = report([], at=initial)
+        start["workstation_fingerprint"] = fp
+        store(db, account, start, now=initial)
         payload = report([extension(id=name) for name in ids])
         payload["workstation_fingerprint"] = fp
         store(db, account, payload)

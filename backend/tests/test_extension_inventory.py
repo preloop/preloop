@@ -1406,6 +1406,11 @@ DEVICE_COUNTS = EXTENSIONS + "/device-counts"
 
 def _two_devices_with_decisions(db: Session, account: Any) -> None:
     """Device a: approved, unapproved, undecided and changed; device c: one."""
+    for device in ("a", "c"):
+        initial = NOW - timedelta(minutes=1)
+        payload = report([], at=initial)
+        payload["workstation_fingerprint"] = device * 64
+        store(db, account, payload, now=initial)
     store(
         db,
         account,
@@ -1499,6 +1504,8 @@ def test_device_counts_match_the_device_card_rows(
     but twice on the card; no_claim=card rendering.
     """
     db, account = db_session, test_user.account_id
+    initial = NOW - timedelta(minutes=1)
+    store(db, account, report([], at=initial), now=initial)
     store(
         db,
         account,

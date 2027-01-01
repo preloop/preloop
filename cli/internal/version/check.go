@@ -24,7 +24,7 @@ import (
 // Build-time variables (set via ldflags).
 var (
 	// Version is the current CLI version. Build pipelines can override this via ldflags.
-	Version = "1.1.0-rc.14"
+	Version = "1.1.0-rc.15"
 
 	// Commit is the git commit hash.
 	Commit = "unknown"

@@ -1593,7 +1593,7 @@ export class ExtensionInventory extends LitElement {
     return html`<div class="summary">
       <span class="summary-text" aria-live="polite"
         >${page.items.length}${page.next_cursor ? '+' : ''}
-        ${page.items.length === 1 && !page.next_cursor ? 'extension' : 'extensions'}${kinds ? html` (${kinds})` : nothing}
+        ${this.stateFilter === NEEDS_DECISION ? 'matching ' : ''}${page.items.length === 1 && !page.next_cursor ? 'extension' : 'extensions'}${kinds ? html` (${kinds})` : nothing}
         · ${devices.length} ${devices.length === 1 ? 'device' : 'devices'}
         reporting${this.agentKind && !this.fingerprint ? ' across all agent kinds' : ''}${
           last
@@ -2319,7 +2319,20 @@ export class ExtensionInventory extends LitElement {
                   this.capabilityFilter ||
                   this.search.trim()
                 ? html`<p class="empty">
-                    No extensions reported for this selection.
+                    ${
+                      this.stateFilter === NEEDS_DECISION
+                        ? html`No matching extensions need a decision.
+                            <sl-button
+                              size="small"
+                              variant="text"
+                              @click=${() => {
+                                this.stateFilter = '';
+                                void this.refresh();
+                              }}
+                              >Show all states</sl-button
+                            >`
+                        : 'No extensions reported for this selection.'
+                    }
                   </p>`
                 : html`<div class="empty-state">
                     <p>No extensions reported yet.</p>

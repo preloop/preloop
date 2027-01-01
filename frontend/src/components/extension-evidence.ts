@@ -53,6 +53,7 @@ export interface Approval extends ExtensionDecision, Key {
   previous_hashes?: string[];
 }
 export interface Review extends Key {
+  needs_decision?: boolean;
   account: string;
   revision: number;
   evidence_revision: string;
@@ -176,7 +177,8 @@ export const pins = (r: Review): string[] =>
   r.approval?.pins?.map((p) => p.content_hash) ?? [];
 export function decisionLabel(r: Review): string {
   const a = r.approval;
-  if (!a || a.approval_state === 'unknown') return 'Needs review';
+  if (!a || a.approval_state === 'unknown')
+    return r.needs_decision === false ? 'Undecided' : 'Needs review';
   if (a.approval_state === 'unapproved') return 'Denied';
   if (a.approval_mode === 'legacy_any_version')
     return 'Legacy approval · Any version';

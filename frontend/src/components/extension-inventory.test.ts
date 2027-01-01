@@ -378,6 +378,20 @@ describe('extension inventory', () => {
     }
   });
 
+  it('offers the full inventory when no decisions are pending', async () => {
+    const el = await mount({
+      manage: true,
+      loader: async (filters) =>
+        filters.verdict ? { ...aggregatePage(), items: [] } : aggregatePage(),
+    });
+    el.initialFilter = 'needs_decision';
+    await waitUntil(() => textOf(el).includes('Show all states'));
+    expect(textOf(el)).to.contain('0 matching extensions');
+    el.shadowRoot!.querySelector<HTMLElement>('.empty sl-button')!.click();
+    await waitUntil(() => !!el.shadowRoot!.querySelector('tbody sl-select'));
+    expect(textOf(el)).to.contain('1 extension');
+  });
+
   // protects=the Device fleet list's links open the card already filtered,
   // including the three-state "needs a decision" group; fails_when=the first
   // request is unfiltered or sends one state instead of the verdict;
