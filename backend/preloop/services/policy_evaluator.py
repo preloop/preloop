@@ -10,6 +10,8 @@ import asyncio
 import contextvars
 import functools
 import logging
+import math
+import operator as operator_module
 import re
 import uuid
 from typing import Any, Callable, Dict, Optional
@@ -915,7 +917,8 @@ def _evaluate_rule_candidates(
             error_desc = (
                 "Rule evaluation error: private arguments withheld (failing closed)"
                 if "_condition_arguments" in context
-                else f"Rule evaluation error: {e} (failing closed)"
+                else "Rule evaluation error: "
+                f"{getattr(e, 'reason', e)} (failing closed)"
             )
             if record and not (defer_scoped_audit and action != "deny"):
                 _log_policy_decision_async(
@@ -943,7 +946,8 @@ def _evaluate_rule_candidates(
                 rule_name=description or None,
                 expression=condition_expression,
                 expression_type=str(condition_type or "simple"),
-                explanation=(
+                explanation=_unreadable_explanation(e)
+                or (
                     "A scoped governance rule could not be evaluated, so "
                     "Preloop failed closed and asked for approval instead "
                     "of deciding on its own."
@@ -1199,7 +1203,8 @@ def _evaluate_loaded_access_rules(
             error_desc = (
                 "Rule evaluation error: private arguments withheld (failing closed)"
                 if "_condition_arguments" in context
-                else f"Rule evaluation error: {e} (failing closed)"
+                else "Rule evaluation error: "
+                f"{getattr(e, 'reason', e)} (failing closed)"
             )
             if record:
                 _log_policy_decision_async(
@@ -1226,6 +1231,7 @@ def _evaluate_loaded_access_rules(
                 expression=rule.condition_expression,
                 expression_type=rule.condition_type,
                 priority=rule.priority,
+                explanation=_unreadable_explanation(e),
                 tool_configuration_id=tool_config.id,
             )
             if behavior == "every_call":
@@ -1810,6 +1816,102 @@ def evaluate_policy(
             _flush_policy_audit(db, writes)
 
 
+class UnreadableArgumentError(ValueError):
+    """An ordering rule met a value it cannot put in order.
+
+    Attributes:
+        reason: Plain sentence for the person who decides. It names the
+            argument as the rule spells it and never repeats the value.
+    """
+
+    def __init__(self, reason: str, message: str | None = None) -> None:
+        super().__init__(message or reason)
+        self.reason = reason
+
+
+def _unreadable_explanation(error: Exception) -> str | None:
+    """Why a person is asked, when a rule could not read an argument."""
+    if not isinstance(error, UnreadableArgumentError):
+        return None
+    return (
+        f"{error.reason}. The rule could not decide, so Preloop asks for "
+        "approval instead."
+    )
+
+
+_QUOTED = re.compile(r"'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"")
+_JOINERS = (
+    (re.compile(r"\s+or(?:\s+|$)|\s*\|\|\s*", re.IGNORECASE), True),
+    (re.compile(r"\s+and(?:\s+|$)|\s*&&\s*", re.IGNORECASE), False),
+)
+_COMPARISON = re.compile(r"==|!=|>=|<=|>|<")
+_CONDITION = re.compile(
+    r"^(?:args\.|not\b|!|\()|^(?:true|false)?$|==|!=|[<>]|\.(?:contains|matches)\s*\(",
+    re.IGNORECASE,
+)
+
+
+def _mask_quotes(expression: str) -> str:
+    """Blank out quoted text, keeping every position."""
+    return _QUOTED.sub(lambda match: "_" * len(match.group()), expression)
+
+
+def _mask_literals(expression: str) -> str:
+    """Blank out quoted text and parentheses, keeping every position."""
+    masked = _mask_quotes(expression)
+    depth = 0
+    characters = []
+    for character in masked:
+        depth -= character == ")" and depth > 0
+        characters.append("_" if depth else character)
+        depth += character == "("
+    return "".join(characters)
+
+
+def _evaluate_joined(expression: str, leaf: Callable[[str], bool]) -> bool:
+    """Evaluate comparisons joined by ``and``/``&&`` and ``or``/``||``.
+
+    ``and`` binds tighter than ``or``. A comparison that cannot be read fails
+    the whole condition unless another part already decides it. A part that is
+    not a condition is always an error, whatever the other parts say.
+
+    Args:
+        expression: Simple condition, joined or not.
+        leaf: Evaluates one comparison.
+
+    Returns:
+        Whether the condition matches.
+
+    Raises:
+        ValueError: If a part is unsupported or cannot be read.
+    """
+    masked = _mask_literals(expression)
+    for joiner, decisive in _JOINERS:
+        spans = [match.span() for match in joiner.finditer(masked)]
+        if not spans:
+            continue
+        starts = [0, *(end for _, end in spans)]
+        ends = [*(start for start, _ in spans), len(expression)]
+        bounds = list(zip(starts, ends, strict=False))
+        first = _COMPARISON.search(masked[slice(*bounds[0])])
+        if (first and first.group() in ("==", "!=")) and not all(
+            _CONDITION.search(masked[start:end].strip()) for start, end in bounds[1:]
+        ):
+            # An unquoted value that contains the word: ``genre == rock and roll``.
+            continue
+        unreadable: UnreadableArgumentError | None = None
+        decided = False
+        for start, end in bounds:
+            try:
+                decided |= _evaluate_joined(expression[start:end], leaf) is decisive
+            except UnreadableArgumentError as error:
+                unreadable = unreadable or error
+        if unreadable is not None and not decided:
+            raise unreadable
+        return decisive if decided else not decisive
+    return leaf(expression)
+
+
 def _evaluate_rule_condition(
     expression: Optional[str],
     condition_type: str,
@@ -1847,11 +1949,15 @@ def _evaluate_rule_condition(
 
     if condition_type == "simple":
         bindings = _extra_bindings(context)
-        if bindings and _references_binding(expression, bindings):
-            return _evaluate_simple_condition_on_bindings(
-                expression, {**bindings, "args": tool_args}
-            )
-        return _evaluate_simple_condition(expression, tool_args)
+
+        def compare(part: str) -> bool:
+            if bindings and _references_binding(part, bindings):
+                return _evaluate_simple_comparison_on_bindings(
+                    part, {**bindings, "args": tool_args}
+                )
+            return _evaluate_simple_comparison(part, tool_args)
+
+        return _evaluate_joined(expression, compare)
     elif condition_type == "cel":
         return _evaluate_cel_condition(expression, tool_args, context, type_probe=quiet)
     else:
@@ -1875,7 +1981,14 @@ def _references_binding(expression: str, bindings: Dict[str, Any]) -> bool:
 
 
 def _evaluate_simple_condition(expression: str, tool_args: Dict[str, Any]) -> bool:
-    """Evaluate a simple condition expression.
+    """Evaluate one or more comparisons joined by ``and`` or ``or``."""
+    return _evaluate_joined(
+        expression, lambda part: _evaluate_simple_comparison(part, tool_args)
+    )
+
+
+def _evaluate_simple_comparison(expression: str, tool_args: Dict[str, Any]) -> bool:
+    """Evaluate one comparison of a simple condition.
 
     Supported expressions:
         - args.field == 'value'
@@ -1902,7 +2015,8 @@ def _evaluate_simple_condition(expression: str, tool_args: Dict[str, Any]) -> bo
         True if condition matches, False otherwise.
 
     Raises:
-        ValueError: If expression is invalid or unsupported.
+        ValueError: If expression is invalid or unsupported, or an ordering
+            comparison meets a value that it cannot put in order.
     """
     expression = expression.strip()
 
@@ -1957,10 +2071,7 @@ def _evaluate_simple_condition(expression: str, tool_args: Dict[str, Any]) -> bo
         # Parse the right-hand value
         rhs_value = _parse_value(raw_value)
 
-        # Get the left-hand value from args
-        lhs_value = _get_nested_value(tool_args, field_path)
-
-        return _compare_values(lhs_value, operator, rhs_value)
+        return _compare_field(tool_args, field_path, operator, rhs_value)
 
     raise ValueError(f"Unsupported simple expression format: {expression}")
 
@@ -2027,75 +2138,88 @@ def _parse_value(raw_value: str) -> Any:
     return raw_value
 
 
-def _compare_values(lhs: Any, operator: str, rhs: Any) -> bool:
-    """Compare two values with the given operator.
+def _compare_field(
+    data: Dict[str, Any], path: str, operator: str, expected: Any
+) -> bool:
+    """Compare the value at ``path`` with the rule's value.
+
+    Equality never fails: values of different types are not equal. An ordering
+    comparison needs a value that can be ordered. A numeric rule reads numbers
+    and numeric text, and text is ordered against text, such as ISO dates.
+    Anything else is an error, so that the caller fails closed instead of
+    treating the rule as one that does not apply.
+
+    An argument that is absent or null does not match an ordering comparison.
+    Most tools have optional arguments, and a rule on one of them has always
+    left calls without it alone.
 
     Args:
-        lhs: Left-hand side value.
+        data: Arguments or bindings.
+        path: Dotted path of the value.
         operator: Comparison operator.
-        rhs: Right-hand side value.
+        expected: Right-hand side of the rule.
 
     Returns:
         Result of the comparison.
+
+    Raises:
+        UnreadableArgumentError: If the value is present but not comparable.
     """
-    if lhs is None:
-        # None comparisons
-        if operator == "==":
-            return rhs is None
-        elif operator == "!=":
-            return rhs is not None
+    if operator == "==":
+        return bool(_get_nested_value(data, path) == expected)
+    if operator == "!=":
+        return bool(_get_nested_value(data, path) != expected)
+
+    limit = _coerce_number(expected)
+    unreadable = UnreadableArgumentError(
+        f"The {path} could not be read as a number"
+        if limit is not None
+        else f"The {path} could not be compared with the value in the rule"
+    )
+    actual: Any = data
+    for part in path.split("."):
+        if actual is None:
+            return False
+        if not isinstance(actual, dict):
+            raise unreadable
+        actual = actual.get(part)
+    if actual is None:
         return False
-
-    # For ordering comparisons, coerce numeric-looking operands to numbers.
-    # SECURITY: without this, an agent could defeat a numeric rule such as
-    # ``args.amount > 300`` by sending ``amount`` as the *string* "1000000":
-    # ``"1000000" > 300`` raises TypeError, which was swallowed to a
-    # non-match and fell through to the default-allow, skipping the intended
-    # approval/deny. Coercing keeps the comparison meaningful across the JSON
-    # string/number ambiguity.
-    if operator in (">", "<", ">=", "<="):
-        lhs_num = _coerce_number(lhs)
-        rhs_num = _coerce_number(rhs)
-        if lhs_num is not None and rhs_num is not None:
-            lhs, rhs = lhs_num, rhs_num
-
-    try:
-        if operator == "==":
-            return lhs == rhs
-        elif operator == "!=":
-            return lhs != rhs
-        elif operator == ">":
-            return lhs > rhs
-        elif operator == "<":
-            return lhs < rhs
-        elif operator == ">=":
-            return lhs >= rhs
-        elif operator == "<=":
-            return lhs <= rhs
-        else:
-            raise ValueError(f"Unknown operator: {operator}")
-    except TypeError:
-        # Type mismatch in comparison
-        return False
+    if limit is not None:
+        # SECURITY: a numeric rule only ever compares numbers. Ordering the
+        # text "1,000,000" against 300 would answer a different question.
+        actual, expected = _coerce_number(actual), limit
+        if actual is None:
+            raise unreadable
+    elif not (isinstance(actual, str) and isinstance(expected, str)):
+        raise unreadable
+    return bool(_ORDER_FUNCTIONS[operator](actual, expected))
 
 
-def _coerce_number(value: Any) -> Optional[float]:
-    """Return ``value`` as a float if it is numeric or a numeric string.
+_ORDER_FUNCTIONS: Dict[str, Callable[[Any, Any], bool]] = {
+    ">": operator_module.gt,
+    "<": operator_module.lt,
+    ">=": operator_module.ge,
+    "<=": operator_module.le,
+}
 
-    Bools are intentionally excluded (``True`` is not a quantity here) and
-    non-numeric strings return ``None`` so the caller keeps the original
-    values.
+
+def _coerce_number(value: Any) -> int | float | None:
+    """Return ``value`` as a number if it is numeric or a numeric string.
+
+    Bools are intentionally excluded (``True`` is not a quantity here), and so
+    is NaN, which compares as False with everything.
     """
     if isinstance(value, bool):
         return None
-    if isinstance(value, (int, float)):
-        return float(value)
     if isinstance(value, str):
         try:
-            return float(value.strip())
+            value = float(value.strip())
         except ValueError:
             return None
-    return None
+    if isinstance(value, float) and math.isnan(value):
+        return None
+    return value if isinstance(value, (int, float)) else None
 
 
 def evaluate_condition_against_bindings(
@@ -2156,6 +2280,16 @@ def is_simple_expression(expression: str) -> bool:
 def _evaluate_simple_condition_on_bindings(
     expression: str, bindings: Dict[str, Any]
 ) -> bool:
+    """Evaluate joined simple comparisons against a root binding dict."""
+    return _evaluate_joined(
+        expression,
+        lambda part: _evaluate_simple_comparison_on_bindings(part, bindings),
+    )
+
+
+def _evaluate_simple_comparison_on_bindings(
+    expression: str, bindings: Dict[str, Any]
+) -> bool:
     """Evaluate a simple comparison against a root binding dict."""
     expression = expression.strip()
     lowered = expression.lower()
@@ -2192,8 +2326,7 @@ def _evaluate_simple_condition_on_bindings(
         operator = comparison_match.group(2)
         raw_value = comparison_match.group(3).strip()
         rhs_value = _parse_value(raw_value)
-        lhs_value = _get_nested_value(bindings, field_path)
-        return _compare_values(lhs_value, operator, rhs_value)
+        return _compare_field(bindings, field_path, operator, rhs_value)
 
     raise ValueError(f"Unsupported simple expression format: {expression}")
 
@@ -2213,7 +2346,32 @@ def _evaluate_cel_condition_on_bindings(
         return bool(result)
     except Exception as e:
         logger.error("CEL evaluation failed: error_type=%s", type(e).__name__)
-        raise ValueError(f"CEL evaluation failed: {str(e)}")
+        raise _cel_error(expression, bindings, e) from e
+
+
+_CEL_ORDERING = re.compile(
+    r"\b(\w+(?:\.\w+)+)\s*(>=|<=|>|<)\s*(-?\d+(?:\.\d+)?)(?![\w.])"
+)
+
+
+def _cel_error(
+    expression: str, bindings: Dict[str, Any], error: Exception
+) -> ValueError:
+    """Turn a CEL failure into an error that names an unreadable number."""
+    message = f"CEL evaluation failed: {error}"
+    for path, operator, limit in _CEL_ORDERING.findall(_mask_quotes(expression)):
+        name = path.removeprefix("args.")
+        try:
+            _compare_field(bindings, path, operator, float(limit))
+        except UnreadableArgumentError:
+            return UnreadableArgumentError(
+                f"The {name} could not be read as a number", message
+            )
+        if isinstance(_get_nested_value(bindings, path), str):
+            return UnreadableArgumentError(
+                f"The {name} was sent as text, not as a number", message
+            )
+    return ValueError(message)
 
 
 def _evaluate_cel_condition(
@@ -2240,15 +2398,18 @@ def _evaluate_cel_condition(
     """
     import celpy
 
+    from preloop.services.cel_programs import ordering_functions
+
+    bindings = {**_extra_bindings(context), "args": tool_args}
     try:
         # Create CEL environment
         env = celpy.Environment()
         ast = env.compile(expression)
-        program = env.program(ast)
+        program = env.program(ast, functions=ordering_functions())
 
         # Evaluate with tool arguments (convert to CEL types). Detector
         # bindings (pii.*) sit next to args when the caller supplied them.
-        activation = celpy.json_to_cel({**_extra_bindings(context), "args": tool_args})
+        activation = celpy.json_to_cel(bindings)
         result = program.evaluate(activation)
 
         return bool(result)
@@ -2257,7 +2418,7 @@ def _evaluate_cel_condition(
         # A schema probe may deliberately try several incompatible types.
         if not (type_probe and isinstance(e, celpy.CELEvalError)):
             logger.error("CEL evaluation failed: error_type=%s", type(e).__name__)
-        raise ValueError(f"CEL evaluation failed: {str(e)}")
+        raise _cel_error(expression, bindings, e) from e
 
 
 def evaluate_cel_expression(expression: str, tool_args: Dict[str, Any]) -> bool:

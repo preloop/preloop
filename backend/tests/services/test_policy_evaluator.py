@@ -487,8 +487,9 @@ class TestEvaluateSimpleExpression:
         assert evaluate_simple_expression("args.amount > 300", {"amount": "1000000"})
         assert not evaluate_simple_expression("args.amount > 300", {"amount": "10"})
         assert evaluate_simple_expression("args.amount >= 300", {"amount": "300"})
-        # A genuinely non-numeric string still does not satisfy an ordering rule.
-        assert not evaluate_simple_expression("args.amount > 300", {"amount": "abc"})
+        # Text that is no number neither matches nor misses; the caller asks.
+        with pytest.raises(ValueError, match="could not be read as a number"):
+            evaluate_simple_expression("args.amount > 300", {"amount": "abc"})
 
     def test_contains_string(self):
         """args.field.contains('substring')."""

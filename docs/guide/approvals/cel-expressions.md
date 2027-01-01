@@ -14,7 +14,7 @@ Every condition on a tool has a `condition_type`, and this is the first thing to
 
 | `condition_type` | Edition | What it evaluates |
 |------------------|---------|-------------------|
-| `simple` (default in policy YAML) | All | One comparison: `args.field == 'value'`, `!=`, `>`, `<`, `>=`, `<=`, `args.field.contains('substring')` or `args.field.matches('regex')` |
+| `simple` (default in policy YAML) | All | Comparisons: `args.field == 'value'`, `!=`, `>`, `<`, `>=`, `<=`, `args.field.contains('substring')` or `args.field.matches('regex')`. Join several with `and` or `or`, without parentheses |
 | `cel` | All | Full CEL expressions: `&&`, `\|\|`, `in`, `has()`, `startsWith()`, `exists()`, and so on |
 
 **If you omit `condition_type` in a policy file, the loader picks it.** An expression that uses CEL operators or functions (`&&`, `||`, `!`, `?`, `[`, `{`, `.contains(`, `.startsWith(`, `.matches(`, `.exists(` and similar) is stored as `cel`, even when it is marked `simple`, so a CEL rule is never silently downgraded. Setting `condition_type: cel` explicitly still documents intent:
@@ -33,6 +33,10 @@ tools:
 ```
 
 The simple evaluator also lets you drop the `args.` prefix (`amount > 300` works), which is what the web UI condition builder generates.
+
+**A number that cannot be read asks a person.** A rule such as `args.amount > 300` needs a number. The simple evaluator also reads a number sent as text, such as `"1000"`. If the value is there but is not a number, for example `"1,000"`, a list or `true`, the rule cannot decide, and the call waits for approval whatever the rule's action is. The approver sees a reason such as "The amount could not be read as a number". The same applies to `<`, `>=` and `<=`, to conditions with `and`, `or` and `!`, and to nested arguments. An `and` or `or` still decides when its other part is enough.
+
+With the simple evaluator, an argument that is missing or `null` does not match an ordering rule, so add a rule for it if the tool treats a missing amount as the full amount. With CEL, a missing argument is an error and asks a person, unless you check it with `has()`. Equality (`==`, `!=`) never fails on the type: different types are not equal.
 
 ---
 
