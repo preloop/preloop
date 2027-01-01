@@ -21,6 +21,31 @@ ROOT = "/api/v1/mcp-servers"
 INVENTORY = ROOT + "/inventory"
 
 
+def test_inventory_logo_uses_only_the_exact_catalog_host(
+    db_session: Session, test_user: models.User
+) -> None:
+    """Expose the matching catalog ID without disclosing the server address."""
+    from preloop.models.crud import tool_inventory
+
+    for name, url in [
+        ("Inbox", "https://MCP.EU.INTERCOM.COM/other?private=withheld"),
+        ("Intercom", "https://mcp.intercom.com.example.com/mcp"),
+        ("Stripe", "https://example.com/mcp.stripe.com"),
+    ]:
+        crud_mcp_server.create(
+            db_session,
+            obj_in=dict(account_id=test_user.account_id, name=name, url=url),
+        )
+    rows = tool_inventory.inventory(db_session, test_user)["items"]
+    assert {row["name"]: row["catalog_id"] for row in rows} == {
+        "Inbox": "intercom",
+        "Intercom": None,
+        "Stripe": None,
+    }
+    assert "withheld" not in str(rows)
+    assert all("url" not in row and "_url" not in row for row in rows)
+
+
 def test_shared_sign_in_owner_capability(
     db_session: Session, test_user: models.User
 ) -> None:

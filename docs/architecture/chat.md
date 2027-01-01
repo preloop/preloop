@@ -48,7 +48,7 @@ arguments. Review links open the full approval in the console.
 
 Owners and account admins can expand ordinary tool arguments independently
 for direct messages and shared channels under **Request text in chat
-approvals**. Both choices default to off. `PATCH /api/v1/chat/approval-content`
+approvals**. Direct messages default to on and channels to off. `PATCH /api/v1/chat/approval-content`
 takes one `destination` (`direct_messages` or `channels`) and a boolean
 `enabled`. The account lock serializes changes. The same transaction records
 the actor and the old and new booleans. A channel choice also covers Slack,

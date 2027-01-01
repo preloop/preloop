@@ -69,7 +69,7 @@ func chooseRunnerConsent(in io.Reader, out io.Writer, tty bool, choice string) e
 	if !ok {
 		reader = bufio.NewReader(in)
 	}
-	fmt.Fprintln(out, "Should Preloop ask you before it runs a flow on this runner?")
+	fmt.Fprintln(out, "Should Preloop ask you before it runs a flow on this runner? MCP servers and models work even if you choose never.")
 	for i, choice := range runnerConsentChoices {
 		marker := ""
 		if choice.value == value {

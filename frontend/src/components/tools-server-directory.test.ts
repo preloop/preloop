@@ -36,6 +36,7 @@ describe('Tools server directory', () => {
     ].map((name, i) => ({
       id: `server-${i}`,
       name,
+      url: i ? 'https://example.com' : 'https://mcp.eu.intercom.com/mcp',
       status: 'active',
       auth_type: i ? 'none' : 'oauth',
       created_at: `2026-01-0${5 - i}`,
@@ -69,6 +70,15 @@ describe('Tools server directory', () => {
     );
     return root;
   }
+
+  it('shows the regional host’s mark and keeps initials on other cards', async () => {
+    const root = await directory();
+    const cards = root.querySelectorAll('.server-card');
+    expect(cards[0].querySelector('img')?.getAttribute('src')).to.equal(
+      '/images/servers/intercom.svg'
+    );
+    expect(cards[1].querySelector('.initial')?.textContent).to.equal('C');
+  });
 
   it('opens the shared scope picker filtered by server ID', async () => {
     const root = await directory();

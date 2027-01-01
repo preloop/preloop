@@ -50,10 +50,11 @@ type runnerFatalError struct{ error }
 
 var runnerCmd = &cobra.Command{
 	Use:   "runner",
-	Short: "Run Preloop flows on this machine",
+	Short: "Connect MCP servers and models on this computer and optionally run flows",
 	Long: `The Preloop CLI is the self-hosted runner. 'preloop runner fg' keeps an
-outbound WebSocket to the configured server, leases flow jobs, and runs them
-locally. enable/disable install that process as a system service.`,
+outbound WebSocket to the configured server. It connects MCP servers and models
+on this computer and can run flows. Choosing never for flows keeps local
+connections working. enable/disable install that process as a system service.`,
 }
 
 var runnerFgCmd = &cobra.Command{
@@ -126,7 +127,7 @@ func init() {
 	runnerCmd.AddCommand(runnerStatusCmd)
 	runnerCmd.AddCommand(runnerRotateTokenCmd)
 	for _, command := range []*cobra.Command{runnerSetupCmd, runnerFgCmd, runnerEnableCmd} {
-		command.Flags().String("flow-execution-consent", "", "whether flows on this runner need your approval: ask_me (default, ask each time), always (run without asking), never (no flows)")
+		command.Flags().String("flow-execution-consent", "", "whether flows on this runner need your approval: ask_me (default, ask each time), always (run without asking), never (no flows, MCP servers and models still work)")
 	}
 	runnerSetupCmd.Flags().Bool("yes", false, "install without asking; pair it with --flow-execution-consent unless managed configuration sets it")
 	runnerDisableCmd.Flags().Bool(

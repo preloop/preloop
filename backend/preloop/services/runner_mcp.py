@@ -25,6 +25,16 @@ from preloop.services.runner_service import is_inventory_only_runner, is_online
 
 LIMIT = 512 * 1024
 
+SCAN_ADVICE = {
+    "auth": "Sign in to the local app or set an access token with --ask-token, then rescan.",
+    "refused_connection": "Nothing is listening. Start the app and check its port, then rescan.",
+    "missing": "Command not found. Install the program or correct its path, update the entry and rescan.",
+    "exited": "The program exited. Check that it runs in stdio mode, then rescan.",
+    "timeout": "The server timed out. Check that the app is ready, then rescan.",
+    "protocol": "No compatible MCP server answered. Check the MCP endpoint or stdio command, then rescan.",
+    "too_large": "The response is too large. Reduce the tools or schema size, then rescan.",
+}
+
 
 def generation(token_hash: str) -> str:
     """Bind consent to one token without retaining an authentication key."""
@@ -119,6 +129,15 @@ class RunnerTarget:
     connection: str | None
     compatible: bool = True
     scan: bool = False
+    revision: UUID | None = None
+
+    @property
+    def approval_session(self) -> str:
+        """Bind deferred approvals to this socket and its local settings."""
+        value = self.connection or "offline"
+        if self.revision:
+            value += f"/{self.revision}"
+        return hashlib.sha256(value.encode()).hexdigest()
 
     @property
     def subject(self) -> str:
@@ -148,6 +167,7 @@ class RunnerTarget:
                     "method": method,
                     "expires": int(time.time()) + 8,
                     **params,
+                    **({"revision": str(self.revision)} if self.revision else {}),
                 },
             },
             separators=(",", ":"),
@@ -178,7 +198,10 @@ class RunnerTarget:
                 else f"Runner {self.name} is busy or access was revoked. The tool did not run."
             )
         elif method == "tools/list":
-            reason = f"Cannot list tools on {self.name}. The tool did not run."
+            advice = SCAN_ADVICE.get(code) if isinstance(code, str) else None
+            reason = (
+                f"Cannot list tools on {self.name}. {advice or 'The tool did not run.'}"
+            )
         else:
             reason = f"No reliable result from {self.name}. The tool may have run. Preloop did not retry."
         raise MCPDiscoveryUnavailableError(reason)
@@ -203,6 +226,7 @@ def target(
         runner.publication_capabilities["connection_id"] if online(runner) else None,
         (runner.capabilities or {}).get("mcp_proxy_version") == 1,
         scan,
+        server.runner_revision,
     )
 
 
@@ -266,6 +290,13 @@ class RunnerMCPBridge:
             if (
                 not server
                 or server.status == "disabled"
+                or payload.get("revision")
+                != (str(server.runner_revision) if server.runner_revision else None)
+                or (
+                    server.runner_revision
+                    and not server.last_scan_at
+                    and not raw["scan"]
+                )
                 or (server.status != "active" and not raw["scan"])
             ):
                 return False
@@ -302,6 +333,7 @@ class RunnerMCPBridge:
                 or set(payload)
                 - {
                     "version",
+                    "revision",
                     "entry",
                     "method",
                     "expires",
@@ -367,7 +399,12 @@ class RunnerMCPBridge:
             else:
                 code = frame.get("error")
                 future.set_result(
-                    {"error": code if code in ("busy", "refused") else "upstream"}
+                    {
+                        "error": code
+                        if isinstance(code, str)
+                        and (code in ("busy", "refused") or code in SCAN_ADVICE)
+                        else "upstream"
+                    }
                 )
 
     async def close(self) -> None:

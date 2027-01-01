@@ -1032,10 +1032,7 @@ async def _prepare_grant_dispatch(
             if server.transport == "runner":
                 machine = runner_mcp.target(db, server, caller)
                 local["runner_target"] = machine
-                # A deferred approval cannot resume on a later socket.
-                identity["runner_session"] = hashlib.sha256(
-                    (machine.connection or "offline").encode()
-                ).hexdigest()
+                identity["runner_session"] = machine.approval_session
             if not per_member:
                 auth = deepcopy(server.auth_config)
             auth_type = server.auth_type

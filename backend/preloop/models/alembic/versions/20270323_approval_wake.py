@@ -6,7 +6,7 @@ from alembic import op
 from preloop.models.concurrent_index_ddl import concurrent_index_ddl
 
 revision = "20270323_approval_wake"
-down_revision = "20270322_velocity"
+down_revision = "20270323_runner_settings"
 branch_labels = None
 depends_on = None
 

@@ -158,17 +158,17 @@ def test_settings(fixture_db: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) 
     log = Mock(wraps=crud_audit_log.log_action)
     monkeypatch.setattr(crud_audit_log, "log_action", log)
     assert chat.list_connections(f.db, f.user)["approval_content"] == {
-        "direct_messages": False,
+        "direct_messages": True,
         "channels": False,
     }
-    patch = chat.ContentUpdate(destination="direct_messages", enabled=True)
+    patch = chat.ContentUpdate(destination="direct_messages", enabled=False)
     assert chat.update_approval_content(patch, f.db, f.user) == {
-        "direct_messages": True,
+        "direct_messages": False,
         "channels": False,
     }
     chat.update_approval_content(patch, f.db, f.user)
     assert log.call_count == 1 and log.call_args.kwargs["details"] == {
-        "direct_messages": {"from": False, "to": True}
+        "direct_messages": {"from": True, "to": False}
     }
     member = models.User(id=uuid4(), account_id=f.account.id, is_active=True)
     with pytest.raises(HTTPException) as denied:
@@ -184,8 +184,26 @@ def test_settings(fixture_db: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) 
     grant_permission(f.db, member, "manage_account")
     channel = chat.ContentUpdate(destination="channels", enabled=True)
     assert chat.update_approval_content(channel, f.db, member) == {
-        "direct_messages": True,
+        "direct_messages": False,
         "channels": True,
+    }
+
+
+@pytest.mark.parametrize(
+    ("saved", "direct", "channels"),
+    [
+        (None, True, False),
+        ({"channels": True}, True, True),
+        ({"direct_messages": False}, False, False),
+        ({"direct_messages": "yes", "channels": 1}, False, False),
+    ],
+)
+def test_defaults(saved: dict[str, Any] | None, direct: bool, channels: bool) -> None:
+    """Direct messages start on. A saved choice wins, and only a boolean counts."""
+    account = models.Account(meta_data={context.CONTENT_SETTING: saved})
+    assert context.content_settings(account) == {
+        "direct_messages": direct,
+        "channels": channels,
     }
 
 
@@ -199,7 +217,9 @@ def test_channel_and_dm_scope(
 
     visible = Mock(return_value=request)
     monkeypatch.setattr(context.crud_approval_request, "get_visible", visible)
-    f.account.meta_data = {context.CONTENT_SETTING: {"channels": True}}
+    f.account.meta_data = {
+        context.CONTENT_SETTING: {"channels": True, "direct_messages": False}
+    }
     assert context.content_allowed(f.db, f.account, request, direct=False)
     assert visible.call_args.kwargs["viewer_id"] is None
     assert not context.content_allowed(

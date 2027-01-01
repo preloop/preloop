@@ -59,6 +59,8 @@ export interface ConsoleRow {
   href: string;
   /** Before the name: a checkbox, or the room one takes on other rows. */
   select?: unknown;
+  /** Decorative content inside the name link. */
+  icon?: unknown;
   /** A chip next to the name. */
   mark?: unknown;
   /** State, primary metadata, then any lower priority facts. */
@@ -449,7 +451,7 @@ export class ConsoleWindowedList<
       @pointerdown=${pressConsoleLink}
       @pointerenter=${row.warm ?? nothing}
       @focus=${row.warm ?? nothing}
-      >${shortName(row.name)}</a
+      >${row.icon}${shortName(row.name)}</a
     >`;
     return html`
       <td class="name">

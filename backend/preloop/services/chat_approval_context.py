@@ -33,7 +33,8 @@ from preloop.utils.redaction import (
 from preloop.utils.secret_scrubbing import scrub_secrets
 
 # Missing settings follow these defaults, including for existing accounts.
-DIRECT_CONTENT_DEFAULT = False
+# Only the person who decides reads a direct message. A channel has other readers.
+DIRECT_CONTENT_DEFAULT = True
 CHANNEL_CONTENT_DEFAULT = False
 CONTENT_SETTING = "approval_chat_content"
 CONTENT_PREVIEW = 1800

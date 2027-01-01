@@ -306,7 +306,7 @@ async def test_personal_approval_lifecycle(
     else:
         # Simulate another approver deciding outside this chat.
         if revoke:
-            f.account.meta_data = {}
+            f.account.meta_data = {"approval_chat_content": {"direct_messages": False}}
 
         request.status = "declined"
         f.db.commit()
