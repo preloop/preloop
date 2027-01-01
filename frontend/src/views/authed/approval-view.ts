@@ -1274,7 +1274,9 @@ export class ApprovalView extends AuthedElement {
     ) {
       debugLog('Received approval update:', message);
 
-      // Update the status
+      const wasPending = this.approvalRequest.status === 'pending';
+      const wasPolling =
+        this.approvalRequest.rule_context?.mcp_execution === 'poll';
       this.approvalRequest = {
         ...this.approvalRequest,
         status: message.status,
@@ -1308,14 +1310,17 @@ export class ApprovalView extends AuthedElement {
         this.loadHistory();
         return;
       }
-      // A polling handoff can give an open request a different plan.
-      // The broadcast itself has no viewer-specific delivery permissions.
+      // Only a handoff or a decision changes the viewer's plan. A later
+      // execution event already carries fresher state than a request read.
+      const handedOff =
+        !wasPolling &&
+        this.approvalRequest.rule_context?.mcp_execution === 'poll';
       if (
-        (this.approvalRequest.if_decided && !this.isLive) ||
-        (message.type === 'approval_updated' &&
-          this.approvalRequest.rule_context?.mcp_execution === 'poll')
-      )
+        wasPending &&
+        (this.isLive ? handedOff : this.approvalRequest.if_decided)
+      ) {
         void this.catchUp();
+      }
       if (message.type === 'approval_approved') {
         showToast(
           this.decidedMessage(

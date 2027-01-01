@@ -835,6 +835,13 @@ describe('ApprovalView in the new console', () => {
       stubFetch(current, data);
       const { view, frame } = await mount();
       expect(frame.note).to.equal(NOT_YET);
+      const requestReads = () =>
+        fetchStub
+          .getCalls()
+          .filter(({ args }) =>
+            String(args[0]).endsWith('/api/v1/approval-requests/req-1')
+          ).length;
+      const before = requestReads();
       const live = (call_state: string) =>
         view['handleWebSocketMessage']({
           type: 'approval_updated',
@@ -854,6 +861,7 @@ describe('ApprovalView in the new console', () => {
       data.receipt = { state: 'received', status: 'executed', summary: null };
       live('executed');
       await waitUntil(() => text(frame.shadowRoot).includes('The call ran.'));
+      expect(requestReads()).to.equal(before);
       expect(frame.note).to.equal('The call ran.');
       expect(text(frame.shadowRoot)).not.to.include('reported');
     });
