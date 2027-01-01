@@ -659,6 +659,7 @@ def refresh_token_identity(token: str, token_data: TokenData) -> tuple[uuid.UUID
             return uuid.UUID(token_data.family), token_data.jti
         except ValueError:
             pass
+    # codeql[py/weak-sensitive-data-hashing] Token fingerprint, not password storage
     digest = hashlib.sha256(token.rpartition(".")[0].encode()).digest()
     return uuid.UUID(bytes=digest[:16]), digest.hex()
 

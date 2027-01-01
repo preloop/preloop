@@ -20,8 +20,8 @@ logger = logging.getLogger(__name__)
 REUSE_GRACE = timedelta(seconds=60)
 
 _USED_QUEUE = "console_session_used"
-# Token ids this process has already reported as used. Bounded: an entry that
-# falls out costs one extra UPDATE that matches nothing.
+# Token ids this process has already reported as used. Emptied at this size: a
+# forgotten entry costs one extra UPDATE that matches nothing.
 _MAX_SEEN = 10_000
 
 
@@ -34,7 +34,7 @@ class CRUDConsoleSession:
     """Rotation state of console sign-ins."""
 
     def __init__(self) -> None:
-        self._seen: dict[str, None] = {}
+        self._seen: set[str] = set()
 
     def forget_seen(self) -> None:
         """Drop the process-local record of used tokens (tests)."""
@@ -163,9 +163,9 @@ class CRUDConsoleSession:
         except (SQLAlchemyError, OSError) as exc:
             logger.warning("Could not record token use: %s", type(exc).__name__)
             return
-        while len(self._seen) >= _MAX_SEEN:
-            self._seen.pop(next(iter(self._seen)), None)
-        self._seen[jti] = None
+        if len(self._seen) >= _MAX_SEEN:
+            self._seen.clear()
+        self._seen.add(jti)
 
 
 crud_console_session = CRUDConsoleSession()
