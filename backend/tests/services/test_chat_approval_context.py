@@ -308,6 +308,39 @@ async def test_unconditional_arguments(
         assert '"kind":"tag"' in visible
 
 
+INCOMPLETE_WARNING = (
+    "Preloop could not work out every request in this code, "
+    "so read it before approving."
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider", ["slack", "mattermost"])
+@pytest.mark.parametrize("delivery", ["webhook", "bot"])
+async def test_partial_requests_in_chat(
+    provider: str, delivery: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The warning survives a long list and the diagnostic stays in the audit."""
+    reading = {
+        "complete": False,
+        "requests": [{"method": "POST", "path": "/graphql", "resolved": True}] * 64,
+        "reason": "computed call on line 4",
+    }
+    message = await render(
+        provider,
+        delivery,
+        {
+            "tool_name": "execute",
+            "tool_args": {"code": "snippet"},
+            "rule_context": {"code_inspection": reading},
+        },
+        monkeypatch,
+    )
+    visible = body(provider, delivery, message)
+    assert visible.index("POST /graphql") < visible.index(INCOMPLETE_WARNING)
+    assert "computed call" not in visible
+
+
 def test_inspected_requests_precede_arguments_and_respect_redaction() -> None:
     from preloop.services.chat_approval_context import approval_context
 
@@ -321,14 +354,14 @@ def test_inspected_requests_precede_arguments_and_respect_redaction() -> None:
         tool_name="execute", tool_args={"code": "snippet"}, rule_context=ctx
     )
     assert "wants to run execute" in headline
-    assert rows.index(
-        ("Requests", "PUT /zones/demo\nThe code could not be fully read.")
-    ) < next(i for i, row in enumerate(rows) if row[0] == "Code")
+    assert rows.index(("Requests", f"PUT /zones/demo\n{INCOMPLETE_WARNING}")) < next(
+        i for i, row in enumerate(rows) if row[0] == "Code"
+    )
     ctx["code_inspection"]["reason"] = "computed call on line 4"
     _, rows = approval_context(
         tool_name="execute", tool_args={"code": "snippet"}, rule_context=ctx
     )
-    assert "Could not read: computed call on line 4." in dict(rows)["Requests"]
+    assert dict(rows)["Requests"] == f"PUT /zones/demo\n{INCOMPLETE_WARNING}"
     for args, context in [
         ({"_preloop_reference": True}, ctx),
         ({"code": "…"}, {**ctx, "tool_args_redacted": True}),

@@ -10,8 +10,9 @@ from urllib.parse import urlsplit
 
 from esprima.error_handler import Error
 from esprima.parser import Parser
+from esprima.scanner import Scanner
 
-MAX_SOURCE = 8192
+MAX_SOURCE = 256 * 1024
 MAX_STEPS = 4096
 MAX_PATH = 1024
 MAX_REQUESTS = 64
@@ -30,6 +31,11 @@ UNSAFE_KEYS = frozenset(
     {"__proto__", "prototype", "constructor", "then", "toString", "valueOf", "toJSON"}
 )
 UNINITIALIZED = object()
+# These may participate in a path, but do not confer data or alias privileges.
+EXTERNAL = object()
+UNDEFINED = object()
+MUTABLE = object()
+BLOB = object()
 CALLBACK_METHODS = {
     "map",
     "flatMap",
@@ -103,7 +109,7 @@ PURE_STATICS = {
         "trunc",
     },
 }
-RESERVED_BUILTINS = PURE_GLOBALS | PURE_STATICS.keys() | {"Promise"}
+RESERVED_BUILTINS = PURE_GLOBALS | PURE_STATICS.keys() | {"Promise", "FormData", "Blob"}
 DATA_METHODS = {
     "at",
     "charAt",
@@ -168,8 +174,36 @@ class Budget:
 
     def step(self) -> None:
         self.left -= 1
+        self.check()
+
+    def check(self) -> None:
+        """Check time independently of token and node counts."""
         if self.left < 0 or thread_time() >= self.deadline:
             raise UnreadableError("Inspection limit reached")
+
+
+class BoundedScanner(Scanner):
+    """Check time inside Esprima's character loops, even in a single token."""
+
+    def __init__(self, source: str, handler: Any, budget: Budget) -> None:
+        super().__init__(source, handler)
+        self.budget = budget
+        self.remaining = 256
+
+    def scanUnicodeCodePointEscape(self) -> str:  # noqa: N802
+        # Esprima accumulates an unbounded integer before checking 0x10ffff.
+        # Decline excessively padded escapes as well as overlong values.
+        if "}" not in self.source[self.index : self.index + 9]:
+            raise UnreadableError("Unicode escape limit reached")
+        return super().scanUnicodeCodePointEscape()
+
+    def eof(self) -> bool:
+        # Count polls, not offsets. Escapes can skip any particular offset.
+        self.remaining -= 1
+        if not self.remaining:
+            self.budget.check()
+            self.remaining = 256
+        return self.index >= self.length
 
 
 class BoundedParser(Parser):
@@ -177,10 +211,14 @@ class BoundedParser(Parser):
 
     def __init__(self, source: str, budget: Budget) -> None:
         self.budget = budget
+        self.source = source
         super().__init__(source, options={"loc": True})
 
     def nextToken(self) -> Any:  # noqa: N802 - Esprima parser hook
         self.budget.step()
+        # Parser.__init__ reads the first token before returning.
+        if not isinstance(self.scanner, BoundedScanner):
+            self.scanner = BoundedScanner(self.source, self.errorHandler, self.budget)
         return super().nextToken()
 
     def nextRegexToken(self) -> Any:  # noqa: N802 - Esprima parser hook
@@ -196,6 +234,13 @@ class Helper:
 
 
 @dataclass(eq=False)
+class Form:
+    """A FormData allocation shared across references, sealed on request use."""
+
+    submitted: bool = False
+
+
+@dataclass(eq=False)
 class Local:
     """A literal allocation shared by aliases. Never update inferred field values."""
 
@@ -203,6 +248,8 @@ class Local:
     array: bool = False
     modified: bool = False
     options: bool = False
+    bound: bool = False
+    aliased: bool = False
 
 
 def is_data(value: Any) -> bool:
@@ -219,7 +266,6 @@ class Inspection:
         self.profile = profile
         self.budget = budget
         self.requests: list[dict[str, Any]] = []
-        self.sites: set[tuple[int, str, str]] = set()
         self.reason = ""
         self.active: set[int] = set()
         self.pending: set[int] = set()
@@ -257,6 +303,12 @@ class Inspection:
             or name.name in RESERVED_BUILTINS
         ):
             raise UnreadableError("Unsupported binding")
+        if isinstance(value, Local):
+            if value.bound:
+                if value.options:
+                    raise UnreadableError("Aliased request options")
+                value.aliased = True
+            value.bound = True
         scope[name.name] = value
 
     def string(self, value: Any) -> str:
@@ -293,7 +345,12 @@ class Inspection:
                     self.bind(item.id, local, self.helper(item, local))
             for item in n.body:
                 if item.type != "FunctionDeclaration":
-                    self.visit(item, local)
+                    try:
+                        self.visit(item, local)
+                    except UnreadableError:
+                        # visit has permanently marked the reading incomplete.
+                        # Keep later sites for the reviewer, within the same budget.
+                        self.budget.check()
         elif kind == "ExpressionStatement":
             expr = n.expression
             if expr.type == "ArrowFunctionExpression" and not expr.params:
@@ -301,11 +358,12 @@ class Inspection:
             else:
                 self.visit(expr, scope)
         elif kind == "VariableDeclaration":
-            if n.kind != "const":
-                raise UnreadableError("Mutable binding")
+            if n.kind not in {"const", "let"}:
+                raise UnreadableError("Unsupported binding")
             for decl in n.declarations:
                 value = self.visit(decl.init, scope)
-                self.bind(decl.id, scope, value)
+                # A loop, branch or closure may change a let before any use.
+                self.bind(decl.id, scope, MUTABLE if n.kind == "let" else value)
         elif kind == "ReturnStatement":
             return self.visit(n.argument, scope)
         elif kind == "ChainExpression":
@@ -329,7 +387,7 @@ class Inspection:
                 self.uncertain("Indirect client or dynamic code")
             if self.in_callback and n.name not in scope:
                 self.uncertain("Unknown callback capture")
-            value = scope.get(n.name)
+            value = scope.get(n.name, EXTERNAL)
             if isinstance(value, Helper):
                 self.uncertain("Indirect helper")
             return value
@@ -350,6 +408,8 @@ class Inspection:
             if is_data(left) and is_data(right):
                 return SCALAR
         elif kind == "TemplateLiteral":
+            if not n.expressions:
+                return n.quasis[0].value.cooked
             parts = [n.quasis[0].value.cooked]
             for expr, quasi in zip(n.expressions, n.quasis[1:], strict=True):
                 parts.extend([self.string(self.visit(expr, scope)), quasi.value.cooked])
@@ -358,6 +418,14 @@ class Inspection:
             return "".join(parts)
         elif kind == "CallExpression":
             return self.call(n, scope)
+        elif kind == "NewExpression":
+            if n.callee.type == "Identifier" and n.callee.name != self.profile.client:
+                if n.callee.name == "FormData" and not n.arguments:
+                    return Form()
+                if n.callee.name == "Blob" and len(n.arguments) <= 2:
+                    self.pure_call(n.arguments, scope)
+                    return BLOB
+            raise UnreadableError("Unsupported constructor")
         elif kind in {"FunctionExpression", "ArrowFunctionExpression"}:
             if kind == "FunctionExpression" and n.id is not None:
                 raise UnreadableError("Named function expression")
@@ -484,6 +552,9 @@ class Inspection:
     def assign(self, node: Any, scope: ChainMap[str, Any]) -> Any:
         """Only direct local bindings confer permission to write a property."""
         lhs = node.left
+        if lhs.type == "Identifier" and scope.get(lhs.name) is MUTABLE:
+            self.visit(node.right, scope)
+            return MUTABLE
         if lhs.type != "MemberExpression" or lhs.object.type != "Identifier":
             raise UnreadableError("Indirect assignment")
         target = self.visit(lhs.object, scope)
@@ -505,10 +576,12 @@ class Inspection:
         """Protect the entire literal tree, including aliased headers and query."""
         if value is PROJECTION:
             raise UnreadableError("Indirect request options")
+        if isinstance(value, Form):
+            value.submitted = True
         if isinstance(value, Local) and not value.options:
             self.budget.step()
-            if value.modified:
-                raise UnreadableError("Modified request options")
+            if value.modified or value.aliased:
+                raise UnreadableError("Modified or aliased request options")
             value.options = True
             for child in value.fields.values():
                 self.request_options(child)
@@ -531,8 +604,12 @@ class Inspection:
             key = self.property_name(prop)
             if key in UNSAFE_KEYS or key in values:
                 raise UnreadableError("Ambiguous object properties")
-            values[key] = self.visit(prop.value, scope)
-            if not is_data(values[key]):
+            value = values[key] = self.visit(prop.value, scope)
+            if value is UNDEFINED and key == "query":
+                continue
+            if key == "body" and (isinstance(value, Form) or value is BLOB):
+                continue
+            if value is not EXTERNAL and not is_data(value):
                 self.uncertain(
                     "Unknown HTTP method"
                     if key == "method"
@@ -543,16 +620,18 @@ class Inspection:
     def invoke(self, helper: Helper, args: list[Any]) -> Any:
         """Inspect the body with lexical capture and bounded specialization."""
         fn = helper.node
-        if id(fn) in self.active or len(args) != len(fn.params):
+        if id(fn) in self.active or len(args) > len(fn.params):
             raise UnreadableError("Helper arguments or recursion")
         self.pending.discard(id(fn))
         self.active.add(id(fn))
         local = helper.scope.new_child()
-        for param, arg in zip(fn.params, args, strict=True):
-            self.bind(param, local, arg)
-        value = self.visit(fn.body, local)
-        self.active.remove(id(fn))
-        return value
+        try:
+            for index, param in enumerate(fn.params):
+                arg = args[index] if index < len(args) else UNDEFINED
+                self.bind(param, local, arg)
+            return self.visit(fn.body, local)
+        finally:
+            self.active.remove(id(fn))
 
     def data_method(
         self, prop: str, arguments: list[Any], scope: ChainMap[str, Any], receiver: Any
@@ -669,6 +748,18 @@ class Inspection:
             else:
                 value = self.visit(receiver, scope)
                 if (
+                    isinstance(value, Form)
+                    and prop == "append"
+                    and len(n.arguments) in (2, 3)
+                ):
+                    for index, arg in enumerate(n.arguments):
+                        part = self.visit(arg, scope)
+                        if not is_data(part) and not (index == 1 and part is BLOB):
+                            raise UnreadableError("Unknown form argument")
+                    if value.submitted:
+                        raise UnreadableError("Request body mutation")
+                    return UNDEFINED
+                if (
                     value is FETCH_RESPONSE
                     and prop in {"json", "text"}
                     and not n.arguments
@@ -694,11 +785,9 @@ class Inspection:
             helper := scope.get(callee.name), Helper
         ):
             if any(
-                arg not in (DATA, PROJECTION, SCALAR)
-                and (
-                    not isinstance(arg, (str, int))
-                    or (isinstance(arg, str) and UNKNOWN in arg)
-                )
+                arg not in (EXTERNAL, UNDEFINED, BLOB)
+                and not isinstance(arg, Form)
+                and not is_data(arg)
                 for arg in args
             ):
                 raise UnreadableError("Unknown helper argument")
@@ -752,7 +841,10 @@ class Inspection:
             return
         method = (
             method.upper()
-            if isinstance(method, str) and method.isascii() and method.isalpha()
+            if isinstance(method, str)
+            and len(method) <= 32
+            and method.isascii()
+            and method.isalpha()
             else ""
         )
         if not method:
@@ -790,12 +882,10 @@ class Inspection:
         if supported_url:
             self.uncertain("Unverified fetch origin")
         request = {"method": method or "?", "path": path, "resolved": resolved}
-        site = (id(n), request["method"], path)
-        if site not in self.sites:
-            if len(self.sites) >= MAX_REQUESTS:
-                raise UnreadableError("Request limit reached")
-            self.sites.add(site)
-            self.requests.append(request)
+        # Different helper invocations may share both the AST node and path.
+        if len(self.requests) >= MAX_REQUESTS:
+            raise UnreadableError("Request limit reached")
+        self.requests.append(request)
         if not resolved:
             self.uncertain("Unknown request target")
         return FETCH_RESPONSE if callee.type == "Identifier" else DATA

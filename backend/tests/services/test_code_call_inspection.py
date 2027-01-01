@@ -505,3 +505,229 @@ def test_disguised_response_calls_require_review(body: str) -> None:
     source = "async()=>{const rows=(await client.get('/items')).result;" + body + "}"
     result = code_binding(source, PROFILE)
     assert result["writes"] and not result["read_only"], result
+
+
+def test_helper_calls_keep_each_site_and_unknown_segments() -> None:
+    """Optional query objects and external IDs do not obscure a known verb."""
+    from preloop.services.code_call_inspection import code_binding
+
+    source = """
+    async () => {
+      const report = {};
+      const load = async (label, path, query) => {
+        try {
+          const page = await client.request({path, query, method: 'GET'});
+          report[label] = page.items ?? page;
+        } catch (err) { report[label] = String(err).slice(0, 40); }
+      };
+      const id = projectId;
+      await load('tasks', '/projects/' + id + '/tasks');
+      await load('recent', '/jobs', {limit: 3});
+      await load('older', '/jobs', {offset: 3});
+      const detail = key => client.get(`/jobs/${key}`);
+      await detail(jobId);
+      return report;
+    }
+    """
+    result = code_binding(source, PROFILE)
+    assert result["read_only"] and not result["writes"], result
+    assert [r["path"] for r in result["requests"]] == [
+        "/projects/{…}/tasks",
+        "/jobs",
+        "/jobs",
+        "/jobs/{…}",
+    ]
+
+
+def test_repeated_graphql_calls_and_reassigned_results() -> None:
+    """A later call still appears after local aggregation and reassignment."""
+    from preloop.services.code_call_inspection import code_binding
+
+    source = """
+    async () => {
+      const run = async (query, variables) => {
+        const response = await client.request({
+          method: 'POST', path: '/graphql', body: {query, variables}
+        });
+        return response.data;
+      };
+      const id = projectId;
+      let page = await run('query Jobs { jobs { count } }', {id});
+      const totals = {};
+      for (const row of page.jobs) {
+        totals[row.key] = totals[row.key] || {count: 0};
+        totals[row.key].count += row.count;
+      }
+      page = await run('query Files { files { size } }', {id});
+      return page;
+    }
+    """
+    result = code_binding(source, PROFILE)
+    assert result["writes"] and not result["read_only"]
+    assert (
+        result["requests"]
+        == [{"method": "POST", "path": "/graphql", "resolved": True}] * 2
+    )
+
+
+@pytest.mark.parametrize(
+    "document",
+    [
+        "query Report { rows }",
+        "mutation Update { save }",
+        "query One { rows } mutation Two { save }",
+    ],
+)
+def test_graphql_post_remains_a_write(document: str) -> None:
+    """A document never changes the policy meaning of POST."""
+    from preloop.services.code_call_inspection import code_binding
+
+    result = code_binding(
+        "const send=(query, variables)=>client.request({method:'POST',"
+        "path:'/graphql',body:{query,variables}});"
+        f"send('{document}', {{id: externalId}})",
+        PROFILE,
+    )
+    assert result["complete"] and result["writes"] and not result["read_only"], result
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "const send=o=>{const alias=o;client.request(alias)};send({path:'/a',method:'GET'})",
+        "const send=o=>client.request(o); const a={method:'GET',path:'/a'};"
+        "const alias=a; send(alias)",
+        "const send=query=>client.request({method:'GET',path:'/a',query});"
+        "const q={}; send(q); q.limit=1",
+        "const send=q=>{client.get('/a',{query:q}); q.page=3}; send({page:1})",
+        "const send=client=>client.get('/a'); send(other)",
+        "const send=p=>send(p); send('/a')",
+        "const send=method=>client.request({method,path:'/a'}); send(verb)",
+        "const send=p=>client.get(p); send(destination)",
+        "const send=p=>client.get(p); send(...paths)",
+        "const send=p=>client.get('/a'); send(client)",
+        "const send=(path,method)=>client.request({method,path}); send('/a')",
+        "const send=(path,opts)=>fetch(path,opts); send('/a')",
+        "const send=(path,missing)=>missing.map(x=>x); send('/a')",
+        "const send=(path,query={})=>client.get(path); send('/a')",
+        "let method='GET'; if (enabled) method='DELETE'; client.request({method,path:'/a'})",
+        "let path='/a'; path='/b'; client.get(path)",
+        "let o={method:'GET',path:'/a'}; o.method='POST'; client.request(o)",
+        "const FormData=other; const f=new FormData()",
+        "const Blob=other; const b=new Blob([])",
+        "const form=new FormData(); form.append('file',client)",
+        "const form=new FormData(); form.append('file',...values)",
+        "new Blob([unknown()])",
+        "const f=new FormData(); const alias=f; fetch('/x',{body:f});"
+        "alias.append('key','data')",
+        "const method='GET'; const send=method=>client.request({method,path:'/a'});"
+        "send()",
+        "const send=(path,query)=>client.get(path,{query});send('/a',{nested:client})",
+    ],
+)
+def test_helper_and_upload_uncertainty(body: str) -> None:
+    """A known read cannot excuse an unsupported effect."""
+    from preloop.services.code_call_inspection import code_binding
+
+    result = code_binding("client.get('/first');" + body, PROFILE)
+    assert not result["complete"] and result["writes"] and not result["read_only"], (
+        result
+    )
+
+
+@pytest.mark.parametrize("quote", ["'", "`"])
+def test_large_multipart_upload(quote: str) -> None:
+    """Read past a large string and inspect the whole multipart construction."""
+    from preloop.services.code_call_inspection import code_binding
+
+    source = """
+      const bundle = 'PAYLOAD';
+      client.get('/versions');
+      const data = new FormData();
+      data.append('info', JSON.stringify({entry:'main.js'}));
+      data.append('source', new Blob([bundle], {type:'text/javascript'}), 'main.js');
+      client.request({path:'/versions/demo', body:data, method:'PUT'});
+    """.replace("'PAYLOAD'", quote + "x" * 133_000 + quote)
+    result = code_binding(source, PROFILE)
+    assert result["complete"] and result["writes"] and not result["read_only"], result
+    assert [(r["method"], r["path"]) for r in result["requests"]] == [
+        ("GET", "/versions"),
+        ("PUT", "/versions/demo"),
+    ]
+
+
+def test_upload_arguments_are_inspected() -> None:
+    """Construction of the body itself can make a write."""
+    from preloop.services.code_call_inspection import code_binding
+
+    result = code_binding(
+        "const form=new FormData(); form.append('x',new Blob([client.put('/b')]));"
+        "client.get('/a',{body:form})",
+        PROFILE,
+    )
+    assert result["writes"] and result["requests"][0]["method"] == "PUT"
+
+
+def test_deadline_interrupts_first_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A single token must yield to the CPU budget before syntax checking ends."""
+    from preloop.services import code_call_inspection as service
+
+    assert service.MAX_SOURCE >= 256 * 1024
+    assert (
+        "limit"
+        in service.inspect_code("'\\u{".ljust(service.MAX_SOURCE, "f"), PROFILE)[
+            "reason"
+        ]
+    )
+    for prefix in ("'", "/*", "`", "id"):
+        ticks = iter([0.0, 0.0, 1.0])
+        monkeypatch.setattr(
+            service, "thread_time", lambda ticks=ticks: next(ticks, 1.0)
+        )
+        result = service.inspect_code(prefix.ljust(service.MAX_SOURCE, "a"), PROFILE)
+        assert result["reason"] == "inspection limit reached"
+    assert not service.inspect_code(
+        "client.get('/x')".ljust(service.MAX_SOURCE + 1), PROFILE
+    )["complete"]
+
+
+def test_later_writes_stay_visible_after_an_unsupported_statement() -> None:
+    """Recovery collects evidence without clearing a previous uncertainty."""
+    from preloop.services.code_call_inspection import code_binding
+
+    result = code_binding(
+        "client.get('/first'); table[key].value = 1; client.put('/last')", PROFILE
+    )
+    assert [r["method"] for r in result["requests"]] == ["GET", "PUT"]
+    assert result["writes"] and not result["complete"]
+
+
+def test_reassigned_segment_is_never_substituted() -> None:
+    """Neither the initial value nor the last branch is a trusted constant."""
+    result = inspect_code(
+        "let id = 'first'; if (enabled) id = 'second'; client.get('/jobs/' + id)",
+        PROFILE,
+    )
+    assert result["requests"][0]["path"] == "/jobs/{…}"
+
+
+def test_no_sites_in_summary() -> None:
+    """Even an empty list needs the warning, without the technical reason."""
+    from preloop.services.code_call_profiles import inspection_question
+
+    assert inspection_question("execute", inspect_code("unknown()", PROFILE)) == (
+        "Allow execute? Preloop could not work out every request in this code, "
+        "so read it before approving."
+    )
+
+
+def test_forwarded_optional_query_and_blob_body() -> None:
+    """Only an optional query field can safely disregard an omitted argument."""
+    result = inspect_code(
+        "const get=(path,query)=>client.request({path,query,method:'GET'});"
+        "const load=(path,query)=>get(path,query); load('/a');"
+        "const send=body=>fetch('/b',{method:'PUT',body}); send(new Blob(['demo']))",
+        PROFILE,
+    )
+    assert result["complete"], result
+    assert [r["method"] for r in result["requests"]] == ["GET", "PUT"]
