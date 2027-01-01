@@ -531,6 +531,11 @@ def approval_message(
                 "text": f"{label}<!date^{epoch}^{{date_short_pretty}} at {{time}}{when}|{fallback}>",
             }
         )
+    if status in {"approved", "declined"}:
+        from preloop.services.continuation import chat_result
+
+        if delivery := chat_result(request):
+            final.append(delivery)
     summary = " · ".join(final)
     if status == "declined" and context.get("source") != "upstream_scope_refusal":
         comment = agent_visible_comment(request)
@@ -1258,6 +1263,7 @@ async def decide(
     crud_chat.transition(db, row, "acting")
     try:
         broker = ChatBroker(db, connection, row.external_user_id, app)
+        broker.approval_button = (request_id, actor.id)
         if row.payload.get("answer") is not None:
             await broker.answer_question(request_id, row.payload["answer"])
         else:

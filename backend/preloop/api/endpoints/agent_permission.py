@@ -385,6 +385,7 @@ def _record_native_tool_call(
     timed_out: bool,
     elapsed_ms: int,
     call_id: Optional[str] = None,
+    origin_id: str | None = None,
 ) -> None:
     """Put one native tool call on its session timeline and live stream (#1149).
 
@@ -432,6 +433,15 @@ def _record_native_tool_call(
         metadata["managed_agent_id"] = str(identity.managed_agent_id)
         if names_preloop_server(payload.tool_name or ""):
             metadata["call_digest"] = call_digest(identity.account_id, arguments)
+            if (
+                origin_id
+                and payload.mcp_tool_use_id
+                and source == "claude_code"
+                and payload.hook_event_name == "PreToolUse"
+                and decision == "allow"
+                and not identity.flow_execution_id
+            ):
+                metadata["mcp_tool_use_id"] = payload.mcp_tool_use_id
     command_name = _native_command_name(arguments)
     if command_name:
         from preloop.services.sensitive_data.storage import (
@@ -766,6 +776,7 @@ class AgentPermissionRepository(BaseModel):
 class AgentPermissionCheckRequest(BaseModel):
     """A native tool-call permission check from an onboarded agent."""
 
+    mcp_tool_use_id: str | None = Field(None, max_length=200)
     hook_wait_seconds: int | None = Field(
         None,
         ge=1,
@@ -1665,6 +1676,7 @@ async def _agent_permission_check(
             lambda: _record_native_tool_call(
                 identity,
                 runtime_session_id=activity_session_id,
+                origin_id=origin_id,
                 payload=payload,
                 decision=decision,
                 reason=reason,

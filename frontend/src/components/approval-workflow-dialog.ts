@@ -99,6 +99,7 @@ export interface ApprovalWorkflow {
   ai_confidence_threshold?: number;
   ai_fallback_behavior?: 'escalate' | 'approve' | 'deny';
   escalation_workflow_id?: string;
+  wake_after_approval?: boolean;
   async_approval_enabled?: boolean;
 }
 
@@ -144,6 +145,7 @@ interface TypedRoute {
   questions: QuestionDefaults;
   alerts?: NotificationPolicy | null;
   isDefault: boolean;
+  wake?: boolean;
   isAsync: boolean;
   users: string[];
   teams: string[];
@@ -175,6 +177,7 @@ const routeFacts = (route: ApprovalWorkflow | null): string =>
         route.question_defaults_on_timeout ?? null,
         route.notification_policy ?? null,
         !!route.is_default,
+        route.wake_after_approval !== false,
         !!route.async_approval_enabled,
         !!route.close_on_decline,
         route.approvals_required || 1,
@@ -237,6 +240,7 @@ export class ApprovalWorkflowDialog extends LitElement {
       questions: this._questionDefaults,
       alerts: this._alerts,
       isDefault: this._isDefault,
+      wake: this._wake,
       isAsync: this._asyncApprovalEnabled,
       users: this._approverUserIds,
       teams: this._approverTeamIds,
@@ -282,6 +286,7 @@ export class ApprovalWorkflowDialog extends LitElement {
   @state() private _alerts: NotificationPolicy | null = null;
   @state() private _questionDefaults: QuestionDefaults = 'account';
   @state() private _isDefault = false;
+  @state() private _wake = true;
   @state() private _asyncApprovalEnabled = false;
 
   // Standard type fields
@@ -563,6 +568,7 @@ export class ApprovalWorkflowDialog extends LitElement {
     this._alerts = typed.alerts ?? null;
     this._questionDefaults = typed.questions ?? 'account';
     this._isDefault = typed.isDefault;
+    this._wake = typed.wake ?? true;
     this._asyncApprovalEnabled = typed.isAsync;
     this._approverUserIds = typed.users;
     this._approverTeamIds = typed.teams;
@@ -764,6 +770,7 @@ export class ApprovalWorkflowDialog extends LitElement {
       this._alerts = this.policy.notification_policy ?? null;
       this._questionDefaults = questionDefaults(this.policy);
       this._isDefault = this.policy.is_default || false;
+      this._wake = this.policy?.wake_after_approval !== false;
       this._asyncApprovalEnabled = this.policy?.async_approval_enabled ?? false;
 
       // Standard fields
@@ -802,6 +809,7 @@ export class ApprovalWorkflowDialog extends LitElement {
     this._alerts = null;
     this._questionDefaults = 'account';
     this._isDefault = false;
+    this._wake = true;
     this._asyncApprovalEnabled = false;
     this._approverUserIds = [];
     this._approverTeamIds = [];
@@ -887,6 +895,7 @@ export class ApprovalWorkflowDialog extends LitElement {
             : this._questionDefaults === 'apply',
         close_on_decline: this._closeOnDecline,
         is_default: this._isDefault,
+        wake_after_approval: this._wake,
         async_approval_enabled: this._asyncApprovalEnabled,
       };
 
@@ -1760,9 +1769,7 @@ DENY if:
             </sl-select>
           </div>
           ${
-            this.open &&
-            this._questionDefaults === 'account' &&
-            this._hasGrant('view_policies')
+            this.open && this._hasGrant('view_policies')
               ? html`<div class="form-field">
                   <question-defaults-setting
                     .editable=${this._hasGrant('manage_policies')}
@@ -1783,6 +1790,20 @@ DENY if:
             >
           </div>
 
+          <div class="form-field">
+            <sl-switch
+              data-wake
+              ?checked=${this._wake}
+              @sl-change=${(event: Event) => {
+                this._wake = (event.target as HTMLInputElement).checked;
+              }}
+              >Wake the asking session on this route</sl-switch
+            >
+            <small
+              >Requires remote control and permission to prompt the agent.
+              Turning this off keeps idle sessions asleep.</small
+            >
+          </div>
           ${this._renderTypeSpecificFields()}
 
           <div class="form-field">

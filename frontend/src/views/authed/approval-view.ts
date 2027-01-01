@@ -1,3 +1,10 @@
+import {
+  planOf,
+  planLine,
+  waysOf,
+  receiptOf,
+  receiptLine,
+} from '../../utils/continuation';
 import { notificationReceipts } from '../../components/notification-receipts';
 import {
   approvalBatches,
@@ -1301,6 +1308,14 @@ export class ApprovalView extends AuthedElement {
         this.loadHistory();
         return;
       }
+      // A polling handoff can give an open request a different plan.
+      // The broadcast itself has no viewer-specific delivery permissions.
+      if (
+        (this.approvalRequest.if_decided && !this.isLive) ||
+        (message.type === 'approval_updated' &&
+          this.approvalRequest.rule_context?.mcp_execution === 'poll')
+      )
+        void this.catchUp();
       if (message.type === 'approval_approved') {
         showToast(
           this.decidedMessage(
@@ -2474,6 +2489,20 @@ export class ApprovalView extends AuthedElement {
     `;
   }
 
+  private continuationLine(request: ApprovalRequest) {
+    if (this.publicOnly) return nothing;
+    const plan = request.status === 'pending' ? planOf(request) : null;
+    const receipt = receiptOf(request.continuation);
+    const line = plan
+      ? planLine(plan, waysOf(plan)[0])
+      : receipt
+        ? receiptLine(receipt)
+        : '';
+    return line
+      ? html`<p class="case-note" role="status">${line}</p>`
+      : nothing;
+  }
+
   render() {
     const awaitingCase =
       this.isQuestion && this.caseLoading && !this.caseData && !this.publicOnly;
@@ -3112,7 +3141,7 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
           : ''
       }
       <sl-card>${cardBody}</sl-card>
-
+      ${this.continuationLine(request)}
       ${this.canDecide || hasDraft(request.id) ? this.renderEditor(request) : ''}
       ${this.decisionTaken ? this.renderPostDecision() : ''}
       ${
@@ -3829,6 +3858,7 @@ ${visibleText(JSON.stringify(items[first.index], null, 2))}</pre>
               )}
             </section>`
       }
+      ${this.continuationLine(request)}
       ${
         parts.question === nothing
           ? nothing

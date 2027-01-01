@@ -13,6 +13,7 @@ import asyncio
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -72,10 +73,17 @@ class FirewallWorld(DurableWorld):
         """Open a runtime session, optionally as the agent's current one."""
         now = datetime.now(UTC).replace(tzinfo=None)
         with Session(self.engine) as db:
+            agent = db.get(models.ManagedAgent, self.agent_id)
+            assert agent
+            native = f"session-{uuid.uuid4().hex[:10]}"
+            if current:
+                self.native = native
             row = models.RuntimeSession(
                 account_id=self.account_id,
                 session_source_type="claude_code",
-                session_source_id=f"session-{uuid.uuid4().hex[:10]}",
+                session_source_id=f"{agent.session_source_id}:{native}",
+                runtime_principal_type=agent.session_source_type,
+                runtime_principal_id=agent.session_source_id,
                 started_at=now,
                 last_activity_at=now,
             )
@@ -147,7 +155,10 @@ async def _hook(
     response = await api.post(
         "/api/v1/agents/permission-check",
         json={
-            "source": "openclaw",
+            "source": "claude_code",
+            "session_id": world.native,
+            "mcp_tool_use_id": "toolu_example",
+            "hook_event_name": "PreToolUse",
             "tool_name": tool_name,
             "tool_input": arguments or ARGUMENTS,
         },
@@ -169,6 +180,7 @@ def _report(world: FirewallWorld, session_id: uuid.UUID, **metadata: Any) -> Non
             status="allowed",
             metadata={
                 "origin": "native_hook",
+                "mcp_tool_use_id": "toolu_example",
                 "managed_agent_id": str(world.agent_id),
                 "call_digest": call_digest(world.account_id, ARGUMENTS),
                 **metadata,
@@ -191,7 +203,11 @@ async def _ask(world: FirewallWorld, **overrides: Any) -> None:
             "tool_source": "mcp",
             "account_id": str(world.account_id),
             "arguments": dict(ARGUMENTS),
-            "ctx": None,
+            "ctx": SimpleNamespace(
+                request_context=SimpleNamespace(
+                    meta={"claudecode/toolUseId": "toolu_example"}
+                )
+            ),
             "workflow_id": workflow_id,
             "caller_attribution": CallerAttribution(managed_agent_id=world.agent_id),
             "file_only": True,
@@ -251,6 +267,15 @@ async def test_a_builtin_tool_is_left_to_the_firewall(
 
     assert hook["decision"] == "allow"
     assert world.approvals() == []
+
+
+async def test_same_arguments_without_call_identity_are_unlinked(
+    world: FirewallWorld,
+) -> None:
+    """A recent matching report alone cannot authorize a session wake."""
+    _report(world, world.session_id)
+    await _ask(world, ctx=None)
+    assert [row.runtime_session_id for row in world.approvals()] == [None]
 
 
 async def test_justification_does_not_break_the_match(world: FirewallWorld) -> None:

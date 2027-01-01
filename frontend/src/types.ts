@@ -1430,6 +1430,7 @@ export interface AgentToolLimit {
  * carries no explicit per-agent value. Final fallback is "enforce".
  */
 export interface AccountGovernanceDefaults {
+  wake_after_approval?: boolean;
   question_window_seconds?: number | null;
   approval_window_seconds?: number | null;
   notification_policy?: NotificationPolicy | null;
@@ -3180,6 +3181,8 @@ export interface AnswerFieldError {
  * the plain approve/decline UI.
  */
 export interface ApprovalRequest extends ChangedArguments, PersonalDelivery {
+  if_decided?: import('./utils/continuation').IfDecided | null;
+  continuation?: import('./utils/continuation').ContinuationReceipt | null;
   require_reason?: boolean;
   /** An approver can change the arguments before approving. */
   can_edit_arguments?: boolean;

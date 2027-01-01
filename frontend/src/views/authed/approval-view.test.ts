@@ -786,6 +786,43 @@ describe('ApprovalView', () => {
   }
 
   for (const modern of [true, false]) {
+    it(`updates the MCP wake plan and receipt (new console: ${modern})`, async () => {
+      setNewConsoleForTest(modern);
+      try {
+        const request = pendingRequest({
+          rule_context: { mcp_execution: 'inline' },
+        });
+        const view = await renderRequest(request);
+        const reason =
+          'Preloop prompts the idle session to collect the decision.';
+        const update = (type: string, status: string) =>
+          (view as any).handleWebSocketMessage({
+            type,
+            status,
+            approval_request_id: request.id,
+            rule_context: { mcp_execution: 'poll' },
+          });
+        Object.assign(request, {
+          if_decided: { action: 'prompt', reason, alternatives: [] },
+          rule_context: { mcp_execution: 'poll' },
+        });
+        update('approval_updated', 'pending');
+        await waitUntil(() => view.shadowRoot!.textContent!.includes(reason));
+        Object.assign(request, {
+          status: 'approved',
+          if_decided: null,
+          continuation: { action: 'prompt', state: 'sent' },
+        });
+        update('approval_approved', 'approved');
+        await waitUntil(() =>
+          view.shadowRoot!.textContent!.includes('The session was told')
+        );
+        expect(view.shadowRoot!.textContent).not.to.contain(reason);
+      } finally {
+        resetConsolePreferencesForTest();
+      }
+    });
+
     it(`shows a failed note change after a vote (new console: ${modern})`, async () => {
       setNewConsoleForTest(modern);
       try {
