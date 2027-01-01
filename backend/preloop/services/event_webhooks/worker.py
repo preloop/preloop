@@ -622,13 +622,19 @@ async def run_once(db_factory=_open_worker_session) -> int:
             if checked.chat_approval:
                 from preloop.services.chat_content_delivery import workflow_body
 
-                checked.body = await asyncio.to_thread(
-                    workflow_body,
-                    db_factory,
-                    checked.chat_approval,
-                    checked.url,
-                    checked.body,
-                )
+                try:
+                    checked.body = await asyncio.to_thread(
+                        workflow_body,
+                        db_factory,
+                        checked.chat_approval,
+                        checked.url,
+                        checked.body,
+                    )
+                except Exception:  # noqa: BLE001 - keep the original concealed body
+                    logger.warning(
+                        "Could not expand chat approval for delivery %s",
+                        checked.delivery_id,
+                    )
             return await post_delivery(client, checked)
 
     outcomes = []

@@ -616,6 +616,7 @@
   "PATCH /api/v1/account/subscriptions/{subscription_id}/seats/{seat_id}": "deny",
   "PATCH /api/v1/agents/discovery-candidates/{candidate_id}": "deny",
   "PATCH /api/v1/agents/{agent_id}": "deny",
+  "PATCH /api/v1/chat/approval-content": "deny",
   "PATCH /api/v1/chat/connections/{connection_id}": "deny",
   "PATCH /api/v1/ci-identities/{principal_id}": "deny",
   "PATCH /api/v1/console/me": "deny",
