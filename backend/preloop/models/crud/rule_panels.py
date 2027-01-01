@@ -39,14 +39,6 @@ def directory(
     if kind == "registry":
         table = models.ToolRegistryEntry
         owner = models.MCPServer
-        conditions.append(
-            or_(
-                owner.id.is_(None),
-                visible_sql(owner, viewer)
-                if viewer is not None
-                else ~private_sql(owner),
-            )
-        )
         source = func.coalesce(owner.name, table.server_label, "")
         base = (
             select(table)
@@ -54,7 +46,16 @@ def directory(
                 owner,
                 and_(owner.id == table.mcp_server_id, owner.account_id == account.id),
             )
-            .where(table.account_id == account.id)
+            .where(
+                table.account_id == account.id,
+                # On the base, so totals never count a route the viewer cannot list.
+                or_(
+                    owner.id.is_(None),
+                    visible_sql(owner, viewer)
+                    if viewer is not None
+                    else ~private_sql(owner),
+                ),
+            )
         )
         keys = {
             "name": func.lower(table.tool_name),
