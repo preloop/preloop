@@ -1366,6 +1366,7 @@ def _discovery_entries(
         account_id=user.account_id,
         group="identity",
         verdict="needs_decision",
+        inbox_only=True,
         limit=GROUP_LIMIT,
     )
     if cursor and coverage is not None:
@@ -1453,8 +1454,6 @@ def _discovery_entries(
     for entry in entries:
         entry.rank = rank_of(entry.evidence["check"])
     _set_groups(entries)
-    for decision in _pending_agent_kinds(db, user, coverage):
-        entries.append(decision)
     return entries
 
 
@@ -1484,59 +1483,6 @@ def _set_groups(entries: Sequence[InboxEntry]) -> None:
 def _agent_label(kind: str) -> str:
     label = kind.replace("_", " ").replace("-", " ").title()
     return label.replace(" Cli", " CLI")
-
-
-def _pending_agent_kinds(
-    db: Session, user: models.User, coverage: InboxCoverage | None
-) -> list[InboxEntry]:
-    """Agent types reported on devices that nobody has decided on yet."""
-    from preloop.models.crud.agent_approval import crud_agent_approval
-
-    decided = {
-        row.agent_kind: row
-        for row in crud_agent_approval.list_for_account(db, account_id=user.account_id)
-    }
-    model = models.DiscoveredExtension
-    rows = db.execute(
-        select(
-            model.agent_kind,
-            func.count(func.distinct(model.workstation_fingerprint)),
-            func.min(model.first_seen_at),
-            func.max(model.last_seen_at),
-        )
-        .where(model.account_id == user.account_id, model.present.is_(True))
-        .group_by(model.agent_kind)
-        .limit(GROUP_LIMIT + 1)
-    ).all()
-    entries = []
-    for kind, devices, first, last in bounded(rows, GROUP_LIMIT, coverage):
-        row = decided.get(kind)
-        if row is not None and row.approval_state != "unknown":
-            continue
-        entries.append(
-            InboxEntry(
-                id=f"agent:{kind}",
-                kind="discoveries",
-                priority=PRIORITY["discoveries"],
-                deadline=None,
-                requested=_aware(first) or datetime.now(UTC),
-                revision=f"agent:{kind}:{_epoch(last)}",
-                eligible=True,
-                title=discovery_facts.title_of("new", "agent", _agent_label(kind)),
-                detail=f"{devices} device{'s' if devices != 1 else ''}",
-                evidence={
-                    "agent_kind": kind,
-                    "extension_kind": "agent",
-                    "devices": int(devices),
-                    "last_seen_at": _iso(last),
-                    "approval_state": "unknown",
-                    "change": "new",
-                    "first_seen_at": _iso(first),
-                    "decision_revision": row.revision if row is not None else 0,
-                },
-            )
-        )
-    return entries
 
 
 def _settled_failure(account_id: Any, since: datetime) -> Any:
@@ -3812,29 +3758,14 @@ def can_act(
             e.id == item and e.revision == phase
             for e in _handoff_notices(db, user, now)
         )
-    if prefix in {"discovery", "agent"}:
+    if prefix == "agent":
+        # Old, already queued type notices have no underlying rule review.
+        return False
+    if prefix == "discovery":
         from . import discovery_rule
-        from .agent_approval import crud_agent_approval
 
         if not rights.manage_agents or discovery_rule.get(db, user.account_id):
             return False
-        if prefix == "agent":
-            decision = crud_agent_approval.get(
-                db, account_id=user.account_id, agent_kind=key
-            )
-            model = models.DiscoveredExtension
-            return bool(
-                (not decision or decision.approval_state == "unknown")
-                and db.scalar(
-                    select(model.id)
-                    .where(
-                        model.account_id == user.account_id,
-                        model.present.is_(True),
-                        model.agent_kind == key,
-                    )
-                    .limit(1)
-                )
-            )
         agent, kind, identity = key.split(":", 2)
         entries, _ = crud_discovered_extension.list_for_account(
             db,
@@ -3844,12 +3775,17 @@ def can_act(
             extension_id=identity,
             group="identity",
             verdict="needs_decision",
+            inbox_only=True,
             limit=1,
         )
         return bool(
             entries
             and (
                 phase == "unknown"
+                or (
+                    phase.startswith("version:")
+                    and phase[8:] in (entries[0].get("versions") or ())
+                )
                 or any(
                     row.get("content_hash") == phase
                     for row in entries[0].get("content_hashes") or ()

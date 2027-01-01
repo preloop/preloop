@@ -1026,3 +1026,39 @@ def test_inventory_rejects_stale_consent_and_excludes_removed_versions(
     )
     assert drain(db_session, test_user) == 0
     assert not upstream.prompts
+
+
+def test_quiet_first_scan_can_be_checked_from_inventory(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    model: models.AIModel,
+    upstream: Upstream,
+) -> None:
+    """Inventory consent can check a skill without creating an Inbox review."""
+    from tests.test_extension_inventory import extension, report as scan, store
+
+    digest = text(db_session, test_user, ("SKILL.md", CALM))
+    store(
+        db_session,
+        test_user.account_id,
+        scan([extension(kind="skill", id="notes", content_hash=digest)]),
+    )
+    db_session.flush()
+    assert not rows(db_session, test_user)
+    path = OVERVIEW + "/inventory"
+    plan = client.post(path, json={}).json()
+    assert len(plan["entries"]) == len(plan["items"]) == 1
+    chosen = next(m for m in plan["models"] if m["id"] == str(model.id))
+    response = start(
+        client,
+        model,
+        items=plan["items"],
+        inventory=True,
+        confirmation=chosen["confirmation"],
+    )
+    assert response.status_code == 202
+    assert drain(db_session, test_user) == 1
+    assert len(upstream.prompts) == 1
+    assert client.post(path, json={}).json()["entries"][0]["check"]["clear"]
+    assert not rows(db_session, test_user)

@@ -29328,6 +29328,91 @@ paths:
       security:
       - bearerAuth: []
       x-restricted-ci: deny
+  /api/v1/console/inbox/inventory/{review_id}:
+    get:
+      tags:
+      - Console
+      summary: Preview Inventory
+      description: List a first inventory for its assigned reviewer in either console.
+      operationId: preview_inventory_api_v1_console_inbox_inventory__review_id__get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: review_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Review Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Preview Inventory Api V1 Console Inbox Inventory  Review
+                  Id  Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+    post:
+      tags:
+      - Console
+      summary: Approve Inventory
+      description: Approve only the versions in a current personal review.
+      operationId: approve_inventory_api_v1_console_inbox_inventory__review_id__post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: review_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Review Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InventoryAcceptance'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Approve Inventory Api V1 Console Inbox Inventory  Review
+                  Id  Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/console/outcomes:
     get:
       tags:
@@ -94640,6 +94725,17 @@ components:
       - unit
       title: IntervalSchedule
       description: 'Friendly schedule form: run every N minutes/hours/days.'
+    InventoryAcceptance:
+      properties:
+        token:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+          title: Token
+      type: object
+      required:
+      - token
+      title: InventoryAcceptance
+      description: The exact review displayed to the signed-in person.
     InventoryCheck:
       properties:
         status:

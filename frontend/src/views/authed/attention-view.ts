@@ -785,6 +785,16 @@ export class AttentionView extends AuthedElement {
 
   connectedCallback(): void {
     super.connectedCallback();
+    // Discovery links use the same routed review in both console frames.
+    if (new URLSearchParams(location.search).get('kind') === 'discoveries') {
+      this.choosing = true;
+      void this.loadInbox().then((loaded) => {
+        if (!this.isConnected) return;
+        this.unified = loaded;
+        this.choosing = false;
+      });
+      return;
+    }
     if (unifiedInboxKnownOff()) {
       this.startLegacy();
       return;

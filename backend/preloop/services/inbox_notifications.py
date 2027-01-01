@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import html
 import logging
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Callable
@@ -25,10 +27,10 @@ from preloop.models.db.session import get_session_factory
 from preloop.services import notification_dispatch as dispatch
 
 TITLES = {
-    "review": "An extension needs review",
+    "review": "New discoveries",
     "pricing": "A model price needs review",
     "report_review": "A report proposal needs review",
-    "agent_review": "An agent type needs review",
+    "agent_review": "New agent type",
     "handoff": "A plan step needs a new assignee",
     "access": "An access request needs review",
     "connection": "A server connection needs review",
@@ -52,8 +54,8 @@ class Summary:
 
 
 SUMMARIES = {
-    "review": Summary("{count} extensions need review", "discoveries"),
-    "agent_review": Summary("{count} agent types need review", "discoveries"),
+    "review": Summary("{count} new discoveries", "discoveries"),
+    "agent_review": Summary("{count} new agent types", "discoveries"),
     "pricing": Summary("{count} model prices need review", "limits"),
     "report_review": Summary("{count} report proposals need review", "failures"),
     "step": Summary("{count} plan steps are waiting for you", "steps"),
@@ -245,9 +247,9 @@ def schedule_page(db: Session, event: models.NotificationEvent) -> None:
     ledger.routed(db, event, page)
 
 
-def live_count(
+def live_items(
     db: Session, user: models.User, attempt: models.NotificationDelivery
-) -> int:
+) -> set[str]:
     """Reauthorize every item, including flow overrides, on each channel attempt."""
     from preloop.api.endpoints.console_inbox import inbox_access
 
@@ -270,7 +272,7 @@ def live_count(
     ledger.skip_members(db, attempt, excluded, "no_longer_needed")
     ledger.skip_members(db, attempt, disabled, "off")
     db.commit()
-    return len(live)
+    return live
 
 
 def send(attempt: models.NotificationDelivery, base_url: str) -> dict[str, Any]:
@@ -281,6 +283,9 @@ def send(attempt: models.NotificationDelivery, base_url: str) -> dict[str, Any]:
     from preloop.utils.email import send_email
 
     title = TITLES[attempt.kind]
+    items = {attempt.item}
+    action = "Open Preloop to review."
+    linked = attempt.kind == "review"
     path = "/console/inbox?item=" + quote(attempt.item, safe="")
     with get_session_factory()() as db:
         user = ledger.destination_member(db, attempt.account_id, attempt.user_id)
@@ -289,7 +294,8 @@ def send(attempt: models.NotificationDelivery, base_url: str) -> dict[str, Any]:
             return {"skipped": 1, "reason": "no_longer_needed"}
         if grouped:
             summary = SUMMARIES[attempt.kind]
-            count = live_count(db, user, attempt)
+            items = live_items(db, user, attempt)
+            count = len(items)
             if not count:
                 return {"skipped": 1, "reason": "no_longer_needed"}
             if count > 1:
@@ -318,13 +324,39 @@ def send(attempt: models.NotificationDelivery, base_url: str) -> dict[str, Any]:
                 )
             )
             path = "/console/settings/subscriptions"
-        text = title + ". " + base_url.rstrip("/") + path
+        url = base_url.rstrip("/") + path
+        if linked:
+            from preloop.models.crud import discovery_facts, discovery_review
+
+            kinds, names, held = discovery_review.notice_facts(
+                db, user.account_id, items
+            )
+            counts = Counter(discovery_facts.NOUNS.get(kind, "item") for kind in kinds)
+            found = ", ".join(
+                f"{n} {noun}" + ("s" if n != 1 else "")
+                for noun, n in sorted(counts.items())
+            )
+            # Device names are reported by a client. Never interpret markup,
+            # mentions, control characters or links in any delivery channel.
+            computers = ", ".join(
+                "".join(c for c in name if c.isalnum() or c in " -_'")[:64].strip()
+                or "an unnamed computer"
+                for name in names
+            )
+            if found:
+                title = "We found " + found + (" on " + computers if computers else "")
+            action = (
+                f"Your rule blocks calls to {held} of these items until approved. Review them in Preloop."
+                if held
+                else "Nothing is blocked by this review. You can look in Preloop."
+            )
+        text = title + ". " + (action if linked else url)
         if attempt.channel == "mobile_push":
             count = send_push_to_owners(
                 db,
                 [user],
                 title=title,
-                body="Open Preloop to review.",
+                body=action,
                 data={
                     "type": "codex_sign_in"
                     if attempt.item.startswith("sign_in:")
@@ -351,9 +383,24 @@ def send(attempt: models.NotificationDelivery, base_url: str) -> dict[str, Any]:
             connection_id = connection.id
             identity_id = identity.id
     if attempt.channel == "email":
-        sent = send_email(address, title, text, timeout=10)
+        if linked:
+            sent = send_email(
+                address,
+                title,
+                text + "\nReview in Preloop: " + url,
+                body_html=f'<p>{html.escape(text)}</p><a href="{html.escape(url)}">Review in Preloop</a>',
+                timeout=10,
+            )
+        else:
+            sent = send_email(address, title, text, timeout=10)
         return {"sent": int(sent), "not_configured": not sent}
 
+    link = None
+    if linked:
+        if attempt.channel.startswith(("slack:", "teams:")):
+            link = ("Review in Preloop", url)
+        else:
+            text += f" [Review in Preloop]({url})"
     receipt: dict[str, str] = {}
 
     async def post() -> str:
@@ -365,6 +412,7 @@ def send(attempt: models.NotificationDelivery, base_url: str) -> dict[str, Any]:
                 delivery_id=str(attempt.id),
                 client=client,
                 receipt=receipt,
+                **({"link": link} if link else {}),
                 service_url=stored.get("service_url", ""),
                 conversation_id=stored.get("conversation_id", ""),
             )

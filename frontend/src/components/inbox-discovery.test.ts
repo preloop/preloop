@@ -1,4 +1,4 @@
-import { expect, fixture, html } from '@open-wc/testing';
+import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import { setConsoleSession } from '../console-session';
 import { ConsoleReadCache } from '../console-read-cache';
 import type { InboxRow } from '../console-inbox-item';
@@ -67,6 +67,57 @@ describe('inbox-discovery', () => {
       expect(text).to.contain('Codex');
     });
   }
+
+  it('requires a current inventory preview before accepting exact versions', async () => {
+    const row = discovery({
+      extension_kind: 'inventory',
+      review_id: 'first',
+      inventory_count: 2,
+    });
+    const el = await mount(row);
+    const root = el.shadowRoot!;
+    expect(root.textContent).to.contain('Review inventory');
+    expect(root.textContent).not.to.contain('Approve all');
+    const original = window.fetch;
+    localStorage.setItem('accessToken', 'synthetic');
+    const calls: RequestInit[] = [];
+    try {
+      window.fetch = async (_, options) => {
+        calls.push(options ?? {});
+        return Response.json(
+          options?.method === 'POST'
+            ? { approved: 2 }
+            : {
+                token: 'preview',
+                items: ['Example', 'Other'].map((name) => ({
+                  name,
+                  extension_kind: 'skill',
+                  extension_id: name,
+                  versions: ['1.0'],
+                  ready: true,
+                  devices: 1,
+                  blocked: false,
+                  check: { status: 'unchecked' },
+                  text: { state: 'none' },
+                  sources: ['local'],
+                })),
+              }
+        );
+      };
+      root.querySelector('sl-button')!.click();
+      await waitUntil(() => root.textContent!.includes('Approve all 2'));
+      expect(root.textContent).to.contain('Example');
+      expect(root.textContent).to.contain('Other');
+      root.querySelectorAll('sl-button')[1].click();
+      await waitUntil(() => root.textContent!.includes('Approved 2'));
+      expect(JSON.parse(String(calls[1].body))).to.deep.equal({
+        token: 'preview',
+      });
+    } finally {
+      window.fetch = original;
+      localStorage.removeItem('accessToken');
+    }
+  });
 
   it('shows a nameless device as a short hash to copy', async () => {
     const device = 'ab12cd34'.repeat(8);

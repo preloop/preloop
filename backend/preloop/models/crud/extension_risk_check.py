@@ -214,6 +214,7 @@ class CRUDExtensionRiskCheck:
             account_id=account_id,
             group="identity",
             verdict="needs_decision",
+            inbox_only=True,
             limit=GROUP_LIMIT,
         )
         facts_by = discovery_facts.read(db, account_id) if items else {}

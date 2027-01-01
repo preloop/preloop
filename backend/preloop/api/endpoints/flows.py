@@ -8495,8 +8495,8 @@ async def trigger_flow_via_webhook(
     ``attachments.0.title_link`` / ``data.issue.id``; payloads with neither
     identity are never deduplicated.
     """
-    # Get the flow without account filtering
-    flow = crud_flow.get(db=db, id=flow_id)
+    # The webhook has no signed-in member to check the account for us.
+    flow = crud_flow.get(db=db, id=flow_id, active_only=True)
     if not flow:
         raise HTTPException(status_code=404, detail="Flow not found")
 

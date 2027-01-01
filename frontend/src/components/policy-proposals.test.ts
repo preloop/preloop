@@ -201,6 +201,38 @@ describe('Rule proposals', () => {
     );
   });
 
+  it('separates the default from the sample of past calls', async () => {
+    const row = {
+      ...proposal,
+      summary: { added: 1, removed: 0, changed: 0, loosens: false },
+      simulation: { ...proposal.simulation, changed: 0 },
+      effect: {
+        caller: 'All callers',
+        decision: 'Ask',
+        recipient: 'Review',
+        cadence: '',
+        risk: 'tightens',
+        groups: [
+          {
+            server: 'Billing',
+            tools: ['refund'],
+            before: 'Allowed by default',
+            after: 'Ask Review every call',
+          },
+        ],
+      },
+    };
+    const view = await fixture<PolicyProposals>(
+      html`<policy-proposals expanded .proposal=${row}></policy-proposals>`
+    );
+    const text = view.shadowRoot!.textContent!;
+    expect(text).to.include(
+      'Currently allowed by default → will ask Review every call'
+    );
+    expect(text).to.include('No decisions would change');
+    expect(text).not.to.include('Impact unknown');
+  });
+
   it('explains an account-wide approval change', async () => {
     const row = {
       ...proposal,

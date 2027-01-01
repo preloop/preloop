@@ -27,6 +27,7 @@ from preloop.models.models.webhook_endpoint import (
     DELIVERY_PENDING,
     SOURCE_ACCOUNT,
 )
+from preloop.models.crud.account import active_account
 from preloop.services.event_webhooks.events import (
     EVENT_TEST,
     build_envelope,
@@ -522,6 +523,7 @@ def claim_due_deliveries(
         db.execute(
             select(models.WebhookDelivery)
             .where(
+                active_account(models.WebhookDelivery.account_id),
                 models.WebhookDelivery.status == DELIVERY_PENDING,
                 models.WebhookDelivery.next_attempt_at <= moment,
                 (models.WebhookDelivery.claimed_at.is_(None))
