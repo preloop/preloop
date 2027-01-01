@@ -178,6 +178,10 @@ def _check_server_access(
     from preloop.utils.permissions import user_holds_permission
     from .tool_sets import can_manage
 
+    from preloop.services.runner_mcp import can_use
+
+    if not can_use(server, actor):
+        raise OAuthContextError("Server unavailable.")
     if server.connection_mode == "per_member" and not can_manage(db, actor):
         raise OAuthContextError(
             "An account administrator must authorize this connection."
@@ -729,6 +733,10 @@ class CRUDUpstreamMCPOAuth:
         ):
             raise OAuthContextError("Server settings changed. Start sign-in again.")
         actor = connections.member(db, server, user_id)
+        from preloop.services.runner_mcp import can_use
+
+        if not can_use(server, actor):
+            raise OAuthContextError("Server unavailable.")
         # Loading the registration can create or invalidate a connection.
         row: models.UpstreamConnection | models.UpstreamMCPOAuthConnection | None = None
         if service_id is not None:

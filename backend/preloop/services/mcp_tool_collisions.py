@@ -98,13 +98,22 @@ def first_wins(
     ``server_order_key``, then shared ones). Returns
     ``(server, tool, exposed_name)``.
     """
+    from preloop.services.runner_mcp import private
+
     seen: set[str] = set()
+    personal: set[tuple[Any, str]] = set()
     kept: List[Tuple[Any, Any, str]] = []
-    for server, tool in pairs:
+    for server, tool in sorted(pairs, key=lambda pair: private(pair[0])):
         name = exposed_tool_name(getattr(server, "tool_prefix", None), tool.name)
         if name in seen:
             continue
-        seen.add(name)
+        if private(server):
+            key = (server.owner_user_id, name)
+            if key in personal:
+                continue
+            personal.add(key)
+        else:
+            seen.add(name)
         kept.append((server, tool, name))
     return kept
 
@@ -157,6 +166,13 @@ class ShadowingChanges:
     unshadowed: List[Dict[str, Any]] = field(default_factory=list)
 
 
+def _route_key(server: Any, name: str) -> str:
+    """Private names compete only within a membership, after team routes."""
+    from preloop.services.runner_mcp import private
+
+    return f"{server.owner_user_id}/{name}" if private(server) else name
+
+
 def _owners(
     db: Session, account_id: str
 ) -> Tuple[List[Any], Dict[str, List[Any]], Dict[str, Any]]:
@@ -176,7 +192,7 @@ def _owners(
             continue
         for tool in sorted(tools_by_server.get(str(server.id), []), key=_tool_key):
             name = exposed_tool_name(server.tool_prefix, tool.name)
-            owner_by_name.setdefault(name, server)
+            owner_by_name.setdefault(_route_key(server, name), server)
     return servers, tools_by_server, owner_by_name
 
 
@@ -206,7 +222,9 @@ def recompute_shadowing(db: Session, account_id: str) -> ShadowingChanges:
     for server in servers:
         for tool in tools_by_server.get(str(server.id), []):
             name = exposed_tool_name(server.tool_prefix, tool.name)
-            owner = owner_by_name.get(name)
+            owner = owner_by_name.get(name) or owner_by_name.get(
+                _route_key(server, name)
+            )
             should = (
                 server.status == "active"
                 and owner is not None
@@ -308,7 +326,8 @@ def warnings_from_loaded(
             continue
         for tool in sorted(tools_by_server.get(str(server.id), []), key=_tool_key):
             owner_by_name.setdefault(
-                exposed_tool_name(server.tool_prefix, tool.name), server
+                _route_key(server, exposed_tool_name(server.tool_prefix, tool.name)),
+                server,
             )
     result: Dict[str, List[str]] = {}
     for server in servers:
@@ -337,7 +356,7 @@ def _tool_warnings(server: Any, tool: Any, owner_by_name: Dict[str, Any]) -> Lis
     if not is_valid_mcp_tool_name(name):
         out.append(invalid_name_warning(name, server.name))
     if tool.shadowed:
-        owner = owner_by_name.get(name)
+        owner = owner_by_name.get(name) or owner_by_name.get(_route_key(server, name))
         owner_name = owner.name if owner is not None else "another server"
         out.append(shadowed_warning(name, server.name, owner_name))
     return out

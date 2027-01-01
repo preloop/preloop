@@ -8,6 +8,7 @@ from sqlalchemy import Select, func, literal, or_, select, true
 from sqlalchemy.orm import Session, aliased, lazyload
 
 from preloop.models import models
+from .server_access import visible_sql
 from preloop.models.crud.flow_conversation import ordinary_conversation
 from preloop.models.crud.flow_visibility import ordinary_flow, ordinary_session_id
 from preloop.models.crud.session_supervision import _owned_sessions
@@ -91,7 +92,12 @@ def existence(
         probe("expected", models.ExpectedDevice)
         probe("device", models.DiscoveryDevice)
     if "tools" in allowed:
-        probe("server", models.MCPServer, resource=account_hooks.VISIBLE_MCP_SERVER)
+        probe(
+            "server",
+            models.MCPServer,
+            visible_sql(models.MCPServer, user),
+            resource=account_hooks.VISIBLE_MCP_SERVER,
+        )
         probe("set", models.ToolSet)
     usage = models.ApiUsage
     if "models" in allowed:

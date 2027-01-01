@@ -711,7 +711,9 @@ def _with_approval_outcomes(
     )
 
 
-def _resolve_proxied_tool_server(db: Any, account_id: str, tool_name: str) -> Any:
+def _resolve_proxied_tool_server(
+    db: Any, account_id: str, tool_name: str, caller: UserContext | None = None
+) -> Any:
     """Return the MCP server that serves ``tool_name`` for the account now.
 
     Proxied wrappers are registered once per ``account_<id>_<tool>`` on the
@@ -734,9 +736,10 @@ def _resolve_proxied_tool_server(db: Any, account_id: str, tool_name: str) -> An
     candidates = crud_mcp_server.get_active_visible_for_tool(
         db, account_id=account_id, tool_name=tool_name
     )
+    candidates = [(s, on) for s, on in candidates if runner_mcp.can_use(s, caller)]
     if not candidates:
         return None
-    owner, enabled = candidates[0]
+    owner, enabled = min(candidates, key=lambda pair: runner_mcp.private(pair[0]))
     return owner if enabled else None
 
 
@@ -1013,9 +1016,14 @@ async def _prepare_grant_dispatch(
     def load() -> Optional[GrantDispatchSnapshot]:
         db = next(get_db())
         try:
-            server = _resolve_proxied_tool_server(db, account_id, tool_name)
+            server = _resolve_proxied_tool_server(db, account_id, tool_name, caller)
             if server is None or not runner_mcp.can_use(server, caller):
                 return None
+            if runner_mcp.private(server):
+                from preloop.models.crud.server_access import dispatch_allowed
+
+                if not dispatch_allowed(db, server, caller):
+                    return None
             identity = {
                 "mode": "shared",
                 "source": "shared",
@@ -2611,13 +2619,15 @@ class DynamicFastMCP(FastMCP):
             False only when no such tool does. A failed lookup is a yes.
         """
 
+        caller = self._get_current_user_context()
+
         def external() -> bool:
             db = next(get_db())
             try:
                 return any(
                     tool.param_headers
-                    for _, tool in catalogue_store.get(db, account_id).enabled
-                    if tool.exposed_name == name
+                    for server, tool in catalogue_store.get(db, account_id).enabled
+                    if tool.exposed_name == name and runner_mcp.can_use(server, caller)
                 )
             finally:
                 db.close()
@@ -2850,6 +2860,18 @@ class DynamicFastMCP(FastMCP):
                         for pair in _get_proxied_tools_sync(user_context.account_id, db)
                         if runner_mcp.can_use(pair[0], user_context)
                     ]
+                    if any(runner_mcp.private(pair[0]) for pair in proxied):
+                        from preloop.models.crud.server_access import dispatch_allowed
+
+                        personal = next(
+                            pair[0] for pair in proxied if runner_mcp.private(pair[0])
+                        )
+                        if not dispatch_allowed(db, personal, user_context):
+                            proxied = [
+                                pair
+                                for pair in proxied
+                                if not runner_mcp.private(pair[0])
+                            ]
                     if allowed_resources is not None:
                         # Discovery retains the current deterministic owner of
                         # duplicate exposed names. Filtering that owner cannot
@@ -3361,6 +3383,7 @@ class DynamicFastMCP(FastMCP):
                             pair
                             for pair in catalogue_store.get(db, account_id).enabled
                             if pair[1].exposed_name == client_name
+                            and runner_mcp.can_use(pair[0], caller)
                         ),
                         None,
                     )
@@ -6712,7 +6735,9 @@ async def proxied_tool_wrapper({params_str}):
                     server_id = uuid.UUID(snapshot.client_config["server_id"])
                     upstream = snapshot.upstream_name
                 elif surface.enabled:
-                    server = _resolve_proxied_tool_server(db, caller.account_id, name)
+                    server = _resolve_proxied_tool_server(
+                        db, caller.account_id, name, caller
+                    )
                     if server:
                         server_id = server.id
                         upstream = _upstream_tool_name(server.tool_prefix, name)
@@ -7624,6 +7649,10 @@ def create_user_context_from_scope(scope: dict) -> Optional[UserContext]:
 
         from preloop.models.crud import tool_sets
 
+        if api_key is not None:
+            from preloop.models.crud.server_access import key_member
+
+            user_context.private_member_id = key_member(db, user_context)
         user_context.prefix_builtin_tools = (
             getattr(account, "prefix_builtin_tools", False) is True
         )

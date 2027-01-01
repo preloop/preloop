@@ -447,6 +447,8 @@
   query_missing_content_api_v1_agents_extension_content_missing_post
 - R GET /api/v1/agents/extension-risk
   read_risk_overview_api_v1_agents_extension_risk_get plain
+- R POST /api/v1/agents/extension-risk/inventory
+  preview_inventory_risk_api_v1_agents_extension_risk_inventory_post closed
 - P POST /api/v1/agents/extension-risk/checks
   start_risk_checks_api_v1_agents_extension_risk_checks_post
 - R GET /api/v1/agents/extension-decisions
@@ -1379,6 +1381,20 @@
   update_mcp_server_api_v1_mcp_servers__server_id__put
 - R GET /api/v1/mcp-servers/{server_id}/cases
   read_server_cases_api_v1_mcp_servers__server_id__cases_get content
+- H GET /api/v1/mcp-server-view
+  server_view_api_v1_mcp_server_view_get
+- H PUT /api/v1/mcp-servers/{server_id}/hidden
+  hide_server_api_v1_mcp_servers__server_id__hidden_put
+- H GET /api/v1/mcp-servers/{server_id}/audience
+  audience_review_api_v1_mcp_servers__server_id__audience_get
+- H PUT /api/v1/mcp-servers/{server_id}/audience
+  change_audience_api_v1_mcp_servers__server_id__audience_put
+- H GET /api/v1/private-mcp-servers
+  private_server_overview_api_v1_private_mcp_servers_get
+- H PUT /api/v1/private-mcp-servers
+  private_server_policy_api_v1_private_mcp_servers_put
+- H DELETE /api/v1/private-mcp-servers/{server_id}
+  remove_private_server_api_v1_private_mcp_servers__server_id__delete
 - H PUT /api/v1/mcp-servers/{server_id}/runner-access
   set_runner_access_api_v1_mcp_servers__server_id__runner_access_put
 - P POST /api/v1/mcp-servers/{server_id}/tool-outcomes/apply

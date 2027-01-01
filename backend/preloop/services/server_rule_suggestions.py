@@ -846,7 +846,9 @@ class RuleSuggestionService:
         from preloop.models.crud import crud_approval_workflow
         from preloop.services.policy import export_current_policy
 
-        inventory = build_tool_inventory(self.db, self.account_id)
+        inventory = build_tool_inventory(
+            self.db, self.account_id, reviewed_server=server_row.id
+        )
         server = inventory._server(server_row.name)
         if server is not None:
             inventory = ToolInventory(servers={server.name: server})
@@ -1778,7 +1780,7 @@ def save_rules(
     )
     from preloop.services.policy.loader import _detect_condition_type
 
-    inventory = build_tool_inventory(db, account_id)
+    inventory = build_tool_inventory(db, account_id, reviewed_server=server_row.id)
     server = inventory._server(server_row.name)
     if server is None:
         raise ValueError("This server has no tools yet.")

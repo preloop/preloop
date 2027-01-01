@@ -96,6 +96,35 @@ def test_registration_and_rotation(
     server = crud_mcp_server.get(db_session, id=entry)
     assert server and server.url == "" and server.owner_user_id == test_user.id
     assert not server.runner_shared
+    from preloop.models.crud import crud_api_key, server_access
+    from preloop.services.dynamic_mcp_server import UserContext
+    from preloop.services.runner_mcp import target
+
+    for personal in (True, False):
+        issued, _ = crud_api_key.issue(
+            db_session,
+            obj_in=dict(
+                account_id=test_user.account_id,
+                user_id=test_user.id,
+                name="Personal" if personal else "Shared",
+                scopes=["mcp:read", "mcp:write"],
+                context_data={"interactive_member_id": str(test_user.id)}
+                if personal
+                else {},
+            ),
+        )
+        context = UserContext(
+            str(test_user.id),
+            str(test_user.account_id),
+            "Example",
+            api_key_id=str(issued.id),
+        )
+        context.private_member_id = server_access.key_member(db_session, context)
+        if personal:
+            assert target(db_session, server, context).user_id == test_user.id
+        else:
+            with pytest.raises(PermissionError):
+                target(db_session, server, context)
     assert binding(db_session, server, test_user.account_id, test_user.id) == runner
     assert not binding(db_session, server, uuid4(), test_user.id)
     assert not binding(db_session, server, test_user.account_id, uuid4())
@@ -248,13 +277,16 @@ def test_round_trip_and_code_reads(db_session: Session, test_user: models.User) 
     sanitized = export_current_policy(db, test_user.account_id, viewer=viewer)
     assert not sanitized.mcp_servers and not sanitized.tool_sets
     tool_sets.remove(db, test_user.account_id, selection.id)
-    policy = export_current_policy(db, test_user.account_id)
+    assert not export_current_policy(db, test_user.account_id).mcp_servers
+    policy = export_current_policy(db, test_user.account_id, viewer=test_user)
     assert policy.mcp_servers and policy.mcp_servers[0].runner_id == runner.id
     assert (
         key not in policy.model_dump_json()
         and generation(key) not in policy.model_dump_json()
     )
-    applier = PolicyApplier(db, test_user.account_id, actor_id=test_user.id)
+    applier = PolicyApplier(
+        db, test_user.account_id, actor_id=test_user.id, viewer=test_user
+    )
     assert applier.apply(policy).success
     db.refresh(server)
     assert server.tool_prefix == "desk" and not server.runner_shared
@@ -330,8 +362,9 @@ async def test_bridge_requires_live_socket() -> None:
     await bridge.close()
 
 
+@pytest.mark.parametrize("transport", ["runner", "http-streaming", "rest-api"])
 def test_private_runner_management(
-    client: TestClient, db_session: Session, test_user: models.User
+    client: TestClient, db_session: Session, test_user: models.User, transport: str
 ) -> None:
     """A manager cannot inspect, govern or remove a peer's private server."""
     from preloop.models.crud import (
@@ -380,10 +413,11 @@ def test_private_runner_management(
             name="documents",
             account_id=owner.account_id,
             owner_user_id=owner.id,
-            runner_id=runner.id,
-            runner_generation=generation(key),
-            transport="runner",
-            url="",
+            runner_id=runner.id if transport == "runner" else None,
+            runner_generation=generation(key) if transport == "runner" else None,
+            transport=transport,
+            only_me=transport != "runner",
+            url="" if transport == "runner" else "https://example.com/mcp",
         ),
     )
     path = f"/api/v1/mcp-servers/{server.id}"

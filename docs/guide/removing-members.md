@@ -17,6 +17,9 @@ deactivate actions, bulk removal and `PATCH /api/v1/users/{id}` with
 - Team memberships in this account are removed.
 - The member's personal API keys are deactivated. Runtime keys are
   deactivated and their runtime sessions end.
+- Private MCP servers and REST APIs are removed with their stored
+  credentials. Reactivating the membership does not restore them. Revoke
+  any remaining provider-side tokens with the provider.
 - Runners the member registered are removed, which revokes their tokens.
   Executions a removed runner was holding are stopped.
 

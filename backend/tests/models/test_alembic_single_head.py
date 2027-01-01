@@ -1083,6 +1083,8 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
         "20270323_runner_settings",
         # One encrypted subscription per approval, with partial queue indexes.
         "20270323_approval_wake",
+        "20270323_private_mcp",
+        "20270324_risk_destination",
         "discovery_start",
     ):
         assert script.get_revision(name).down_revision == parent

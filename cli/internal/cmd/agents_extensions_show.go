@@ -58,6 +58,9 @@ func runAgentsExtensionsShow(cmd *cobra.Command, args []string) error {
 			if err := writeExtensionJSON(cmd, ext); err != nil {
 				return err
 			}
+			if err := writeExtensionScanNotes(out, []extensionGroup{{extensions: []inventoryExtension{ext}}}); err != nil {
+				return err
+			}
 			if ext.Local == nil {
 				continue
 			}
@@ -81,8 +84,10 @@ func runAgentsExtensionsShow(cmd *cobra.Command, args []string) error {
 	}
 	if len(reasons) > 0 {
 		fmt.Fprintln(cmd.ErrOrStderr(), "Note: inventory scan incomplete: "+strings.Join(reasons, ", "))
-		if err := writeExtensionScanNotes(cmd.ErrOrStderr(), groups); err != nil {
-			return err
+		for _, group := range groups {
+			for _, note := range group.scanNotes {
+				fmt.Fprintln(cmd.ErrOrStderr(), "Note: "+extensionDisplayText(note))
+			}
 		}
 	}
 	if !found {

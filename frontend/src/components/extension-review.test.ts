@@ -993,9 +993,17 @@ describe('Grouped extension decisions', () => {
     await waitUntil(
       () => !!root.textContent?.includes('1 selected · 1 excluded')
     );
+    const risk = root.querySelector('inventory-risk-check')!;
+    expect(risk.shadowRoot!.textContent).to.contain('Check selected for risks');
+    expect(
+      (risk as HTMLElement & { selection: Key[] }).selection
+    ).to.deep.equal([key]);
     await click(root, 'Group by kind');
     await waitUntil(() => !!root.textContent?.includes('1 group'));
     expect(root.textContent).to.contain('0 selected');
+    expect(risk.shadowRoot!.textContent).to.contain(
+      'Check inventory for risks'
+    );
     session.cache.dispose();
     await nextFrame();
     expect(root.querySelector('tool-directory-list')).to.equal(null);

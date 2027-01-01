@@ -151,6 +151,7 @@ class CatalogueServer:
     account_id: UUID | None = None
     owner_user_id: UUID | None = None
     runner_shared: bool = False
+    only_me: bool = False
 
 
 @dataclass(frozen=True, slots=True)

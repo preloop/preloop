@@ -217,6 +217,11 @@ def check_dispatch(
         or str(server.grant_revision) != snapshot.grant_revision
     ):
         return False
+    from preloop.services.runner_mcp import private
+    from preloop.models.crud.server_access import dispatch_allowed
+
+    if private(server) and not dispatch_allowed(db, server, caller):
+        return False
     if server.connection_mode == "shared":
         return bool(snapshot.identity.get("mode") == "shared")
     try:

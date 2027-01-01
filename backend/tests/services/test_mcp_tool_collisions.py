@@ -412,8 +412,8 @@ async def test_prefixed_call_reaches_upstream_with_the_upstream_name(
     )
     monkeypatch.setattr(
         f"{MOD}._resolve_proxied_tool_server",
-        lambda db, account_id, name: _resolve_proxied_tool_server(
-            db_session, account_id, name
+        lambda db, account_id, name, caller: _resolve_proxied_tool_server(
+            db_session, account_id, name, caller
         ),
     )
     monkeypatch.setattr(f"{MOD}.get_mcp_client_pool", lambda: pool)

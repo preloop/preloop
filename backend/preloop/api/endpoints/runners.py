@@ -119,7 +119,7 @@ from preloop.schemas.ai_model import AIModelCreate, AIModelRead
 from preloop.schemas.discovered_extension import ExtensionKind
 from preloop.models.crud import crud_ai_model
 from preloop.services.runner_model_proxy import RunnerModelConnection
-from preloop.services.runner_mcp import RunnerMCPBridge, generation
+from preloop.services.runner_mcp import RunnerMCPBridge, can_use, generation
 from preloop.models.crud import crud_mcp_server
 from preloop.utils.audit import log_config_change
 from preloop.services.realtime_visibility import execution_scope
@@ -651,6 +651,7 @@ def replace_runner_mcp(
     if (
         not server
         or server.transport != "runner"
+        or not can_use(server, current_user)
         or server.owner_user_id != current_user.id
         or server.runner_id != runner_id
         or (server.runner_local_name and server.runner_local_name != body.name)
@@ -684,8 +685,11 @@ def register_runner_mcp(
     """Register one entry approved with the machine's current credential."""
     ensure_permission_in_oss(db, current_user, "create_mcp_servers")
     runner = _verify_runner_mcp(db, current_user, runner_id, body)
+    from .mcp_servers import require_private
+
+    require_private(db, current_user)
     if crud_mcp_server.get_by_name(
-        db, str(current_user.account_id), body.name
+        db, str(current_user.account_id), body.name, owner_id=current_user.id
     ) or crud_mcp_server.get(db, id=body.id):
         raise HTTPException(409, "MCP server already registered")
     server = crud_mcp_server.create(

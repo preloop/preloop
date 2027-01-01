@@ -428,6 +428,7 @@ class RestApiCreate(RestSource, RouteFields):
     """Create a REST API service and publish the selected operations."""
 
     name: str = Field(min_length=1, max_length=255)
+    only_me: bool = False
     base_url: str = Field(max_length=1024)
     tool_prefix: Optional[str] = None
     connection_mode: Literal["shared", "per_member"] = "shared"

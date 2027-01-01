@@ -50,6 +50,7 @@ import { pressConsoleLink } from '../console-transition';
 import './view-header';
 import './extension-enforcement';
 import './extension-bulk-review';
+import './inventory-risk-check';
 import './extension-collection-settings';
 
 interface Row extends ExtensionAggregate {
@@ -886,6 +887,17 @@ export class ExtensionDirectory extends AgentCollection<Row> {
                 >Cancel</sl-button
               >
             </div>`
+          : nothing
+      }
+      ${
+        listed &&
+        this.can('manage_agents') &&
+        f.view === 'definitions' &&
+        !empty
+          ? html`<inventory-risk-check
+              .selected=${this.selected}
+              .selection=${[...this.selected.values()].map(keyOf)}
+            ></inventory-risk-check>`
           : nothing
       }
       ${hint ? html`<p class="meta">${hint}</p>` : nothing}
