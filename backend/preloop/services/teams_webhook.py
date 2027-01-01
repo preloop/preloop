@@ -98,3 +98,30 @@ def _notice_card(
     if len(json.dumps(message).encode("utf-8")) > MAX_TEAMS_WEBHOOK_BYTES:
         raise ValueError(size_error)
     return message
+
+
+def with_content(card: dict[str, Any], preview: str) -> dict[str, Any]:
+    """Use literal TextRun inlines instead of Markdown or a push summary."""
+    from copy import deepcopy
+    from preloop.services.chat_approval_context import shorten
+
+    result = deepcopy(card)
+    body = result["content"]["body"]
+    body[1]["facts"] = [
+        fact
+        for fact in body[1]["facts"]
+        if "hidden, open in Preloop" not in fact["value"]
+    ]
+    run = {"type": "TextRun", "text": preview}
+    body.append({"type": "RichTextBlock", "inlines": [run]})
+    while (
+        len(json.dumps({"type": "message", "attachments": [result]}))
+        > MAX_TEAMS_WEBHOOK_BYTES
+    ):
+        if len(run["text"]) < 128:
+            return card
+        run["text"] = (
+            shorten(run["text"], len(run["text"]) // 2)
+            + "\nShortened. Open in Preloop."
+        )
+    return result

@@ -111,6 +111,41 @@ describe('Chat connections', () => {
     await new Promise((resolve) => setTimeout(resolve, 30));
     await el.updateComplete;
   }
+  it('saves one account destination at a time and rolls back a refusal', async () => {
+    let saved = { direct_messages: false, channels: false };
+    stub.callsFake(async (input, init) => {
+      if (String(input).endsWith('/chat/approval-content')) {
+        expect(init.method).to.equal('PATCH');
+        const { destination, enabled } = JSON.parse(init.body);
+        if (destination === 'channels')
+          return json({ detail: 'Access denied' }, 403);
+        saved = { ...saved, [destination]: enabled };
+        return json(saved);
+      }
+      return json({
+        connections: [row],
+        can_manage: false,
+        approval_content: saved,
+      });
+    });
+    const root = (await view()).shadowRoot!;
+    const switches = root.querySelectorAll<HTMLInputElement>('sl-switch');
+    expect(switches.length).to.equal(2);
+    switches[0].click();
+    await waitUntil(() => saved.direct_messages);
+    await waitUntil(() => !switches[1].disabled);
+    switches[1].click();
+    await waitUntil(() => root.textContent?.includes('Access denied'));
+    expect(switches[0].checked).to.equal(true);
+    expect(switches[1].checked).to.equal(false);
+  });
+
+  it('hides account choices from ordinary members', async () => {
+    expect((await view()).shadowRoot!.querySelector('sl-switch')).to.equal(
+      null
+    );
+  });
+
   it('shows the four health states for Teams', async () => {
     stub.callsFake(async () =>
       json({

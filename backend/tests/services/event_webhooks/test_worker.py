@@ -5,6 +5,7 @@ import time
 import uuid
 from datetime import datetime, timedelta
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
@@ -415,6 +416,52 @@ def test_v1_endpoints_do_not_write_back_to_approvals(
 
 
 # --- one full pass ---------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_chat_expansion_failure_preserves_batch_outcomes(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A failed lookup sends the concealed payload and records both posts."""
+    from preloop.services import chat_content_delivery
+
+    items = [
+        worker.PreparedDelivery(
+            delivery_id=uuid.uuid4(),
+            endpoint_id=uuid.uuid4(),
+            url="https://example.com/hook",
+            secret="synthetic",
+            event_id=str(uuid.uuid4()),
+            event_type=EVENT_APPROVAL_CREATED,
+            attempt=1,
+            body=body,
+        )
+        for body in (b'{"text":"ordinary"}', b'{"text":"Open case"}')
+    ]
+    items[1].chat_approval = (uuid.uuid4(), uuid.uuid4(), uuid.uuid4(), "slack")
+    expand = Mock(side_effect=ValueError("private argument"))
+    applied = Mock()
+    posted: list[bytes] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        """Record the exact bytes that reached the receiver."""
+        posted.append(request.content)
+        return httpx.Response(200)
+
+    client = _client(handler)
+    monkeypatch.setattr(worker.httpx, "AsyncClient", Mock(return_value=client))
+    monkeypatch.setattr(worker, "claim_batch", Mock(return_value=items))
+    monkeypatch.setattr(worker, "apply_outcomes", applied)
+    monkeypatch.setattr(worker, "send_external_notifications", AsyncMock())
+    monkeypatch.setattr(chat_content_delivery, "workflow_body", expand)
+    db = Mock()
+    assert await worker.run_once(db_factory=lambda: db) == 2
+    expand.assert_called_once()
+    assert sorted(posted) == [b'{"text":"Open case"}', b'{"text":"ordinary"}']
+    applied.assert_called_once_with(
+        db, [worker.AttemptOutcome(item.delivery_id, True, 200) for item in items]
+    )
+    assert "private argument" not in caplog.text
 
 
 @pytest.mark.asyncio

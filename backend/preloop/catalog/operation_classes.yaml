@@ -827,6 +827,8 @@
   read_session_case_api_v1_cases_session__session_id__get closed
 - R GET /api/v1/cases/{kind}/{case_id}/record
   read_case_record_api_v1_cases__kind___case_id__record_get closed
+- P PATCH /api/v1/chat/approval-content
+  update_approval_content_api_v1_chat_approval_content_patch
 - R GET /api/v1/chat/connections
   list_connections_api_v1_chat_connections_get plain
 - P POST /api/v1/chat/connections

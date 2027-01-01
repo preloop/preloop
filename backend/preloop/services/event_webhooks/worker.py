@@ -20,6 +20,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Callable, Optional
+from uuid import UUID
 
 from sqlalchemy.orm import Session
 
@@ -70,7 +71,7 @@ class PreparedDelivery:
     event_id: str
     event_type: str
     attempt: int
-    body: bytes
+    body: bytes = field(repr=False)
     restricted_ci: bool = False
     # Set only for a GitHub repository_dispatch endpoint. Kept out of repr so
     # a logged PreparedDelivery cannot leak it.
@@ -78,6 +79,7 @@ class PreparedDelivery:
     dispatch_event_type: Optional[str] = None
     external_hosts: Optional[tuple[str, ...]] = None
     claimed_at: datetime | None = None
+    chat_approval: tuple[UUID, UUID, UUID, str] | None = None
 
 
 @dataclass
@@ -223,7 +225,9 @@ async def post_delivery(
         return AttemptOutcome(
             delivery_id=prepared.delivery_id,
             success=False,
-            error=f"{type(exc).__name__}: {str(exc)[:_ERROR_SNIPPET_CHARS]}",
+            error=type(exc).__name__
+            if prepared.chat_approval
+            else f"{type(exc).__name__}: {str(exc)[:_ERROR_SNIPPET_CHARS]}",
         )
     if 200 <= response.status_code < 300:
         handoff = None
@@ -398,6 +402,19 @@ def claim_batch(db, *, now: Optional[datetime] = None) -> list[PreparedDelivery]
                     item.external_hosts = allowed_hosts(workflow, item.url)
                 except ValueError:
                     item.external_hosts = ()
+            elif workflow is not None and delivery.subject_id:
+                from preloop.services.event_webhooks.approval_shim import (
+                    resolve_webhook_target,
+                )
+
+                target = resolve_webhook_target(workflow)
+                if target and target[0] != "webhook" and target[1] == item.url:
+                    item.chat_approval = (
+                        delivery.account_id,
+                        workflow.id,
+                        delivery.subject_id,
+                        target[0],
+                    )
         prepared.append(item)
     db.commit()
     return prepared
@@ -602,6 +619,22 @@ async def run_once(db_factory=_open_worker_session) -> int:
                 checked = item
             if checked is None:
                 return None
+            if checked.chat_approval:
+                from preloop.services.chat_content_delivery import workflow_body
+
+                try:
+                    checked.body = await asyncio.to_thread(
+                        workflow_body,
+                        db_factory,
+                        checked.chat_approval,
+                        checked.url,
+                        checked.body,
+                    )
+                except Exception:  # noqa: BLE001 - keep the original concealed body
+                    logger.warning(
+                        "Could not expand chat approval for delivery %s",
+                        checked.delivery_id,
+                    )
             return await post_delivery(client, checked)
 
     outcomes = []

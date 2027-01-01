@@ -116,9 +116,14 @@ Use **Unlink my account** in Chat to revoke access. Both actions are audited.
 
 For a short request, **Approve** allows one call. **Deny** opens an optional
 reason. **Review and approve** shows the full permitted values when the
-message shortens or omits arguments. Content such as prompts and file bodies
-stays hidden. Use **Open case** to inspect it or to decide when the full
-request cannot fit in Slack. The message updates when another approver acts.
+message shortens or omits arguments. Use **Open case** to decide when the
+full request cannot fit in Slack. The message updates when another approver acts.
+
+Messages, file bodies and code are hidden by default. In **Settings → Chat**
+(**Chat connections** in Classic), an owner or admin can enable **Direct
+messages** or **Channels** under **Request text in chat approvals**.
+Slack stores the text. Everyone in a channel can read it. The switches
+do not reveal secrets or expand policy holds and reference-only requests.
 
 Turning off private alerts stops direct messages even if the route requests
 them. Shared channel posts are separate. If both the route and your personal

@@ -27,13 +27,15 @@ from sqlalchemy.orm import Session
 from preloop.api.auth import get_current_active_user
 from preloop.api.auth.permissions import has_permission
 from preloop.models import models
-from preloop.models.crud import crud_chat, crud_account
+from preloop.models.crud import crud_chat, crud_account, crud_audit_log
+from preloop.models.crud.permission import holds_permission
+from preloop.services.chat_approval_context import CONTENT_SETTING, content_settings
 from preloop.models.db.session import get_db_session
 from preloop.services.chat_providers import (
     LINKED_APPROVER_AUTH_ERROR,
     ChatProviderConfig,
     ChatProviderError,
-    MAX_EVENT_BYTES,
+    ingress_limit,
     validate_mattermost_url,
     discover_mattermost_bot_user_id,
     verify_ingress,
@@ -85,10 +87,11 @@ def provider_config(connection: models.ChatConnection) -> ChatProviderConfig:
     )
 
 
-def require_active_account(db: Session, user: models.User) -> None:
+def require_active_account(db: Session, user: models.User) -> models.Account:
     account = crud_account.get(db, id=user.account_id)
     if account is None or not account.is_active:
         raise HTTPException(403, "Account is unavailable")
+    return account
 
 
 def get_connection(
@@ -158,6 +161,62 @@ def public_connection(
     }
 
 
+class ContentUpdate(BaseModel):
+    """Change one destination without overwriting a concurrent change to the other."""
+
+    destination: Literal["direct_messages", "channels"]
+    enabled: bool = Field(strict=True)
+
+
+def _content_admin(db: Session, user: models.User, account: models.Account) -> bool:
+    """Require a real admin grant even on installations with permissive defaults."""
+    return bool(
+        user.is_active
+        and account.is_active
+        and account.id == user.account_id
+        and (
+            account.primary_user_id == user.id
+            or holds_permission(db, user, "manage_account")
+        )
+    )
+
+
+@router.patch("/approval-content")
+@require_permission("manage_account")
+def update_approval_content(
+    payload: ContentUpdate,
+    db: Session = Depends(get_db_session),
+    current_user: models.User = Depends(get_current_active_user),
+) -> dict[str, bool]:
+    """Save an account choice and audit only the two boolean values."""
+    account = crud_account.lock_for_update(db, account_id=current_user.account_id)
+    if not account or not _content_admin(db, current_user, account):
+        raise HTTPException(403, "Account administrator required")
+    before = content_settings(account)
+    key = payload.destination
+    if before[key] == payload.enabled:
+        return before
+    metadata = dict(account.meta_data or {})
+    metadata[CONTENT_SETTING] = {
+        **(metadata.get(CONTENT_SETTING) or {}),
+        key: payload.enabled,
+    }
+    crud_account.save_metadata(db, account=account, meta_data=metadata)
+    crud_audit_log.log_action(
+        db,
+        account_id=account.id,
+        user_id=current_user.id,
+        action="chat_approval_content_updated",
+        resource_type="account_settings",
+        resource_id=CONTENT_SETTING,
+        status="success",
+        details={key: {"from": before[key], "to": payload.enabled}},
+        commit=False,
+    )
+    db.commit()
+    return {**before, key: payload.enabled}
+
+
 @router.get("/connections")
 def list_connections(
     db: Session = Depends(get_db_session),
@@ -169,7 +228,7 @@ def list_connections(
     count_only: bool = False,
 ) -> dict[str, Any]:
     """Read the scoped workspace directory or count the same filtered set."""
-    require_active_account(db, current_user)
+    account = require_active_account(db, current_user)
     if visibility == "all" and limit is None and not (count_only or cursor or q):
         connections = crud_chat.connections.get_multi(
             db, account_id=str(current_user.account_id), limit=100
@@ -208,6 +267,9 @@ def list_connections(
             for item in connections
         ],
         "can_manage": can_manage,
+        "approval_content": content_settings(account)
+        if visibility == "all" and _content_admin(db, current_user, account)
+        else None,
         "providers_connected": crud_chat.connected_providers(
             db, current_user.account_id
         ),
@@ -668,12 +730,13 @@ def list_deliveries(
     }
 
 
-async def _read_ingress_body(request: Request) -> bytes:
+async def _read_ingress_body(request: Request, provider: str = "") -> bytes:
     """Read a provider body, refusing it once it passes the event limit."""
+    limit = ingress_limit(provider, request.headers.get("content-type", ""))
     raw = bytearray()
     async for chunk in request.stream():
         raw.extend(chunk)
-        if len(raw) > MAX_EVENT_BYTES:
+        if len(raw) > limit:
             raise HTTPException(413, "Event is too large")
     return bytes(raw)
 
@@ -720,7 +783,7 @@ def slack_app_ingress(
     request: Request, db: Session = Depends(get_db_session)
 ) -> dict[str, Any] | Response:
     """Route the centrally operated Slack app using the verified workspace ID."""
-    raw = from_thread.run(_read_ingress_body, request)
+    raw = from_thread.run(_read_ingress_body, request, "slack")
     secret = os.getenv("CHAT_SLACK_SIGNING_SECRET", "")
     try:
         verify_slack_signature(secret, raw, request.headers, time.time())
@@ -808,7 +871,10 @@ def ingest(
                 pass
         raise HTTPException(404, "Connection not found")
     return _ingest_active(
-        db, request, connection, from_thread.run(_read_ingress_body, request)
+        db,
+        request,
+        connection,
+        from_thread.run(_read_ingress_body, request, connection.provider),
     )
 
 

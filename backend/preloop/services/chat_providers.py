@@ -22,6 +22,9 @@ LINKED_APPROVER_AUTH_ERROR = (
     "Check the linked account and its sign-in policy."
 )
 MAX_EVENT_BYTES = 65_536
+# A Slack interaction echoes the blocks, including the complete review view.
+# Allow for JSON escaping, form encoding and the signed envelope.
+MAX_CARD_BYTES = 512 * 1024
 MAX_MESSAGE_CHARS = 8_000
 DISCORD_MESSAGE_CHARS = 2_000
 
@@ -125,6 +128,16 @@ def _string(value: Any, label: str, limit: int = 256) -> str:
     return value
 
 
+def ingress_limit(provider: str, content_type: str) -> int:
+    """Reserve room for Slack's form envelope only on Slack connections."""
+    if (
+        provider == "slack"
+        and content_type.split(";")[0] == "application/x-www-form-urlencoded"
+    ):
+        return MAX_CARD_BYTES
+    return MAX_EVENT_BYTES
+
+
 def verify_slack_signature(
     secret: str, raw: bytes, headers: Mapping[str, str], now: float
 ) -> None:
@@ -151,14 +164,14 @@ def verify_ingress(
     signing_keys: list[dict[str, Any]] | None = None,
 ) -> ChatIngress:
     """Verify a provider signature before trusting any identity or message."""
+    headers = {k.lower(): v for k, v in headers.items()}
     # Direct-message Mattermost connections have no slash-command secret. Their
     # button presses are authenticated by the signed context below.
     if (
         config.provider not in {"teams", "mattermost"}
         and not config.verification_secret
-    ) or len(raw) > MAX_EVENT_BYTES:
+    ) or len(raw) > ingress_limit(config.provider, headers.get("content-type", "")):
         raise ChatProviderError("Invalid request")
-    headers = {k.lower(): v for k, v in headers.items()}
     now = time.time() if now is None else now
     if config.provider == "teams":
         from preloop.services.teams_auth import (
@@ -601,6 +614,7 @@ async def send_private_reply(
             {
                 "content": text[:DISCORD_MESSAGE_CHARS],
                 "allowed_mentions": {"parse": []},
+                **({"embeds": attachments} if attachments else {}),
                 "nonce": delivery_id.replace("-", "")[:25],
                 "enforce_nonce": True,
             },
@@ -649,7 +663,11 @@ async def edit_private_reply(
             config,
             "PATCH",
             f"/channels/{channel}/messages/{message}",
-            payload={"content": text, "allowed_mentions": {"parse": []}},
+            payload={
+                "content": text,
+                "allowed_mentions": {"parse": []},
+                **({"embeds": attachments} if attachments is not None else {}),
+            },
             delivery=True,
         )
     elif config.provider == "teams":

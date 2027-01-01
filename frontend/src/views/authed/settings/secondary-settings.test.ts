@@ -129,6 +129,28 @@ describe('Secondary Settings lists', () => {
     invalidateApiCaches();
   });
 
+  it('shows chat storage and channel audience beside the account choices', async () => {
+    serve = ({ searchParams: q }) =>
+      q.has('count_only')
+        ? json({ matched: 1, total: 1 })
+        : json({
+            connections: [workspace(1)],
+            can_manage: true,
+            approval_content: { direct_messages: false, channels: true },
+          });
+    const root = (
+      await fixture(html`<chat-connections-view></chat-connections-view>`)
+    ).shadowRoot!;
+    await waitUntil(() => root.querySelectorAll('sl-switch').length === 2);
+    expect(root.textContent).to.contain('chat provider stores');
+    expect(root.textContent).to.contain('Everyone in a channel');
+    expect(
+      [...root.querySelectorAll<HTMLInputElement>('sl-switch')].map(
+        (el) => el.checked
+      )
+    ).to.deep.equal([false, true]);
+  });
+
   it('continues past 100 workspaces and scopes paged receipts to the expanded workspace', async () => {
     serve = ({ pathname, searchParams: q }) => {
       const receipts = pathname.includes('/deliveries');
