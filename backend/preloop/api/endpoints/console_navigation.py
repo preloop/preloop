@@ -249,7 +249,8 @@ class ConsoleNameQuery(BaseModel):
     """Keep typed words in the request body and bind them to the active scope."""
 
     scope: str = Field(min_length=64, max_length=64)
-    query: str = Field(min_length=1, max_length=256)
+    # PostgreSQL text cannot hold NUL, so a question with it is invalid input.
+    query: str = Field(min_length=1, max_length=256, pattern=r"^[^\x00]*$")
     kinds: set[console_search.Kind] = Field(
         default_factory=lambda: set[console_search.Kind](
             ("agent", "flow", "server", "model", "person", "run", "pull_request")

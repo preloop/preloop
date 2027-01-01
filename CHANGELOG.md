@@ -25,6 +25,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Find, the delivery choices on Home, agent details and GitHub installation
+  details no longer fail with a server error on a malformed id or a NUL
+  character. They answer 404 or 422.
 - The classic Agents canvas now offers **Load more agents** beside the count.
   Loading another page keeps manually placed nodes in position (#3751).
 

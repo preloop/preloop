@@ -32,6 +32,7 @@ from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
+from preloop.models.crud.identifiers import parse_id
 from preloop.models.crud.model_alias import usage_alias
 from preloop.models.crud.member_display import member_label, members_called
 from preloop.models import models
@@ -2290,8 +2291,11 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
         Returns:
             The managed agent, or ``None`` when no such agent exists.
         """
+        parsed_id = parse_id(agent_id)
+        if parsed_id is None:
+            return None
         query = db.query(self.model).filter(
-            self.model.account_id == account_id, self.model.id == agent_id
+            self.model.account_id == account_id, self.model.id == parsed_id
         )
         if for_update:
             query = query.with_for_update()
@@ -3375,13 +3379,16 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
         include_usage: bool = True,
     ) -> Optional[dict[str, Any]]:
         """Return one managed agent summary with runtime and usage aggregates."""
+        parsed_id = parse_id(agent_id)
+        if parsed_id is None:
+            return None
         query = (
             db.query(self.model)
             .outerjoin(
                 RuntimeSession, self.model.runtime_session_id == RuntimeSession.id
             )
             .outerjoin(User, self.model.owner_user_id == User.id)
-            .filter(self.model.account_id == account_id, self.model.id == agent_id)
+            .filter(self.model.account_id == account_id, self.model.id == parsed_id)
         )
         if include_usage:
             query = query.outerjoin(

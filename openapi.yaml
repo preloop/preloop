@@ -27953,6 +27953,7 @@ paths:
         schema:
           type: string
           maxLength: 100
+          pattern: ^[^\x00]*$
           default: ''
           title: Search
       - name: offset
@@ -28040,6 +28041,7 @@ paths:
         schema:
           type: string
           maxLength: 100
+          pattern: ^[^\x00]*$
           default: ''
           title: Search
       - name: offset
@@ -77327,6 +77329,7 @@ components:
           type: string
           maxLength: 256
           minLength: 1
+          pattern: ^[^\x00]*$
           title: Query
         kinds:
           items:
@@ -80872,6 +80875,7 @@ components:
           - type: string
             maxLength: 64
             minLength: 1
+            pattern: ^[^\x00]*$
           - type: 'null'
           title: Target
       additionalProperties: false

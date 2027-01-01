@@ -5,6 +5,7 @@ from uuid import UUID
 
 from sqlalchemy.orm import Session
 
+from preloop.models.crud.identifiers import parse_id
 from ..models.github_app_installation import OAuthAppInstallation
 from .base import CRUDBase
 
@@ -77,17 +78,20 @@ class CRUDOAuthAppInstallation(CRUDBase[OAuthAppInstallation]):
 
         Args:
             db: Database session
-            id: Installation UUID
+            id: Installation UUID; a route passes it as typed
             provider: OAuth provider (e.g., 'github')
             account_id: Account ID
 
         Returns:
             Installation if found, None otherwise
         """
+        parsed_id = parse_id(id)
+        if parsed_id is None:
+            return None
         return (
             db.query(self.model)
             .filter(
-                self.model.id == id,
+                self.model.id == parsed_id,
                 self.model.provider == provider,
                 self.model.account_id == account_id,
             )
