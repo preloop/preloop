@@ -1799,7 +1799,12 @@ def _data_rows(block: dict[str, Any]) -> list[dict[str, Any]]:
                     "targets": rule.get("on", ["tool.args", "tool.result"]),
                     "source": scope.get("agents", [])
                     + scope.get("tools", [])
-                    + scope.get("servers", []),
+                    + scope.get("servers", [])
+                    + scope.get("exclude_servers", [])
+                    + [
+                        f"{item['server']} / {item['tool']}"
+                        for item in scope.get("exclude_tools", [])
+                    ],
                     "scope": scope,
                     "upstream": rule.get("redact_upstream", False),
                     **(

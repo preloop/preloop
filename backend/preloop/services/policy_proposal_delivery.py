@@ -180,14 +180,52 @@ def content(
     name = member_name(proposer) if proposer else "A former member"
     # Avoid mentions, markup, links and fallback email addresses on shared routes.
     name = re.sub(r"[^\w '\-]", "", name.split("@")[0])[:40].strip() or "A member"
-    title, counts = message(row.review["summary"])
+    from preloop.services.policy_proposals import review_fields
+
+    review = review_fields(row)
+    title, counts = message(review["summary"])
     if not prompt:
         title = f"Rule proposal {phase}"
     elif phase == "reminder":
         title = f"Reminder · {title}"
     deadline = row.expires_at.astimezone(UTC).strftime("%d %b %Y %H:%M UTC")
-    body = f"Proposed by {name}\n{counts}"
+    submitted = row.created_at.replace(tzinfo=UTC).strftime("%d %b %Y %H:%M UTC")
+    body = f"Proposed by {name} · {submitted}\n{counts}"
     if prompt:
+        effect = review.get("effect") or {}
+        branches = effect.get("branches") or []
+        if (
+            len(branches) == 1
+            and branches[0]["action"] == "Allow"
+            and sum(len(group["tools"]) for group in effect["groups"]) == 1
+        ):
+            branch = branches[0]
+            # Keep raw expressions, routes and descriptions off shared channels.
+            tool = branch["tool"]
+            label = tool if re.fullmatch(r"[a-zA-Z0-9_-]{1,80}", tool) else "the tool"
+            when = branch.get("when") or "when the condition matches"
+            if not re.fullmatch(r"[a-zA-Z0-9_ -]{1,200}", when):
+                when = "when the condition matches"
+            change = f"For all callers, the account rule would allow {label} without approval {when}."
+            if branch["otherwise"].startswith("Ask "):
+                change += " Other calls use an approval route."
+            body = f"{change}\n{body}"
+        simulation = review.get("simulation") or {}
+        if simulation.get("days"):
+            skipped = simulation["sampled"] - simulation["compared"]
+            compared = simulation["compared"]
+            result = (
+                f"{simulation['changed']} of {compared} decisions would change"
+                if compared
+                else "No past calls checked"
+            )
+            body += f"\n{result} · {skipped} skipped"
+            labels = {"allow": "Allow", "deny": "Block", "require_approval": "Ask"}
+            for call in simulation.get("changes", [])[:3]:
+                before = labels.get(call.get("before"))
+                after = labels.get(call.get("after"))
+                if before and after:
+                    body += f"\nRecent call · {before} → {after}"
         body += f"\nExpires {deadline}"
     link = "Review in the console" if prompt else "View in the console"
     return title, body, link

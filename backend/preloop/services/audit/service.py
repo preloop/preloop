@@ -694,6 +694,7 @@ class AuditService:
         grant: Optional[Dict[str, Any]] = None,
         upstream_identity: dict[str, str] | None = None,
         tool_source: str | None = None,
+        server_name: str | None = None,
     ) -> None:
         """Log a tool call event.
 
@@ -704,6 +705,7 @@ class AuditService:
             account_id: Account ID
             tool_name: Name of the tool being called
             tool_source: Resolved origin (builtin or mcp), if known
+            server_name: Resolved server for subsequent redaction.
             tool_args: Arguments passed to the tool
             result: Result status ('success', 'failure', 'blocked', etc.)
             duration_ms: Execution duration in milliseconds
@@ -728,6 +730,8 @@ class AuditService:
                 "tool_args": sanitized_args,
                 "duration_ms": duration_ms,
             }
+            if server_name:
+                details["server_name"] = server_name
             if tool_source is not None:
                 details["tool_source"] = tool_source
             if upstream_identity is not None:
@@ -1814,6 +1818,7 @@ class AuditService:
         grant: Optional[Dict[str, Any]] = None,
         upstream_identity: dict[str, str] | None = None,
         tool_source: str | None = None,
+        server_name: str | None = None,
     ) -> None:
         """Log a tool call event asynchronously (fire-and-forget).
 
@@ -1825,6 +1830,7 @@ class AuditService:
             account_id: Account ID
             tool_name: Name of the tool being called
             tool_source: Resolved origin (builtin or mcp), if known
+            server_name: Resolved server for subsequent redaction.
             tool_args: Arguments passed to the tool
             result: Result status ('success', 'failure', 'blocked', etc.)
             duration_ms: Execution duration in milliseconds
@@ -1864,6 +1870,7 @@ class AuditService:
             grant=_safe_grant_metadata(grant),
             upstream_identity=upstream_identity,
             tool_source=tool_source,
+            server_name=server_name,
         )
 
     def log_policy_decision_async(

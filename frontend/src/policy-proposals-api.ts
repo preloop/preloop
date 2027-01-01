@@ -10,7 +10,22 @@ import { REST_API_PREFIX } from './api-path';
 import { SectionRefused } from './console-read-cache';
 import { getConsoleReaderIdentity } from './utils/console-auth-identity';
 
+export interface RuleBranch {
+  tool: string;
+  server: string;
+  action: string;
+  condition: string;
+  when?: string;
+  description?: string;
+  before: string;
+  otherwise: string;
+  other_route?: string | null;
+}
+
 export interface RuleEffect {
+  branches?: RuleBranch[];
+  when?: string;
+  description?: string;
   caller: string | null;
   caller_approves?: boolean;
   decision: string;
@@ -46,6 +61,7 @@ export interface PolicyProposal extends PersonalDelivery {
   rule_unavailable?: boolean;
   reopen_rule?: ReopenRule;
   proposer_name?: string;
+  submitted_at?: string;
   reviewer_notified?: boolean | null;
   decided_by?: string;
   effect?: RuleEffect;
@@ -77,6 +93,13 @@ export interface PolicyProposal extends PersonalDelivery {
   simulation: {
     days: number;
     sampled: number;
+    changes?: Array<{
+      tool: string;
+      before: string;
+      after: string;
+      event_id?: string;
+    }>;
+    skipped?: Record<string, number>;
     compared: number;
     changed: number;
   };

@@ -232,8 +232,7 @@ class _Outcome:
 def backfill_config(config: SensitiveDataConfig) -> SensitiveDataConfig:
     """The account block as it applies to stored rows.
 
-    Stored audit and approval rows do not record the MCP server a call went
-    to, so a rule that names servers could never match them. A rule that also
+    Older rows may lack the server. For these rows a rule that also
     names tools applies by tool name here; a rule that names only servers
     still matches nothing. Agent scopes are kept as written.
     """
@@ -389,6 +388,7 @@ class _Pass:
         self.db = db
         self.account_id = account_id
         self.config = config
+        self.legacy_config = backfill_config(config)
         self.report = report
         self.actor_user_id = actor_user_id
         self.since = since
@@ -398,7 +398,10 @@ class _Pass:
 
     def outcome(self, value: Any, scope: StorageScope, store: StoreReport) -> _Outcome:
         result = apply_rules_to_value(
-            self.account_id, value, config=self.config, scope=scope
+            self.account_id,
+            value,
+            config=self.config if scope.server_name else self.legacy_config,
+            scope=scope,
         )
         if result.changed:
             store.counts = merge_counts(store.counts, result.counts)
@@ -438,6 +441,11 @@ class _Pass:
                 store.skipped_legal_hold += 1
                 continue
             tool_name = details.get("tool_name")
+            server_name = (
+                "preloop-mcp"
+                if details.get("tool_source") == "builtin"
+                else details.get("server_name")
+            )
             agent = details.get("managed_agent_id")
             if not agent and details.get("runtime_principal_type") == "managed_agent":
                 agent = details.get("runtime_principal_id")
@@ -454,6 +462,7 @@ class _Pass:
                     StorageScope(
                         target=target,
                         tool_name=str(tool_name) if tool_name else None,
+                        server_name=server_name,
                         managed_agent_id=str(agent) if agent else None,
                     ),
                     store,
@@ -469,6 +478,7 @@ class _Pass:
                     StorageScope(
                         target="tool.args",
                         tool_name=str(tool_name) if tool_name else None,
+                        server_name=server_name,
                         managed_agent_id=str(agent) if agent else None,
                     ),
                     store,
@@ -579,7 +589,10 @@ class _Pass:
                 result = self.outcome(
                     value,
                     StorageScope(
-                        target=target, tool_name=row.tool_name, managed_agent_id=agent
+                        target=target,
+                        tool_name=row.tool_name,
+                        server_name=row.server_name,
+                        managed_agent_id=agent,
                     ),
                     store,
                 )
@@ -595,7 +608,10 @@ class _Pass:
             edits, edited = self._edits(
                 row.argument_edits,
                 StorageScope(
-                    target="tool.args", tool_name=row.tool_name, managed_agent_id=agent
+                    target="tool.args",
+                    tool_name=row.tool_name,
+                    server_name=row.server_name,
+                    managed_agent_id=agent,
                 ),
                 store,
             )
@@ -824,7 +840,7 @@ def apply_to_stored_rows(
     run = _Pass(
         db,
         account_id=account_id,
-        config=backfill_config(block),
+        config=block,
         report=report,
         actor_user_id=actor_user_id,
         since=since,

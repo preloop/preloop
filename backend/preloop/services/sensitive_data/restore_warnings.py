@@ -39,9 +39,18 @@ def restore_warnings(
     if not config:
         return []
     routes = [(rule, route) for rule in config.rules for route in rule.restore_to or []]
-    if not routes:
+    entries = [*config.rules, *config.reference_only]
+    exceptions = [
+        (rule.id, route) for rule in entries for route in rule.scope.exclude_tools
+    ]
+    excluded = [
+        (rule.id, name) for rule in entries for name in rule.scope.exclude_servers
+    ]
+    if not (routes or exceptions or excluded):
         return []
-    names = {route.server for _, route in routes}
+    names = {route.server for _, route in [*routes, *exceptions]} | {
+        name for _, name in excluded
+    }
     servers = {
         server.id: server
         for server in crud_mcp_server.get_active_visible_by_account(
@@ -58,7 +67,26 @@ def restore_warnings(
                 tool, (row.input_schema, server.transport == "rest-api")
             )
 
-    warnings = []
+    from preloop.services.mcp_config_service import DEFAULT_TOOL_SERVER
+
+    known = {server.name for server in servers.values()} | {DEFAULT_TOOL_SERVER}
+    warnings = [
+        f"Rule {key!r}: unknown server exception {name!r}. Check the exact server name."
+        for key, name in excluded
+        if name not in known
+    ]
+    for key, exception in exceptions:
+        if exception.server == DEFAULT_TOOL_SERVER:
+            from preloop.api.endpoints.tools import BUILTIN_TOOLS
+
+            found = any(item["name"] == exception.tool for item in BUILTIN_TOOLS)
+        else:
+            found = exception.tool in tools.get(exception.server, {})
+        if not found:
+            warnings.append(
+                f"Rule {key!r}: unknown tool exception {exception.server!r} / "
+                f"{exception.tool!r}. Check the server and client-visible tool name."
+            )
     for rule, route in routes:
         inventory = tools.get(route.server, {})
         target = inventory.get(route.tool)

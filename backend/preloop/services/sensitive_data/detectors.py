@@ -542,8 +542,8 @@ _HONORIFIC_NAME_RE = re.compile(
 )
 _LABEL_NAME_RE = re.compile(
     rf"(?<!\w)(?:patient(?:\s+name)?|name|full\s+name|customer(?:\s+name)?|"
-    rf"employee(?:\s+name)?|contact(?:\s+name)?|applicant|insured)\s*[:=]\s*"
-    rf"({_NAME_TOKEN}(?:\s+{_NAME_TOKEN}){{0,3}})",
+    rf"employee(?:\s+name)?|contact(?:\s+name)?|applicant|insured)[ \t]*[:=]\s*(?!name[ \t]*:)"
+    rf"({_NAME_TOKEN}(?:[ \t]+{_NAME_TOKEN}){{0,3}})",
     re.IGNORECASE,
 )
 
@@ -803,11 +803,51 @@ def compile_mrn_pattern(identifier_pattern: str) -> Any:
         ) from exc
 
 
+_POLICY_SECTION = re.compile(
+    r"^[ \t]*(?:metadata|tools|mcp_servers|approval_workflows|tool_sets|"
+    r"custom_patterns|keyword_lists|classifiers|categories):[ \t]*(?:#.*)?$"
+)
+_NAME_FIELD = re.compile(r"^[ \t]*(?:-[ \t]+)?(name):[ \t]*([\w.-]+)[ \t]*(?:#.*)?$")
+
+
+def _identifier_offsets(text: str) -> set[int]:
+    """Recognize standalone YAML identifiers without dropping human labels."""
+    positions: set[int] = set()
+    section_indent: int | None = None
+    offset = 0
+    for line in text.splitlines(keepends=True):
+        content = line.rstrip("\r\n")
+        indent = len(content) - len(content.lstrip())
+        if _POLICY_SECTION.fullmatch(content):
+            section_indent = indent
+        elif content.strip() and not content.lstrip().startswith("#"):
+            if section_indent is not None and (
+                indent < section_indent
+                or (indent == section_indent and not content.lstrip().startswith("-"))
+            ):
+                section_indent = None
+            field = _NAME_FIELD.fullmatch(content)
+            if field:
+                value = field[2]
+                if (
+                    section_indent is not None
+                    or any(c in value for c in "_.")
+                    or any(c.isdigit() for c in value)
+                    or ("-" in value and value.islower())
+                ):
+                    positions.add(offset + field.start(1))
+        offset += len(line)
+    return positions
+
+
 def _detect_person_name(text: str, _config: DetectorConfig) -> Iterable[Match]:
     """Heuristic: honorific or label anchored. Low recall by design."""
     for found in _HONORIFIC_NAME_RE.finditer(text):
         yield Match("person_name", found.start(1), found.end(1), 0.5)
+    identifiers = _identifier_offsets(text) if "name:" in text else set()
     for found in _LABEL_NAME_RE.finditer(text):
+        if found.start() in identifiers:
+            continue
         yield Match("person_name", found.start(1), found.end(1), 0.5)
 
 

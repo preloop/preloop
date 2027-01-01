@@ -15,7 +15,7 @@ export interface RestoreDestination {
 }
 
 export type TypeAction = 'notify' | 'redact' | 'deny';
-export type ScopeMode = 'all' | 'agents' | 'targets';
+export type ScopeMode = 'all' | 'agents' | 'targets' | 'except';
 export type SensitiveTarget =
   'model.request' | 'model.response' | 'tool.args' | 'tool.result';
 export type ApproverView = 'redacted' | 'original_until_decided';
@@ -78,6 +78,8 @@ export interface KeywordListForm {
 }
 
 export interface Scope {
+  exclude_tools?: { server: string; tool: string }[];
+  exclude_servers?: string[];
   agents: string[];
   tools: string[];
   servers: string[];
@@ -139,6 +141,7 @@ export function emptyClassifier(): ClassifierForm {
 
 /** A data type a hand-written (non-console) rule already acts on. */
 export interface HandWrittenCoverage {
+  exceptions?: string;
   ruleId: string;
   action: string;
 }
@@ -178,18 +181,51 @@ function strings(value: unknown): string[] {
   return Array.isArray(value) ? value.map((item) => String(item)) : [];
 }
 
-function readScope(raw: unknown): Scope {
+export function readScope(raw: unknown): Scope {
   const scope = isObject(raw) ? raw : {};
   return {
     agents: strings(scope.agents),
     tools: strings(scope.tools),
     servers: strings(scope.servers),
+    ...(Array.isArray(scope.exclude_tools) && scope.exclude_tools.length
+      ? { exclude_tools: clone(scope.exclude_tools) }
+      : {}),
+    ...(strings(scope.exclude_servers).length
+      ? { exclude_servers: strings(scope.exclude_servers) }
+      : {}),
   };
 }
 
-function scopeMode(scope: Scope): ScopeMode {
-  if (scope.agents.length) return 'agents';
+export function hasExceptions(scope: Partial<Scope>): boolean {
+  return !!(scope.exclude_servers?.length || scope.exclude_tools?.length);
+}
+
+export function scopeLabel(scope: Partial<Scope>): string {
+  const limits = [
+    scope.tools?.join(', ') || 'All tools',
+    scope.servers?.length ? 'on ' + scope.servers.join(', ') : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+  const exceptions = [
+    ...(scope.exclude_tools || []).map(
+      (route) => route.tool + ' (' + route.server + ')'
+    ),
+    ...(scope.exclude_servers || []).map((server) => 'server ' + server),
+  ];
+  return [
+    limits || 'All tools',
+    exceptions.length ? 'except ' + exceptions.join(', ') : '',
+    scope.agents?.length ? 'for ' + scope.agents.join(', ') : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+}
+
+export function scopeMode(scope: Scope): ScopeMode {
   if (scope.tools.length || scope.servers.length) return 'targets';
+  if (hasExceptions(scope)) return 'except';
+  if (scope.agents.length) return 'agents';
   return 'all';
 }
 
@@ -253,7 +289,9 @@ export function blockToForm(block: unknown): SensitiveDataForm {
     if (String(rule.id ?? '').startsWith(CONSOLE_RULE_PREFIX)) continue;
     for (const type of strings(rule.types)) {
       if (type in form.handWritten) continue;
+      const scope = readScope(rule.scope);
       form.handWritten[type] = {
+        ...(hasExceptions(scope) ? { exceptions: scopeLabel(scope) } : {}),
         ruleId: String(rule.id ?? ''),
         action: String(rule.action ?? ''),
       };
@@ -360,8 +398,14 @@ function writeClassifier(target: Json, item: ClassifierForm) {
 
 function writeScope(target: Json, scope: Scope) {
   const out: Json = isObject(target.scope) ? { ...target.scope } : {};
-  for (const key of ['agents', 'tools', 'servers'] as const) {
-    if (scope[key].length) out[key] = [...scope[key]];
+  for (const key of [
+    'agents',
+    'tools',
+    'servers',
+    'exclude_tools',
+    'exclude_servers',
+  ] as const) {
+    if (scope[key]?.length) out[key] = [...scope[key]];
     else delete out[key];
   }
   if (Object.keys(out).length) target.scope = out;
@@ -369,17 +413,13 @@ function writeScope(target: Json, scope: Scope) {
 }
 
 function effectiveScope(form: SensitiveDataForm): Scope {
-  if (form.scopeMode === 'agents') {
-    return { agents: [...form.scope.agents], tools: [], servers: [] };
+  if (form.scopeMode === 'targets') return form.scope;
+  const scope: Scope = { agents: form.scope.agents, tools: [], servers: [] };
+  if (form.scopeMode === 'except') {
+    scope.exclude_tools = form.scope.exclude_tools;
+    scope.exclude_servers = form.scope.exclude_servers;
   }
-  if (form.scopeMode === 'targets') {
-    return {
-      agents: [],
-      tools: [...form.scope.tools],
-      servers: [...form.scope.servers],
-    };
-  }
-  return { agents: [], tools: [], servers: [] };
+  return scope;
 }
 
 /** Merge entries by name so fields the form does not show survive. */
@@ -448,6 +488,10 @@ export function formToBlock(
   ) as Json[];
   const kept = previousRules.filter((rule) => !isConsoleRule(rule));
   const scope = effectiveScope(form);
+  // A file can contain different scopes for each action. Preserve each one
+  // unless the editor actually changed the shared selection.
+  const priorScope = effectiveScope(blockToForm(original));
+  const scopeChanged = JSON.stringify(scope) !== JSON.stringify(priorScope);
   // A type a hand-written rule covers joins a console rule only if a console
   // rule already listed it: that keeps what is stored, and never adds a
   // second rule for the same type.
@@ -471,7 +515,8 @@ export function formToBlock(
     rule.on = [...form.on];
     rule.types = types;
     rule.action = action;
-    writeScope(rule, scope);
+    if (scopeChanged || !previousRules.some((item) => item.id === id))
+      writeScope(rule, scope);
     if (action === 'redact' && form.redactLive && canRedactLive(form.on)) {
       rule.redact_upstream = true;
     } else if (action !== 'redact' || rule.redact_upstream) {
@@ -643,7 +688,8 @@ export function formErrors(
     if (
       !entry.scope.tools.length &&
       !entry.scope.servers.length &&
-      !entry.scope.agents.length
+      !entry.scope.agents.length &&
+      !hasExceptions(entry.scope)
     ) {
       errors[`ref-${index}-scope`] =
         'Pick at least one tool, server or agent, otherwise every call is reference only.';
@@ -749,6 +795,8 @@ export function formErrors(
   if (Object.keys(form.types).length && !form.on.length) {
     errors.on = 'Pick at least one place to check.';
   }
+  if (form.scopeMode === 'except' && !hasExceptions(form.scope))
+    errors.scope = 'Choose a tool or server to exclude.';
   if (form.scopeMode === 'agents' && !form.scope.agents.length) {
     errors.scope = 'Pick at least one agent.';
   }
@@ -777,11 +825,16 @@ export function summarize(
   const whereText =
     where.length === ALL_TARGETS.length ? '' : ` in ${list(where)}`;
   let scopeText = '';
-  if (form.scopeMode === 'agents' && form.scope.agents.length) {
+  if (form.scope.agents.length) {
     scopeText = ` for ${list(form.scope.agents.map((id) => labels[id] ?? id))}`;
-  } else if (form.scopeMode === 'targets') {
+  }
+  if (form.scopeMode === 'targets') {
     const names = [...form.scope.tools, ...form.scope.servers];
-    if (names.length) scopeText = ` on ${list(names)}`;
+    if (names.length) scopeText += ` on ${list(names)}`;
+  }
+  if (hasExceptions(effectiveScope(form))) {
+    sentences.push(scopeLabel(effectiveScope(form)) + '.');
+    scopeText = '';
   }
   const name = (type: string) => labels[type] ?? type.replace(/_/g, ' ');
   for (const action of ACTION_ORDER) {
@@ -840,6 +893,8 @@ export function summarize(
       ...entry.scope.servers,
       ...entry.scope.agents.map((id) => labels[id] ?? id),
     ];
+    if (hasExceptions(entry.scope))
+      targets.splice(0, targets.length, scopeLabel(entry.scope));
     if (!targets.length) continue;
     const fields = entry.keepFields
       .map((field) => {

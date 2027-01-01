@@ -1,5 +1,6 @@
 """Review evidence for the affected callers, rules and approval routes."""
 
+import re
 from collections import defaultdict
 from typing import Any
 
@@ -296,6 +297,8 @@ def scoped_effect(
         recipient=who,
         cadence=frequency if asking else "",
         condition=change.condition_expression or "true",
+        description=change.description,
+        when=condition_words(condition) if condition != "true" else None,
         risk=_overall_risk(risks),
         groups=[
             dict(server=server, before=old, after=new, tools=tools)
@@ -409,11 +412,43 @@ def tool_outcome(
     return "Allow", "Allowed by default", None
 
 
+def condition_words(expression: str) -> str:
+    """Explain only recognized complete predicates. Leave arbitrary CEL opaque."""
+    from preloop.services.policy_references import describe_condition
+
+    text = expression.strip()
+    if re.fullmatch(
+        r"args\.\w+\s*(?:==|!=|>=?|<=?)\s*(?:-?\d+(?:\.\d+)?|true|false)", text
+    ):
+        return describe_condition(text)
+    # This CEL shape tests substrings anywhere, not a parsed project argument.
+    prefix = r'args.command.matches("^\\s*(call\\s+)?'
+    suffix = r'\\b")'
+    head, sep, tail = text.partition("&&")
+    if sep and head.strip().startswith(prefix) and head.strip().endswith(suffix):
+        command = head.strip()[len(prefix) : -len(suffix)]
+        values = tail.strip()
+        if (
+            re.fullmatch(r"[a-zA-Z0-9_-]+", command)
+            and values.startswith("(")
+            and values.endswith(")")
+        ):
+            parts = values[1:-1].split("||")
+            literal = re.compile(r'args\.command\.contains\("([\w.-]+)"\)')
+            if all(literal.fullmatch(part.strip()) for part in parts):
+                return (
+                    f"when the command starts with {command} or call {command} "
+                    f"and contains any of the {len(parts)} listed strings"
+                )
+    return "when the condition matches"
+
+
 def tool_effect(live: PolicyDocument, patch: PolicyDocument) -> Json:
     """Group account-level changes separately from caller-specific reviews."""
     prior = {(t.source, t.name): t for t in live.tools or []}
     groups: dict[tuple[str, str, str], list[str]] = defaultdict(list)
     actions, routes, risks = set(), set(), set()
+    branches = []
     ranks = {"Allow": 0, "Ask": 1, "Deny": 2}
     default_route = next(
         (w.name for w in live.approval_workflows or [] if w.is_default), None
@@ -432,9 +467,56 @@ def tool_effect(live: PolicyDocument, patch: PolicyDocument) -> Json:
         server = {"agent": "Native tools", "builtin": "Preloop"}.get(
             tool.source, tool.source
         )
-        groups[server, old, new].append(tool.upstream_name or tool.name)
+        name = tool.upstream_name or tool.name
+        if decision == "Conditional":
+            enabled = [rule for rule in tool.conditions or [] if rule.enabled]
+            first = enabled[0]
+            # A tool route supplies a destination for an Ask rule. With
+            # no matching rule the account default governs the call.
+            fallback = tool.model_copy(
+                update={
+                    "conditions": enabled[1:],
+                    "approval_workflow": tool.approval_workflow
+                    if len(enabled) > 1
+                    else None,
+                }
+            )
+            other, otherwise, other_approval = tool_outcome(
+                fallback, live.defaults, default_route
+            )
+            if (
+                len(enabled) == 1
+                and tool.source not in ("builtin", "agent")
+                and (
+                    live.defaults is None
+                    or live.defaults.require_approval_for_new_tools
+                )
+            ):
+                other, otherwise, other_approval = "Unknown", "Impact unknown", None
+            action = DECISION.get(first.action, "Unknown")
+            branches.append(
+                dict(
+                    server=server,
+                    tool=name,
+                    before=old,
+                    action=action,
+                    description=first.description or tool.description,
+                    condition=first.expression,
+                    when=condition_words(first.expression),
+                    otherwise=otherwise,
+                    other_route=other_approval[0] if other_approval else None,
+                )
+            )
+            risks.add(_risk(ranks.get(before), ranks.get(action), False))
+            risks.add(
+                _risk(
+                    ranks.get(before), ranks.get(other), old_approval != other_approval
+                )
+            )
+        groups[server, old, new].append(name)
     return dict(
         caller="All callers",
+        **({"branches": branches} if branches else {}),
         decision=next(iter(actions)) if len(actions) == 1 else "Mixed",
         recipient=", ".join(sorted(routes)),
         cadence="",

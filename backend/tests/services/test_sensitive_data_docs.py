@@ -26,7 +26,7 @@ def documented_policies() -> list[dict]:
 
 def test_every_guide_yaml_snippet_is_a_complete_policy() -> None:
     examples = documented_policies()
-    assert len(examples) == 3
+    assert len(examples) == 4
     for example in examples:
         policy = PolicyDocument.model_validate(example)
         assert policy.sensitive_data
@@ -34,11 +34,20 @@ def test_every_guide_yaml_snippet_is_a_complete_policy() -> None:
         if policy.metadata.name == "Private delivery":
             destinations = policy.sensitive_data.rules[0].restore_to
             assert destinations and destinations[0].arguments == ["to[]", "cc[]"]
+        elif policy.metadata.name == "Tool exceptions":
+            scope = policy.sensitive_data.rules[0].scope
+            assert not scope.matches(tool_name="send-email", server_name="mail")
+            assert scope.matches(tool_name="send-email", server_name="support")
         else:
             assert policy.sensitive_data.reference_only
     assert examples == [
         yaml.safe_load((EXAMPLES / name).read_text())
-        for name in ["private-delivery.yaml", "patient-records.yaml", "payments.yaml"]
+        for name in [
+            "private-delivery.yaml",
+            "tool-exceptions.yaml",
+            "patient-records.yaml",
+            "payments.yaml",
+        ]
     ]
 
 

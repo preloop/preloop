@@ -8,6 +8,8 @@
  * through the same diff and import path as the YAML editor so versioning and
  * audit are unchanged.
  */
+import './sensitive-scope';
+import type { ScopeRoute } from './sensitive-scope';
 import { runsOnThisInstallation } from '../utils/run-location';
 import { LitElement, css, html, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
@@ -48,6 +50,7 @@ import {
   type ApproverView,
   type ClassifierForm,
   type ScopeMode,
+  type Scope,
   type SensitiveDataForm,
   type SensitiveTarget,
   type TypeAction,
@@ -83,6 +86,7 @@ export class SensitiveDataPanel extends LitElement {
   @property({ type: Boolean }) testOnly = false;
   @property({ type: String }) policyYaml = '';
   @property({ type: Array }) agents: AgentOption[] = [];
+  @property({ attribute: false }) routes: ScopeRoute[] = [];
   @property({ type: Array }) tools: string[] = [];
   @property({ type: Array }) servers: string[] = [];
   @property({ type: Boolean }) saving = false;
@@ -793,7 +797,9 @@ export class SensitiveDataPanel extends LitElement {
                 }
                 by the rule
                 <code>${handWritten.ruleId || 'without an id'}</code> in the
-                policy file. Edit that rule there.</span
+                policy file.
+                ${handWritten.exceptions ? handWritten.exceptions + '. ' : nothing}Edit
+                that rule there.</span
               >`
             : html`<span></span>`
       }
@@ -935,122 +941,34 @@ export class SensitiveDataPanel extends LitElement {
     </section>`;
   }
 
-  private _multiSelect(
-    label: string,
-    options: { value: string; label: string }[],
-    selected: string[],
-    onChange: (values: string[]) => void
+  private _scopePicker(
+    scope: Scope,
+    mode: ScopeMode | undefined,
+    update: (scope: Scope, mode: ScopeMode) => void
   ) {
-    return html`<label class="stack"
-      >${label}
-      <select
-        multiple
-        aria-label=${label}
-        @change=${(e: Event) =>
-          onChange(
-            Array.from((e.target as HTMLSelectElement).selectedOptions).map(
-              (option) => option.value
-            )
-          )}
-      >
-        ${[
-          ...options,
-          ...selected
-            .filter((value) => !options.some((o) => o.value === value))
-            .map((value) => ({ value, label: value })),
-        ].map(
-          (option) =>
-            html`<option
-              .value=${option.value}
-              ?selected=${selected.includes(option.value)}
-            >
-              ${option.label}
-            </option>`
-        )}
-      </select></label
-    >`;
-  }
-
-  private get _agentOptions() {
-    return this.agents.map((agent) => ({ value: agent.id, label: agent.name }));
-  }
-
-  private get _toolOptions() {
-    return this.tools.map((tool) => ({ value: tool, label: tool }));
-  }
-
-  private get _serverOptions() {
-    return this.servers.map((server) => ({ value: server, label: server }));
+    return html`<sensitive-scope
+      .scope=${scope}
+      .mode=${mode}
+      .agents=${this.agents}
+      .routes=${this.routes}
+      .tools=${this.tools}
+      .servers=${this.servers}
+      .changeScope=${update}
+    ></sensitive-scope>`;
   }
 
   private _renderWhere(errors: Record<string, string>) {
-    const modes: [ScopeMode, string][] = [
-      ['all', 'All agents'],
-      ['agents', 'Selected agents'],
-      ['targets', 'Selected tools or servers'],
-    ];
     return html`<section aria-labelledby="sd-where">
       <h3 id="sd-where">Where</h3>
-      <fieldset class="inline">
-        <legend>Apply to</legend>
-        ${modes.map(
-          ([value, label]) =>
-            html`<label
-              ><input
-                type="radio"
-                name="scope-mode"
-                .value=${value}
-                .checked=${this._form.scopeMode === value}
-                @change=${() =>
-                  this._update((form) => {
-                    form.scopeMode = value;
-                  })}
-              />
-              ${label}</label
-            >`
-        )}
-      </fieldset>
-      ${
-        this._form.scopeMode === 'agents'
-          ? this._multiSelect(
-              'Agents',
-              this._agentOptions,
-              this._form.scope.agents,
-              (values) =>
-                this._update((form) => {
-                  form.scope.agents = values;
-                })
-            )
-          : nothing
-      }
-      ${
-        this._form.scopeMode === 'targets'
-          ? html`<div class="inline">
-                ${this._multiSelect(
-                  'Tools',
-                  this._toolOptions,
-                  this._form.scope.tools,
-                  (values) =>
-                    this._update((form) => {
-                      form.scope.tools = values;
-                    })
-                )}
-                ${this._multiSelect(
-                  'MCP servers',
-                  this._serverOptions,
-                  this._form.scope.servers,
-                  (values) =>
-                    this._update((form) => {
-                      form.scope.servers = values;
-                    })
-                )}
-              </div>
-              <p class="hint">
-                Tool and server choices narrow tool inputs and results. Prompts
-                and model replies are checked for every agent.
-              </p>`
-          : nothing
-      }
+      ${this._scopePicker(
+        this._form.scope,
+        this._form.scopeMode,
+        (scope, mode) =>
+          this._update((form) => {
+            form.scope = scope;
+            form.scopeMode = mode;
+          })
+      )}
       ${
         errors.scope
           ? html`<p class="error" role="alert">${errors.scope}</p>`
@@ -1146,35 +1064,11 @@ export class SensitiveDataPanel extends LitElement {
           ? html`<span class="error">${errors[`ref-${index}-id`]}</span>`
           : nothing
       }
-      <div class="inline">
-        ${this._multiSelect(
-          'Tools',
-          this._toolOptions,
-          entry.scope.tools,
-          (v) =>
-            set((item) => {
-              item.scope.tools = v;
-            })
-        )}
-        ${this._multiSelect(
-          'MCP servers',
-          this._serverOptions,
-          entry.scope.servers,
-          (v) =>
-            set((item) => {
-              item.scope.servers = v;
-            })
-        )}
-        ${this._multiSelect(
-          'Agents',
-          this._agentOptions,
-          entry.scope.agents,
-          (v) =>
-            set((item) => {
-              item.scope.agents = v;
-            })
-        )}
-      </div>
+      ${this._scopePicker(entry.scope, undefined, (scope) =>
+        set((item) => {
+          item.scope = scope;
+        })
+      )}
       ${
         errors[`ref-${index}-scope`]
           ? html`<span class="error">${errors[`ref-${index}-scope`]}</span>`

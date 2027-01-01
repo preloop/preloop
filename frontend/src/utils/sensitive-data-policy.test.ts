@@ -51,7 +51,7 @@ describe('sensitive-data-policy', () => {
     form.keywords = [{ name: 'codenames', terms: [' Bluebird', 'Nightjar '] }];
     form.scopeMode = 'targets';
     form.scope = {
-      agents: ['ignored'],
+      agents: ['agent-1'],
       tools: ['get_patient_record'],
       servers: [],
     };
@@ -76,7 +76,7 @@ describe('sensitive-data-policy', () => {
           on: ['tool.args'],
           types: ['national_id'],
           action: 'notify',
-          scope: { tools: ['get_patient_record'] },
+          scope: { agents: ['agent-1'], tools: ['get_patient_record'] },
         },
       ],
       reference_only: [
@@ -469,5 +469,48 @@ describe('scannedTypes', () => {
       ],
     });
     expect(scannedTypes(form).sort()).to.deep.equal(['email', 'iban']);
+  });
+});
+
+describe('Exact tool exceptions', () => {
+  it('keeps distinct scopes on unrelated edits', () => {
+    const original = {
+      rules: [
+        {
+          id: 'console-deny',
+          types: ['iban'],
+          on: ['tool.args'],
+          action: 'deny',
+        },
+        {
+          id: 'console-redact',
+          types: ['email'],
+          on: ['tool.args'],
+          action: 'redact',
+          scope: { exclude_servers: ['Mail'] },
+        },
+      ],
+    };
+    const form = blockToForm(original);
+    form.locales = ['de'];
+    expect(formToBlock(form, original)?.rules).to.eql(original.rules);
+  });
+  it('round trips the form and YAML without expanding inventory', () => {
+    const form = emptyForm();
+    form.types.email = 'redact';
+    form.scopeMode = 'except';
+    expect(formErrors(form).scope).to.exist;
+    form.scope.exclude_tools = [{ server: 'Mail', tool: 'send-email' }];
+    const block = formToBlock(form, undefined);
+    const loaded = blockToForm(
+      readSensitiveData(withSensitiveData("version: '1.0'\n", block))
+    );
+    expect(loaded.scopeMode).to.equal('except');
+    expect(loaded.scope.exclude_tools).to.eql(form.scope.exclude_tools);
+    expect(summarize(loaded)).to.contain('All tools except send-email');
+    loaded.scopeMode = 'all';
+    expect(JSON.stringify(formToBlock(loaded, block))).not.to.contain(
+      'exclude_tools'
+    );
   });
 });

@@ -62,12 +62,24 @@ async function load(
   const preview: PolicyPreview = { count: pending.length, partial };
   if (pending.length)
     preview.proposals = pending.map(
-      ({ id, status, expires_at, proposer_name, effect }) => ({
+      ({
         id,
         status,
         expires_at,
         proposer_name,
         effect,
+        submitted_at,
+        simulation,
+        summary,
+      }) => ({
+        id,
+        status,
+        expires_at,
+        proposer_name,
+        effect,
+        submitted_at,
+        simulation,
+        summary,
       })
     );
   for (const row of pending) {
