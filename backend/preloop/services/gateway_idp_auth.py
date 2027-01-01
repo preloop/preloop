@@ -295,6 +295,19 @@ async def guarded_fetch_json(
     """
     origin_host = (urlparse(url).hostname or "").lower()
     current = url
+    verify = _tls_verify()
+    if transport is None and resolver is _system_resolve:
+        from preloop.services.event_webhooks.targets import outbound_targets_guarded
+        from preloop.services.event_webhooks.transport import OutboundTransport
+
+        # guard_url names the problem. The transport connects to the address it
+        # checked itself, so a second DNS answer cannot lead somewhere else.
+        # A provider's private-issuer flag does not reach past the setting for the
+        # whole backend: there the operator lists the network.
+        if not allow_private or outbound_targets_guarded():
+            transport = OutboundTransport(
+                always=not allow_private, verify=verify, trust_env=False
+            )
     try:
         async with httpx.AsyncClient(
             timeout=FETCH_TIMEOUT_SECONDS,
@@ -303,7 +316,7 @@ async def guarded_fetch_json(
             # No proxy or CA from the environment: a proxy would bypass the
             # address guard. A private CA comes only from the setting.
             trust_env=False,
-            verify=_tls_verify(),
+            verify=verify,
         ) as client:
             for _ in range(MAX_REDIRECTS + 1):
                 await asyncio.to_thread(

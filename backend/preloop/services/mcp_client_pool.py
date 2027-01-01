@@ -22,6 +22,8 @@ from mcp.client.streamable_http import streamable_http_client
 from mcp.types.version import MODERN_PROTOCOL_VERSIONS
 from pydantic import ValidationError
 
+from preloop.services.event_webhooks.targets import INTERNAL_ADDRESS_MESSAGE
+from preloop.services.event_webhooks.transport import OutboundBlockedError
 from preloop.services.mcp_httpx_client import (
     MCPResponsePolicy,
     create_streamable_mcp_http_client,
@@ -118,6 +120,8 @@ class MCPDiscoveryUnavailableError(ConnectionError):
 def describe_mcp_connection_error(exc: BaseException) -> str:
     """Explain the failure without exposing request URLs, headers or credentials."""
     cause = _unwrap_exception_group(exc)
+    if isinstance(cause, OutboundBlockedError):
+        return INTERNAL_ADDRESS_MESSAGE
     from preloop.services.upstream_mcp_oauth import OAuthError
     from preloop.models.crud.upstream_mcp_oauth import OAuthContextError
     from preloop.services.rest_api.errors import RestApiError, RestApiUnreachableError
@@ -304,6 +308,8 @@ class MCPReadOnlyCallError(ConnectionError):
 
 def _lost_response(error: BaseException) -> bool:
     """Identify transport failures without retrying a provider's tool refusal."""
+    if isinstance(error, OutboundBlockedError):
+        return False
     if isinstance(error, MCPError):
         return error.code in {types.CONNECTION_CLOSED, types.REQUEST_TIMEOUT} or (
             error.code == types.INVALID_REQUEST
@@ -376,6 +382,8 @@ def is_mcp_unavailable_error(exc: BaseException) -> bool:
     merely mention "connection" or "unavailable" are not misclassified.
     """
     exc = _unwrap_exception_group(exc)
+    if isinstance(exc, OutboundBlockedError) or str(exc) == INTERNAL_ADDRESS_MESSAGE:
+        return False  # Trying again cannot help: the address is refused.
     if isinstance(exc, (ConnectionError, TimeoutError, asyncio.TimeoutError)):
         return True
     if isinstance(exc, (httpx.TransportError, legacy_httpx.TransportError)):

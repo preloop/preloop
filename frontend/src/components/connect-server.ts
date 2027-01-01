@@ -40,6 +40,7 @@ import {
 import { showToast } from './confirm-dialog';
 import { FormDraft } from '../controllers/form-draft';
 import { plainAddress } from '../services/form-drafts';
+import { INTERNAL_ADDRESS, withGuideLink } from '../utils/internal-address';
 import { failureText, NOT_REACHED } from '../utils/save-failure';
 import { MCPServerForm, normalizeToolPrefix } from './mcp-server-form';
 import {
@@ -663,10 +664,14 @@ export class ConnectServer extends MCPServerForm {
         'This name or prefix is in use. Go back and choose a different one.'
       );
     if ([401, 403].includes(response.status)) return stop(access);
-    if (response.status === 422)
+    if (response.status === 422) {
+      const { detail } = await response.json().catch(() => ({}));
       return refuse(
-        'The server settings were refused. Go back and check them again.'
+        detail?.code === INTERNAL_ADDRESS && typeof detail.message === 'string'
+          ? detail.message
+          : 'The server settings were refused. Go back and check them again.'
       );
+    }
     if (response.status !== 201) return stop();
 
     const saved: Receipt | undefined = await response
@@ -1243,7 +1248,7 @@ export class ConnectServer extends MCPServerForm {
               <p role="status">
                 ${this.saved?.status === 'unknown' ? 'Server status unavailable.' : this.scanFailure ? 'Server saved, but the scan failed.' : 'Server saved, discovery unverified.'}
               </p>
-              ${this.scanFailure ? html`<p class="reason">${this.scanFailure}</p>` : nothing}
+              ${this.scanFailure ? html`<p class="reason">${withGuideLink(this.scanFailure)}</p>` : nothing}
               ${!this.scanAllowed && this.saved?.status !== 'unknown' ? html`<p>Ask an account admin to check discovery.</p>` : nothing}
             `
       }
@@ -1334,7 +1339,7 @@ export class ConnectServer extends MCPServerForm {
         ${this.savedConnection(this.step === 3 ? this.saved : (this.refreshed ?? this.server))}
         ${choosing ? this._renderCatalog() : this.step === 0 ? this.serverFields() : this.step === 1 ? this.signin() : this.step === 2 ? this.impactReview() : this.receipt()}
       </div>
-      ${this.errorMessage ? html`<p role="alert">${this.errorMessage}</p>` : nothing}
+      ${this.errorMessage ? html`<p role="alert">${withGuideLink(this.errorMessage)}</p>` : nothing}
       ${this.step === 0 ? this.privateNotice() : nothing}
       <p role="status" ?hidden=${!this.progress && !this.askedNotice}>
         ${this.progress || this.askedNotice}

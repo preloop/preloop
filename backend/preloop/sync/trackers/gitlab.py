@@ -50,6 +50,7 @@ from preloop.schemas.tracker_models import (
     ProjectMetadata,
     TrackerConnection,
 )
+from preloop.services.outbound import guard_session
 
 
 class GitLabApprovalIndependenceError(TrackerPermissionError):
@@ -195,6 +196,7 @@ class GitLabTracker(BaseTracker):
             if probe_timeout() is not None:
                 bounded["timeout"] = probe_timeout()
             self.gl = gitlab.Gitlab(self.url, private_token=api_key, **bounded)
+            guard_session(self.gl.session)
             if authenticate:
                 self.gl.auth()
         except gitlab.exceptions.GitlabAuthenticationError as e:

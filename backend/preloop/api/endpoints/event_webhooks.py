@@ -70,7 +70,11 @@ from preloop.services.event_webhooks.signing import (
     generate_secret,
     secret_hint,
 )
-from preloop.services.event_webhooks.targets import blocked_target_reason
+from preloop.services.event_webhooks.targets import (
+    INTERNAL_TARGET_MESSAGE,
+    blocked_target_reason,
+    is_internal_target,
+)
 from preloop.utils.encryption import encrypt_value
 from preloop.utils.permissions import ensure_permission_in_oss, require_permission
 
@@ -188,6 +192,10 @@ def _get_owned(db: Session, account_id, endpoint_id: UUID) -> models.WebhookEndp
 def _reject_blocked_target(url: str) -> None:
     """Refuse an internal target when the deployment blocks them."""
     reason = blocked_target_reason(url)
+    if is_internal_target(url):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=INTERNAL_TARGET_MESSAGE
+        )
     if reason:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,

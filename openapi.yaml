@@ -16493,9 +16493,13 @@ paths:
       - MCP Servers
       summary: Create Mcp Server
       description: "Create a new external MCP server configuration.\n\nArgs:\n   \
-        \ server_data: MCP server configuration data\n    current_user: Current authenticated\
-        \ user\n    db: Database session\n\nReturns:\n    Created MCP server\n\nRaises:\n\
-        \    HTTPException: If creation fails or validation fails"
+        \ server_data: MCP server configuration data\n    reviewed: Recheck the name\
+        \ and prefix under a lock.\n    refuse_internal: Answer 422 for an internal\
+        \ address the operator blocks.\n        Without it the server is saved with\
+        \ that error, so an import of\n        several servers can go on.\n    current_user:\
+        \ Current authenticated user\n    db: Database session\n\nReturns:\n    Created\
+        \ MCP server\n\nRaises:\n    HTTPException: If creation fails or validation\
+        \ fails"
       operationId: create_mcp_server_api_v1_mcp_servers_post
       security:
       - bearerAuth: []
@@ -16507,6 +16511,13 @@ paths:
           type: boolean
           default: false
           title: Reviewed
+      - name: refuse_internal
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Refuse Internal
       requestBody:
         required: true
         content:

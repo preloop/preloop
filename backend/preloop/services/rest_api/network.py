@@ -16,6 +16,10 @@ from urllib.parse import urljoin, urlsplit
 import httpx
 
 from preloop.config import settings
+from preloop.services.event_webhooks.targets import (
+    embedded_ipv4,
+    is_cloud_metadata,
+)
 from preloop.services.rest_api.errors import RestApiError, RestApiUnreachableError
 from preloop.services.rest_api.openapi import MAX_DOCUMENT_BYTES
 
@@ -27,25 +31,6 @@ IPNetwork = ipaddress.IPv4Network | ipaddress.IPv6Network
 #: Request extension with a query that must not be logged. The transport adds it
 #: below the client, where logging and error reporting record the address.
 PRIVATE_QUERY = "preloop_private_query"
-
-#: Ranges in which cloud providers run metadata, credential and platform services
-#: outside the link-local range. The whole range is closed, because a provider may
-#: add services next to the known one.
-_METADATA = tuple(
-    ipaddress.ip_network(network)
-    for network in (
-        "100.100.100.0/24",  # Alibaba Cloud
-        "168.63.129.16/32",  # Azure
-        "192.0.0.0/24",  # Oracle Cloud, in a block reserved for protocols
-        "fd00:42::/64",  # Scaleway
-        "fd00:100::100:0/112",  # Alibaba Cloud
-        "fd00:a9fe::/32",  # Akamai
-        "fd00:c1::/64",  # Oracle Cloud
-        "fd00:ec2::/32",  # AWS, including EKS credentials
-        "fd20:ce::/64",  # Google Cloud
-    )
-)
-_NAT64 = ipaddress.ip_network("64:ff9b::/96")
 
 #: A document address may redirect, for example to a versioned file.
 _MAX_REDIRECTS = 3
@@ -136,39 +121,14 @@ def _literal(host: str) -> IPAddress | None:
         return None
 
 
-def _is_metadata(address: IPAddress) -> bool:
-    """Whether a cloud provider may answer here with credentials of the machine.
-
-    Providers often repeat 169.254 (a9fe) in a private IPv6 address, so every
-    such address counts, also of a provider that is not listed.
-    """
-    if any(address in network for network in _METADATA):
-        return True
-    return (
-        isinstance(address, ipaddress.IPv6Address)
-        and address.is_private
-        and "a9fe" in address.exploded.split(":")
-    )
-
-
 def _check_address(address: IPAddress, scheme: str, networks: list[IPNetwork]) -> None:
     """Refuse an address outside the public internet and the opened ranges."""
-    if isinstance(address, ipaddress.IPv6Address):
-        # The IPv4 address a translated IPv6 address leads to.
-        address = (
-            address.ipv4_mapped
-            or address.sixtofour
-            or (
-                ipaddress.IPv4Address(int(address) & 0xFFFFFFFF)
-                if address in _NAT64
-                else address
-            )
-        )
+    address = embedded_ipv4(address)
     if (
         address.is_link_local
         or address.is_multicast
         or address.is_unspecified
-        or _is_metadata(address)
+        or is_cloud_metadata(address)
         # ::1 is in a reserved range. It is private, like 127.0.0.1.
         or (address.is_reserved and not address.is_loopback)
     ):

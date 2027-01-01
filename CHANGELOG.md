@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Operators can keep the backend away from internal addresses.**
+  `OUTBOUND_BLOCK_PRIVATE_TARGETS` (Helm `outbound.blockPrivateTargets`) covers
+  every address that a member can choose: tool servers, model endpoints,
+  trackers, identity providers, git remotes and webhooks. The check runs when
+  the connection is made. `OUTBOUND_ALLOWED_CIDRS` names networks that stay
+  reachable. Off by default; turn it on if people you do not know can sign up.
+  See [Keep Preloop away from internal addresses](docs/operations/outbound-addresses.md).
+
 ### Changed
 
 - After an MCP approval or decline, Preloop can prompt the idle Codex or

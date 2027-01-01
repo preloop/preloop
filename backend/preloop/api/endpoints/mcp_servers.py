@@ -16,7 +16,7 @@ from typing import Any, Dict, List, Literal, Optional
 from urllib.parse import urlencode
 from uuid import UUID
 
-from anyio import from_thread
+from anyio import from_thread, to_thread
 from fastapi import (
     APIRouter,
     Depends,
@@ -53,6 +53,10 @@ from preloop.models.crud.upstream_mcp_oauth import (
     digest,
 )
 from preloop.route_fields import RouteFields, tool_output
+from preloop.services.event_webhooks.targets import (
+    INTERNAL_ADDRESS_MESSAGE,
+    is_internal_target,
+)
 from preloop.services.upstream_mcp_oauth import (
     CLIENT_REJECTION_ERRORS,
     OAuthClientRejectedError,
@@ -189,6 +193,7 @@ def create_reviewed_mcp_server(
 def create_mcp_server(
     server_data: MCPServerCreate,
     reviewed: bool = False,
+    refuse_internal: bool = False,
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
 ) -> MCPServerResponse:
@@ -196,6 +201,10 @@ def create_mcp_server(
 
     Args:
         server_data: MCP server configuration data
+        reviewed: Recheck the name and prefix under a lock.
+        refuse_internal: Answer 422 for an internal address the operator blocks.
+            Without it the server is saved with that error, so an import of
+            several servers can go on.
         current_user: Current authenticated user
         db: Database session
 
@@ -205,11 +214,34 @@ def create_mcp_server(
     Raises:
         HTTPException: If creation fails or validation fails
     """
-    return _create_mcp_server(server_data, current_user, db, reviewed=reviewed)
+    return _create_mcp_server(
+        server_data,
+        current_user,
+        db,
+        reviewed=reviewed,
+        refuse_internal=refuse_internal,
+    )
+
+
+def _refuse_internal_address(url: str) -> None:
+    """Refuse an address the operator blocks, before anything is sent or saved.
+
+    Raises:
+        HTTPException: 422 with a code, so a console can add the guide link.
+    """
+    if is_internal_target(url):
+        raise HTTPException(
+            422, {"code": "internal_address", "message": INTERNAL_ADDRESS_MESSAGE}
+        )
 
 
 def _create_mcp_server(
-    server_data: MCPServerCreate, current_user: User, db: Session, *, reviewed: bool
+    server_data: MCPServerCreate,
+    current_user: User,
+    db: Session,
+    *,
+    reviewed: bool,
+    refuse_internal: bool = False,
 ) -> MCPServerResponse:
     """Check local constraints before sending credentials, then recheck under lock."""
     ensure_permission_in_oss(db, current_user, "create_mcp_servers")
@@ -248,11 +280,17 @@ def _create_mcp_server(
             detail=f"MCP server with name '{server_data.name}' already exists",
         )
 
+    if reviewed or refuse_internal:
+        _refuse_internal_address(server_data.url)
+
     # Redaction markers carry no secret on create; drop them.
     auth_config = merge_auth_config(server_data.auth_config, None)
 
     validation_error = None
-    if server_data.auth_type == "oauth":
+    if is_internal_target(server_data.url):
+        # A client that imports a list of servers goes on with the next one.
+        validation_error = INTERNAL_ADDRESS_MESSAGE
+    elif server_data.auth_type == "oauth":
         logger.info(
             "Skipping connection validation for OAuth MCP server until credentials are available"
         )
@@ -1240,6 +1278,7 @@ def check_server(
 
 async def _check_sign_in(url: str, impact: dict[str, Any]) -> dict[str, Any]:
     """Use the same address validation and sign-in discovery on create and edit."""
+    await to_thread.run_sync(_refuse_internal_address, url)
     http = OAuthHTTP()
     try:
         response = await http.get(url, probe=True)
@@ -1730,6 +1769,8 @@ def update_mcp_server(
             raise HTTPException(
                 409, "Server settings or assignments changed. Check the server again."
             )
+    if update_data.get("url") and update_data["url"] != server.url:
+        _refuse_internal_address(update_data["url"])
     revision = update_data.pop("expected_grant_revision", None)
     # Older forms echo the header even on a rename. Without a revision,
     # a changed echo is ambiguous. Keep targeted header-only edits available.

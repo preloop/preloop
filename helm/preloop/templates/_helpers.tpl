@@ -218,6 +218,24 @@ while a value is unset.
 {{- end }}
 
 {{/*
+Which addresses the backend may connect to on behalf of an account member. Every
+workload that runs the backend needs the same answer: a worker without it would
+still contact an address that the API refuses. Nothing is rendered by default.
+*/}}
+{{- define "preloop.outboundEnv" -}}
+{{- with .Values.outbound }}
+{{- if .blockPrivateTargets }}
+- name: OUTBOUND_BLOCK_PRIVATE_TARGETS
+  value: "true"
+{{- end }}
+{{- with .allowedCidrs }}
+- name: OUTBOUND_ALLOWED_CIDRS
+  value: {{ . | quote }}
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{/*
 Shared OTLP env for API and gateway (one values schema).
 */}}
 {{- define "preloop.otlpEnv" -}}

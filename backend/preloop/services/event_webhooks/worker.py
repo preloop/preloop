@@ -50,6 +50,7 @@ from preloop.services.event_webhooks.signing import (
     USER_AGENT,
     signature_header,
 )
+from preloop.services.event_webhooks.targets import webhook_targets_guarded
 from preloop.services.event_webhooks.transport import WebhookTransport
 from preloop.utils.encryption import decrypt_value
 
@@ -642,10 +643,8 @@ async def run_once(db_factory=_open_worker_session) -> int:
         async with httpx.AsyncClient(
             timeout=settings.webhook_delivery_timeout_seconds,
             follow_redirects=False,
-            transport=(
-                WebhookTransport() if settings.webhook_block_private_targets else None
-            ),
-            trust_env=not settings.webhook_block_private_targets,
+            transport=(WebhookTransport() if webhook_targets_guarded() else None),
+            trust_env=not webhook_targets_guarded(),
         ) as client:
             results = await asyncio.gather(*(_send(item, client) for item in prepared))
         outcomes = [outcome for outcome in results if outcome is not None]

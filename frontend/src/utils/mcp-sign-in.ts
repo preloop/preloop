@@ -1,3 +1,4 @@
+import { INTERNAL_ADDRESS_MESSAGE } from './internal-address';
 import type { LitElement } from 'lit';
 import {
   ApiError,
@@ -59,6 +60,7 @@ export function incompleteSignIn(server?: MCPServer | null): string | null {
 export function serverProblem(server: MCPServer): string | null {
   if (server.auth_type !== 'oauth') return server.last_error || null;
   if (server.status !== 'error') return null;
+  if (server.last_error === INTERNAL_ADDRESS_MESSAGE) return server.last_error;
   return (
     incompleteSignIn(server) ||
     'Scan failed. Check the server and refresh its tools.'

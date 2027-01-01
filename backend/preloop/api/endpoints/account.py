@@ -251,6 +251,7 @@ from preloop.services.session_reader import require_active_member
 from preloop.services.policy.defaults import POLICY_DEFAULTS_META_KEY, parse_defaults
 from preloop.services.model_access import agent_model_access
 from preloop.services.model_policy_audit import audit_model_policy_change
+from preloop.services.outbound import model_call
 from preloop.services.subject_governance import (
     ACCOUNT_DEFAULTS_KEY,
     keep_omitted_fields,
@@ -2369,7 +2370,7 @@ async def extract_agent_name(
 
     def _call():
         def _complete():
-            response = litellm.completion(**kwargs)
+            response = model_call(litellm.completion, **kwargs)
             check_reasoning_model_empty_content(response)
             return response.choices[0].message.content.strip()
 

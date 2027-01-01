@@ -513,6 +513,16 @@ are per account (console or API). Setup guides: `https://docs.preloop.ai/guide/s
 | `sso.allowPrivateIssuers` | `GATEWAY_IDP_ALLOW_PRIVATE_ISSUERS`: accept private-address issuer and metadata URLs when saving a connection. Core setting shared with gateway identity providers, which it also relaxes. Single-tenant installs only | `false` |
 | `trackers.blockPrivateTargets` | `TRACKER_BLOCK_PRIVATE_TARGETS`: refuse tracker URLs in connection tests and registration that are cluster-internal names or resolve to loopback, private, unique-local or reserved addresses. Link-local and metadata addresses are refused either way. Turn on for multi-tenant instances | `false` |
 
+### Outbound address parameters
+
+Rendered on every backend workload. They cover the addresses that account
+members choose. Guide: `https://docs.preloop.ai/operations/outbound-addresses/`.
+
+| Name | Description | Value |
+| ---- | ----------- | ----- |
+| `outbound.blockPrivateTargets` | `OUTBOUND_BLOCK_PRIVATE_TARGETS`: refuse loopback, private, link-local, reserved and cluster-internal addresses when the backend connects. Set `true` on any instance that lets people you do not know sign up | `false` |
+| `outbound.allowedCidrs` | `OUTBOUND_ALLOWED_CIDRS`: comma-separated networks that stay reachable. Link-local and metadata addresses are refused even inside them | `""` |
+
 ### Resource management parameters
 
 Resources are configured per-component to allow fine-grained control:

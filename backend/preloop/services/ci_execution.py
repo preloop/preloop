@@ -31,6 +31,7 @@ from preloop.services.issue_triage_controller import is_triage_flow
 from preloop.services.kill_switch import FlowHaltActiveError, flows_halted
 from preloop.services.model_routing import prepare_execution_routing
 from preloop.services.no_progress_guard import parse_retry_config
+from preloop.services.outbound import guard_session
 from preloop.services.read_only_review import (
     public_startup_receipt,
     startup_receipt_status,
@@ -273,6 +274,7 @@ async def _create_review_client(source: _ProviderRead) -> Any:
     )
     # Construction is local only; skip gl.auth() and bound the sole network read.
     client.gl = gitlab.Gitlab(client.url, private_token=source.tracker_key, timeout=20)
+    guard_session(client.gl.session)
     return client
 
 

@@ -118,6 +118,7 @@ import type {
 import { changeServerStatus } from '../../components/mcp-server-form';
 import type { MCPServerForm } from '../../components/mcp-server-form';
 import '../../components/upstream-connections';
+import { withGuideLink } from '../../utils/internal-address';
 import type {
   MemberStatus,
   UpstreamConnections,
@@ -2721,8 +2722,10 @@ export class ToolsView extends LitElement {
       <p>
         ${
           failed
-            ? serverProblem(server) ||
-              'Preloop saved this server but could not connect. Check the URL and credentials, then refresh its tools.'
+            ? withGuideLink(
+                serverProblem(server) ||
+                  'Preloop saved this server but could not connect. Check the URL and credentials, then refresh its tools.'
+              )
             : needsChoice
               ? serverAccessText(enabled.length, this.mcpDefault)
               : enabled.length

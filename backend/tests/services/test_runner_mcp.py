@@ -11,12 +11,21 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
+from preloop.config import settings
 from preloop.models import models
 from preloop.models.crud import crud_flow_runner, crud_mcp_server
 from preloop.services.mcp_client_pool import MCPClientPool, MCPDiscoveryUnavailableError
 from preloop.services.policy.schema import MCPServerDefinition
 from preloop.services.runner_mcp import can_use, binding, RunnerTarget
 from tests.permission_helpers import grant_permission
+
+
+@pytest.fixture(autouse=True, params=[False, True], ids=["open", "blocked"])
+def internal_addresses(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A runner keeps its local servers when the backend may not reach any."""
+    monkeypatch.setattr(settings, "outbound_block_private_targets", request.param)
 
 
 def test_private_even_for_account_agents() -> None:

@@ -17,6 +17,8 @@ from typing import Any, Awaitable, Callable, Generic, Hashable, Optional, TypeVa
 
 import httpx
 
+from preloop.services.outbound import async_client
+
 #: Default floor of remaining provider requests below which reading stops.
 DEFAULT_RATE_LIMIT_FLOOR = 300
 #: Bytes of a job log streamed at most, and the tail kept from them.
@@ -150,7 +152,7 @@ class HttpTransport:
     async def pooled(self) -> AsyncIterator[None]:
         """Reuse connections within one report, leaving injected clients alone."""
         original = self._client
-        self._client = original or httpx.AsyncClient(timeout=REQUEST_TIMEOUT_SECONDS)
+        self._client = original or async_client(timeout=REQUEST_TIMEOUT_SECONDS)
         self._shared = True
         try:
             yield
@@ -170,7 +172,7 @@ class HttpTransport:
             self.budget.remaining -= 1
         url = path if path.startswith("http") else f"{self.base_url}{path}"
         headers = await self._headers()
-        client = self._client or httpx.AsyncClient(timeout=REQUEST_TIMEOUT_SECONDS)
+        client = self._client or async_client(timeout=REQUEST_TIMEOUT_SECONDS)
         try:
             if stream_text:
                 # httpx drops Authorization on a cross-origin redirect, which

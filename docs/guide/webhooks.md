@@ -441,6 +441,10 @@ are not followed. With this policy enabled, the delivery worker connects
 directly, without environment proxies, so a proxy cannot independently resolve
 an unchecked destination.
 
+`OUTBOUND_BLOCK_PRIVATE_TARGETS` turns the same policy on for every address that
+a member can choose, webhooks included. See
+[Keep Preloop away from internal addresses](../operations/outbound-addresses.md).
+
 ## External approval hand-off
 
 An approval route can delegate its decision page to an external consent
