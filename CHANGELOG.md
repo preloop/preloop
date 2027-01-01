@@ -33,6 +33,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it does not have to keep checking.
 - `preloop runner mcp update NAME` changes a local MCP server in place, and
   `--ask-token` adds or replaces its token. A failed tool scan says why.
+- **Linear tracker.** Connect Linear with a read-only key and choose teams and
+  projects. Issues and their linked pull requests sync on a schedule. See
+  [Linear tracker](docs/guide/linear-tracker.md).
+- **Weekly velocity.** **Reports → Delivery → Velocity** compares issues, merges
+  and CI of the last two complete weeks. Grouping by person is off until the
+  account owner allows it. See
+  [Weekly velocity](docs/guide/flows/delivery-report.md#weekly-velocity).
+- **Exceptions in sensitive data rules.** Choose **All tools except** to cover
+  every tool apart from chosen tools or servers. See
+  [Sensitive data](docs/guide/sensitive-data.md).
+- Common MCP servers show their logo in the server picker and in Tools. The
+  images are bundled, so nothing loads from other sites.
 
 ### Changed
 
@@ -62,6 +74,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A wrong OAuth client secret is refused. A client registered with a secret
   that sends none is logged for now and will be refused in a later release.
   Passkey challenges and MCP sign-in links work once.
+- Approvals in direct messages show the message, body or code by default.
+  Channels stay off. Change it in **Settings → Chat → Request text in chat
+  approvals**. A saved choice is kept.
+- An MCP call that needs approval waits up to 40 seconds for the answer before
+  it tells the agent how to check later.
 
 ### Fixed
 
@@ -70,6 +87,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   character. They answer 404 or 422.
 - The first scan of a computer no longer asks for a decision on everything it
   already had. Only new or changed items ask, unless a rule says otherwise.
+  The Inbox, the inventory pages and device counts now agree.
+- Record ids and timestamps are no longer read as phone or card numbers.
+- A GitHub flow for opened pull requests starts only when one is opened.
+- The CLI keeps backups of agent settings private when it restores them.
 - A suspended account's keys, flows, runners and webhooks stop working.
 - The classic Agents canvas now offers **Load more agents** beside the count.
   Loading another page keeps manually placed nodes in position (#3751).
