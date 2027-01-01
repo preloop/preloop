@@ -682,7 +682,11 @@ def _retry_request(
     request = rows[0]
     receipt: Receipt | None = None
     failed = [*stored.get("fallback_from", []), stored["action"]]
-    if was_resume:
+    if (
+        was_resume
+        and not stored.get("asking_session_only")
+        and not plan_rules.is_poll_call(request)
+    ):
         facts = plan_rules.facts_for_request(db, request, user)
         spawn = (
             session_supervision.latest_spawns(

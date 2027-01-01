@@ -98,6 +98,7 @@ type permissionCheckRequest struct {
 	Source        string                 `json:"source"`
 	ToolName      string                 `json:"tool_name"`
 	ToolInput     map[string]interface{} `json:"tool_input,omitempty"`
+	MCPToolUseID  string                 `json:"mcp_tool_use_id,omitempty"`
 	SessionID     string                 `json:"session_id,omitempty"`
 	Model         string                 `json:"model,omitempty"`
 	Cwd           string                 `json:"cwd,omitempty"`
@@ -1039,6 +1040,11 @@ func buildPermissionRequest(
 	req := permissionCheckRequest{Source: source}
 	req.HookEventName = firstStringField(event, "hook_event_name")
 	req.SessionID = hookEventSessionID(raw)
+	if source == permissionSourceClaudeCode && req.HookEventName == "PreToolUse" && isPreloopMCPTool(event, firstStringField(event, "tool_name"), "") {
+		if id := firstStringField(event, "tool_use_id"); len(id) <= 200 {
+			req.MCPToolUseID = id
+		}
+	}
 	req.Model = firstStringField(event, "model", "model_name")
 	if source == permissionSourceCodexCLI && req.Model == "" {
 		req.Model = codexPermissionModel(req.SessionID, firstStringField(event, "transcript_path", "rollout_path"), firstStringField(event, "turn_id"))

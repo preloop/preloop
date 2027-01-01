@@ -954,3 +954,139 @@ def test_authenticated_routes_never_use_discovery(
                 db, column="account_id", values=[account_id]
             )
             crud.crud_account.purge(db, account_id=str(account_id))
+
+
+def test_personal_server_http(
+    db_engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Discover and call with authenticated identities against a synthetic peer."""
+    from tests.models.crud.test_runner_share import _user
+
+    monkeypatch.setenv("TESTING", "true")
+    peer = Peer()
+    install_peer(monkeypatch, peer)
+    with Session(db_engine) as db:
+        account = crud.crud_account.create(db, obj_in={"organization_name": "Example"})
+        account_id = account.id
+        outside_id = crud.crud_account.create(
+            db, obj_in={"organization_name": "Another account"}
+        ).id
+        outside = _user(db, outside_id, "Outside")
+        owner = _user(db, account_id, "Member")
+        other = _user(db, account_id, "Other")
+        admin = _user(db, account_id, "Admin")
+        crud.crud_account.update(
+            db, db_obj=account, obj_in={"primary_user_id": admin.id}
+        )
+        server = crud.crud_mcp_server.create(
+            db,
+            obj_in=dict(
+                name="Reports",
+                url="https://upstream.example.com/mcp",
+                account_id=account_id,
+                owner_user_id=owner.id,
+                only_me=True,
+                auth_type="bearer",
+                auth_config={"token": "synthetic"},
+            ),
+        )
+        crud.crud_mcp_tool.replace_inventory(
+            db,
+            server_id=server.id,
+            tools=[
+                dict(
+                    name="echo",
+                    description="Personal report",
+                    discovered_at="2026-01-01",
+                    input_schema={
+                        "type": "object",
+                        "properties": {"region": {"type": "string"}},
+                    },
+                )
+            ],
+        )
+
+        def issue(label: str, context: dict[str, Any]) -> str:
+            """Issue an actual key with the indicated trusted binding."""
+            return crud.crud_api_key.issue(
+                db,
+                obj_in=dict(
+                    account_id=account_id,
+                    user_id=owner.id,
+                    name=label,
+                    scopes=["mcp:read", "mcp:write"],
+                    context_data=context,
+                ),
+            )[1]
+
+        personal = issue("Personal", {"interactive_member_id": str(owner.id)})
+        shared = issue("Shared", {})
+        browser, peer_browser, admin_browser, outside_browser = (
+            create_access_token({"sub": str(u.id), "scopes": []})
+            for u in (owner, other, admin, outside)
+        )
+        db.commit()
+
+    app = create_app()
+    original = app.router.lifespan_context
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        """Run the same transport as the public route."""
+        async with original(app), get_mcp_lifespan_manager():
+            yield
+
+    app.router.lifespan_context = lifespan
+    try:
+        with TestClient(app, base_url="http://localhost:8000") as client:
+            for bearer, allowed in (
+                (personal, True),
+                (shared, False),
+                (browser, True),
+                (peer_browser, False),
+                (admin_browser, False),
+                (outside_browser, False),
+            ):
+                result = client.post(
+                    "/mcp/v1",
+                    headers={
+                        "Authorization": "Bearer " + bearer,
+                        "Accept": "application/json, text/event-stream",
+                        "MCP-Protocol-Version": LATEST_MODERN_VERSION,
+                        "Mcp-Method": "tools/list",
+                    },
+                    json={
+                        "jsonrpc": "2.0",
+                        "method": "tools/list",
+                        "id": 1,
+                        "params": {
+                            "_meta": {
+                                "io.modelcontextprotocol/protocolVersion": LATEST_MODERN_VERSION,
+                                "io.modelcontextprotocol/clientInfo": {
+                                    "name": "fixture",
+                                    "version": "1",
+                                },
+                                "io.modelcontextprotocol/clientCapabilities": {},
+                            }
+                        },
+                    },
+                )
+                assert result.status_code == 200
+                assert ("Personal report" in result.text) == allowed
+                before = sum(m == "tools/call" for m, _, _ in peer.calls)
+                response = rpc(client, "/mcp/v1", bearer, "report")
+                assert response["isError"] != allowed
+                assert "synthetic" not in json.dumps(response)
+                if not allowed:
+                    for part in ("Reports", "Personal report", "upstream.example.com"):
+                        assert part not in json.dumps(response)
+                assert sum(m == "tools/call" for m, _, _ in peer.calls) == before + int(
+                    allowed
+                )
+    finally:
+        with Session(db_engine) as db:
+            crud.crud_api_usage.delete_where_in(
+                db, column="account_id", values=[account_id, outside_id]
+            )
+            crud.crud_account.purge(db, account_id=str(outside_id))
+            crud.crud_account.purge(db, account_id=str(account_id))

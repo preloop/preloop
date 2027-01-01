@@ -656,12 +656,14 @@ class CRUDApprovalWorkflow(CRUDBase[models.ApprovalWorkflow]):
 
         # Create the workflow
         close_on_decline = obj_data.pop("close_on_decline", True)
+        wake = obj_data.pop("wake_after_approval", True)
         policy = obj_data.pop("notification_policy", None)
         question_defaults = obj_data.pop("question_defaults_on_timeout", None)
         if "timeout_decision" in obj_data:
             obj_data["timeout_decision_set"] = True
         db_obj = self.model(**obj_data)
         db_obj.close_on_decline = close_on_decline
+        db_obj.wake_after_approval = wake
         if policy:
             db_obj.notification_policy = policy
         if question_defaults is not None:
@@ -708,12 +710,15 @@ class CRUDApprovalWorkflow(CRUDBase[models.ApprovalWorkflow]):
         if "timeout_decision" in update_data:
             update_data["timeout_decision_set"] = True
         # Update the object
+        wake = update_data.pop("wake_after_approval", db_obj.wake_after_approval)
         close_on_decline = update_data.pop("close_on_decline", db_obj.close_on_decline)
         question_defaults = update_data.pop(
             "question_defaults_on_timeout", db_obj.question_defaults_on_timeout
         )
         for field, value in update_data.items():
             setattr(db_obj, field, value)
+        if db_obj.wake_after_approval != wake:
+            db_obj.wake_after_approval = wake
         if db_obj.close_on_decline != close_on_decline:
             db_obj.close_on_decline = close_on_decline
         if db_obj.question_defaults_on_timeout != question_defaults:

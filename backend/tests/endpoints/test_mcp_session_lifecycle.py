@@ -227,7 +227,7 @@ async def test_external_mcp_waits_do_not_hold_database_connections(
     monkeypatch.setattr(
         dynamic_fastmcp,
         "_resolve_proxied_tool_server",
-        lambda db, account_id, tool_name: get_server(db),
+        lambda db, account_id, tool_name, caller: get_server(db),
     )
     monkeypatch.setattr(
         dynamic_fastmcp,

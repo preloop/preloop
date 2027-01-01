@@ -790,3 +790,7 @@ class TestPermissionPromptWireShape:
         assert "every 15 seconds" in behavior["message"]
         assert "while the request is open" in behavior["message"]
         assert "100 seconds" not in behavior["message"]
+        assert "check the decision" in behavior["message"]
+        assert "Only after approval" in behavior["message"]
+        assert "once in this session" in behavior["message"]
+        assert "collect" not in behavior["message"]

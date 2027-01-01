@@ -682,6 +682,45 @@ def _failed(row: models.ApprovalRequest, **metadata: Any) -> Any:
     )
 
 
+@pytest.mark.parametrize("channel", ["chat", "mcp"])
+def test_failed_resume_cannot_replace_the_asking_session(
+    db_session: Session,
+    test_user: models.User,
+    owner: models.ManagedAgent,
+    asker: models.RuntimeSession,
+    sent: Sent,
+    channel: str,
+) -> None:
+    """A delayed failure must respect the original delivery restriction."""
+    row = approval(
+        db_session,
+        asker,
+        owner,
+        rule_context={"mcp_execution": "poll"} if channel == "mcp" else {},
+    )
+    first = decide(db_session, row, test_user)
+    assert first and first["action"] == "resume"
+    db_session.refresh(row)
+    if channel == "chat":
+        row.rule_context = {
+            **(row.rule_context or {}),
+            c.RECEIPT_KEY: {**first, "asking_session_only": True},
+        }
+        db_session.flush()
+    workers._retry_request(
+        db_session,
+        _failed(row),
+        test_user,
+        row.id,
+        was_resume=True,
+        error="Unavailable",
+    )
+    db_session.refresh(row)
+    receipt = c.stored_receipt(row)
+    assert receipt and receipt["action"] == "hold"
+    assert sent.kinds == ["resume"]
+
+
 def test_a_resume_that_failed_on_the_machine_is_replaced_by_one_new_session(
     db_session: Session,
     test_user: models.User,
@@ -794,3 +833,242 @@ def test_another_prompts_failure_does_not_touch_the_receipt(
     db_session.refresh(row)
     assert c.stored_receipt(row) == first
     assert sent.calls == []
+
+
+@pytest.mark.parametrize("status", ["approved", "declined"])
+@pytest.mark.parametrize("state", ["idle", "working", "polling", "ended", "unknown"])
+def test_mcp_handoff(
+    db_session: Session,
+    owner: models.ManagedAgent,
+    test_user: models.User,
+    sent: Sent,
+    state: str,
+    status: str,
+) -> None:
+    """Only a confirmed idle turn or an ended session needs a prompt."""
+    asker = session(
+        db_session,
+        owner,
+        ended_at=utcnow() if state == "ended" else None,
+        turn_ended_at=utcnow() if state in ("idle", "polling") else None,
+        turn_state="working"
+        if state == "working"
+        else "your_turn"
+        if state in ("idle", "polling")
+        else None,
+    )
+    owner.runtime_session_id = asker.id
+    row = approval(
+        db_session,
+        asker,
+        owner,
+        status=status,
+        tool_args={"text": 'a"\nb'},
+        rule_context={"mcp_execution": "poll"},
+        approver_comment="Use a draft",
+        last_polled_at=utcnow() if state == "polling" else None,
+    )
+    receipt = decide(db_session, row, test_user)
+    assert receipt
+    if state in ("working", "polling", "unknown"):
+        assert not sent.calls
+        return
+    assert sent.kinds == (["resume"] if state == "ended" else ["session"])
+    message = sent.calls[0][2]
+    assert "Quoted from" in message and "Use a draft" in message
+    if status == "approved":
+        assert f"get_approval_status(request_id='{row.id}')" in message
+        assert "Do not resubmit" in message
+    else:
+        assert "Continue without it" in message
+    assert decide(db_session, row, test_user) == receipt
+    assert len(sent.calls) == 1
+
+
+@pytest.mark.parametrize(
+    "block",
+    ["account", "member", "revoked", "route", "setting", "permission", "foreign"],
+)
+def test_mcp_wake_refused(
+    db_session: Session,
+    owner: models.ManagedAgent,
+    test_user: models.User,
+    sent: Sent,
+    block: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Recheck the agent, person and both switches for each decision."""
+    from preloop.services.subject_governance import set_account_governance_defaults
+
+    asker = session(
+        db_session, owner, ended_at=None, turn_ended_at=utcnow(), turn_state="your_turn"
+    )
+    owner.runtime_session_id = asker.id
+    row = approval(
+        db_session, asker, owner, tool_args={}, rule_context={"mcp_execution": "poll"}
+    )
+    user: Any = test_user
+    if block == "member":
+        owner.owner_user_id = None
+        owner.others_may_start_sessions = "deny"
+    elif block == "account":
+        user = SimpleNamespace(is_active=True, id=test_user.id, account_id=uuid.uuid4())
+    elif block == "revoked":
+        owner.lifecycle_state = "revoked"
+    elif block == "route":
+        row.approval_workflow.wake_after_approval = False
+    elif block == "setting":
+        test_user.account.meta_data = set_account_governance_defaults(
+            {}, defaults={"wake_after_approval": False}
+        )
+    elif block == "permission":
+        monkeypatch.setattr(
+            "preloop.utils.permissions.user_holds_permission", lambda *_: False
+        )
+    else:
+        row.managed_agent_id = uuid.uuid4()
+    receipt = decide(db_session, row, user)
+    assert receipt and receipt["action"] == "hold"
+    assert not sent.calls
+
+
+@pytest.mark.parametrize("status", ["approved", "declined"])
+def test_locked_poll_wins_against_concurrent_decision(
+    db_engine: Any, monkeypatch: pytest.MonkeyPatch, status: str
+) -> None:
+    """The decision's conditional claim loses even if its first read saw no poll."""
+    from preloop.models.crud import crud_approval_request
+
+    monkeypatch.undo()
+    factory = sessionmaker(bind=db_engine)
+    monkeypatch.setattr(
+        "preloop.models.db.session.get_session_factory", lambda: factory
+    )
+    record = Sent()
+    monkeypatch.setattr(c, "control_delivery", record.delivery)
+    reached = threading.Event()
+    original = crud_approval_request.claim_continuation
+
+    def claim(*args: Any, **kwargs: Any) -> bool:
+        reached.set()
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(crud_approval_request, "claim_continuation", claim)
+    with factory() as db:
+        user = committed_owner(db)
+        owner = agent(db, user)
+        asker = session(
+            db, owner, ended_at=None, turn_ended_at=utcnow(), turn_state="your_turn"
+        )
+        owner.runtime_session_id = asker.id
+        row = approval(
+            db,
+            asker,
+            owner,
+            status=status,
+            tool_args={},
+            rule_context={"mcp_execution": "poll"},
+        )
+        db.commit()
+        rid, account, uid = row.id, row.account_id, user.id
+    receipts = []
+
+    def finish() -> None:
+        with factory() as db:
+            actor = db.get(models.User, uid)
+            with c.decided_by(actor), c.PersonDecides(uid):
+                receipts.append(c.continue_request(rid, account))
+
+    try:
+        with factory() as db:
+            locked = crud_approval_request.get_for_update(db, rid)
+            assert locked
+            thread = threading.Thread(target=finish)
+            thread.start()
+            assert reached.wait(10)
+            c.collect_poll(locked)
+            db.commit()
+        thread.join(timeout=20)
+        assert not thread.is_alive()
+        assert len(receipts) == 1 and receipts[0] and receipts[0]["action"] == "reply"
+        assert not record.calls
+    finally:
+        with factory() as db:
+            db.delete(db.get(models.Account, account))
+            db.commit()
+
+
+def test_mcp_poll_preserves_prompt_and_hides_private_decline(
+    db_session: Session,
+    owner: models.ManagedAgent,
+    test_user: models.User,
+    sent: Sent,
+) -> None:
+    """A later poll collects the result without overwriting the first receipt."""
+    asker = session(
+        db_session, owner, ended_at=None, turn_ended_at=utcnow(), turn_state="your_turn"
+    )
+    owner.runtime_session_id = asker.id
+    row = approval(
+        db_session,
+        asker,
+        owner,
+        status="declined",
+        tool_args={},
+        rule_context={"mcp_execution": "poll"},
+        approver_comment="Private reason",
+    )
+    row.approval_workflow.approval_config = {"expose_comment_to_agent": False}
+    receipt = decide(db_session, row, test_user)
+    assert receipt and receipt["action"] == "prompt"
+    assert "Private reason" not in sent.text("session")
+    c.collect_poll(row)
+    assert c.stored_receipt(row) == receipt
+
+
+def test_endpoint_only_request_explains_remote_control(
+    db_session: Session,
+    owner: models.ManagedAgent,
+    asker: models.RuntimeSession,
+    test_user: models.User,
+    sent: Sent,
+) -> None:
+    """An unlinked request has a useful plan and can never send a prompt."""
+    row = approval(
+        db_session,
+        asker,
+        owner,
+        rule_context={"mcp_execution": "poll"},
+        runtime_session_id=None,
+        tool_args={},
+    )
+    plan = c.plan_for_request(db_session, row, test_user)
+    assert plan and plan.default.action == "hold"
+    assert plan.default.reason
+    for client in ("codex-cli", "claude-code"):
+        assert f"onboard {client} --level native --agent-control" in plan.default.reason
+    receipt = decide(db_session, row, test_user)
+    assert receipt and receipt["reason"] == plan.default.reason and not sent.calls
+
+
+@pytest.mark.parametrize(
+    "context",
+    [
+        {"mcp_execution": "inline"},
+        {"mcp_execution": "poll", "poll_resource": {"tool": "example"}},
+        {"mcp_execution": "inline", "original_call_only": True},
+    ],
+)
+def test_original_caller_only_never_resumes(
+    db_session: Session,
+    owner: models.ManagedAgent,
+    asker: models.RuntimeSession,
+    test_user: models.User,
+    sent: Sent,
+    context: dict[str, Any],
+) -> None:
+    """An ended session cannot turn an inline or restricted call into a resume."""
+    row = approval(db_session, asker, owner, tool_args={}, rule_context=context)
+    receipt = decide(db_session, row, test_user)
+    assert receipt and receipt["action"] == "reply"
+    assert not sent.calls

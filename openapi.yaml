@@ -16898,6 +16898,19 @@ paths:
           - type: string
           - type: 'null'
           title: Routes
+      - name: audience
+        in: query
+        required: false
+        schema:
+          enum:
+          - ''
+          - team
+          - mine
+          - hidden
+          - visible
+          type: string
+          default: ''
+          title: Audience
       - name: tools
         in: query
         required: false
@@ -17260,6 +17273,269 @@ paths:
                 additionalProperties: true
                 title: Response Preview Server Change Api V1 Mcp Servers  Server Id  Impact
                   Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/mcp-server-view:
+    get:
+      tags:
+      - MCP Servers
+      summary: Server View
+      description: List personal display preferences without granting tool access.
+      operationId: server_view_api_v1_mcp_server_view_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Server View Api V1 Mcp Server View Get
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/mcp-servers/{server_id}/hidden:
+    put:
+      tags:
+      - MCP Servers
+      summary: Hide Server
+      description: Hide or restore a server in this member's directory only.
+      operationId: hide_server_api_v1_mcp_servers__server_id__hidden_put
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: server_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Server Id
+      - name: hidden
+        in: query
+        required: true
+        schema:
+          type: boolean
+          title: Hidden
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: boolean
+                title: Response Hide Server Api V1 Mcp Servers  Server Id  Hidden
+                  Put
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/mcp-servers/{server_id}/audience:
+    get:
+      tags:
+      - MCP Servers
+      summary: Audience Review
+      description: Review the account access that will change, without exporting credentials.
+      operationId: audience_review_api_v1_mcp_servers__server_id__audience_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: server_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Server Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Audience Review Api V1 Mcp Servers  Server Id  Audience
+                  Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+    put:
+      tags:
+      - MCP Servers
+      summary: Change Audience
+      description: Preserve all server-bound rules and invalidate stale call snapshots.
+      operationId: change_audience_api_v1_mcp_servers__server_id__audience_put
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: server_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Server Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AudienceChange'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: boolean
+                title: Response Change Audience Api V1 Mcp Servers  Server Id  Audience
+                  Put
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/private-mcp-servers:
+    get:
+      tags:
+      - MCP Servers
+      summary: Private Server Overview
+      description: Expose oversight separately from the usable catalogue.
+      operationId: private_server_overview_api_v1_private_mcp_servers_get
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Private Server Overview Api V1 Private Mcp Servers
+                  Get
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+    put:
+      tags:
+      - MCP Servers
+      summary: Private Server Policy
+      description: Control private creation and dispatch for non-administrators.
+      operationId: private_server_policy_api_v1_private_mcp_servers_put
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: enabled
+        in: query
+        required: true
+        schema:
+          type: boolean
+          title: Enabled
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: boolean
+                title: Response Private Server Policy Api V1 Private Mcp Servers Put
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/private-mcp-servers/{server_id}:
+    delete:
+      tags:
+      - MCP Servers
+      summary: Remove Private Server
+      description: Remove a private registration without exposing its configuration.
+      operationId: remove_private_server_api_v1_private_mcp_servers__server_id__delete
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: server_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Server Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: boolean
+                title: Response Remove Private Server Api V1 Private Mcp Servers  Server
+                  Id  Delete
         '422':
           description: Validation Error
           content:
@@ -61667,6 +61943,10 @@ components:
           anyOf:
           - $ref: '#/components/schemas/NotificationPolicy'
           - type: 'null'
+        wake_after_approval:
+          type: boolean
+          title: Wake After Approval
+          default: true
         question_defaults_on_timeout:
           anyOf:
           - type: boolean
@@ -64120,6 +64400,12 @@ components:
       description: Extracted agent name.
     AgentPermissionCheckRequest:
       properties:
+        mcp_tool_use_id:
+          anyOf:
+          - type: string
+            maxLength: 200
+          - type: 'null'
+          title: Mcp Tool Use Id
         hook_wait_seconds:
           anyOf:
           - type: integer
@@ -67541,6 +67827,11 @@ components:
         status:
           type: string
           title: Status
+        wake_state:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Wake State
         delivery:
           items:
             additionalProperties:
@@ -68253,6 +68544,10 @@ components:
           anyOf:
           - $ref: '#/components/schemas/NotificationPolicy'
           - type: 'null'
+        wake_after_approval:
+          type: boolean
+          title: Wake After Approval
+          default: true
         question_defaults_on_timeout:
           anyOf:
           - type: boolean
@@ -68488,6 +68783,10 @@ components:
           anyOf:
           - $ref: '#/components/schemas/NotificationPolicy'
           - type: 'null'
+        wake_after_approval:
+          type: boolean
+          title: Wake After Approval
+          default: true
         question_defaults_on_timeout:
           anyOf:
           - type: boolean
@@ -68756,6 +69055,10 @@ components:
           anyOf:
           - $ref: '#/components/schemas/NotificationPolicy'
           - type: 'null'
+        wake_after_approval:
+          type: boolean
+          title: Wake After Approval
+          default: true
         question_defaults_on_timeout:
           anyOf:
           - type: boolean
@@ -69416,6 +69719,21 @@ components:
       - reason
       title: AttentionDismissalUpsertRequest
       description: Body of ``PUT /attention/dismissals/{item_id}``.
+    AudienceChange:
+      properties:
+        only_me:
+          type: boolean
+          title: Only Me
+        revision:
+          type: string
+          title: Revision
+      additionalProperties: false
+      type: object
+      required:
+      - only_me
+      - revision
+      title: AudienceChange
+      description: Confirmation must refer to the current impact review.
     AuditActorResponse:
       properties:
         id:
@@ -78231,6 +78549,7 @@ components:
           type: string
           enum:
           - reply
+          - prompt
           - prompt_parent
           - resume
           - start
@@ -78273,6 +78592,7 @@ components:
             type: string
             enum:
             - reply
+            - prompt
             - prompt_parent
             - resume
             - start
@@ -78306,6 +78626,7 @@ components:
           type: string
           enum:
           - reply
+          - prompt
           - prompt_parent
           - resume
           - start
@@ -93728,6 +94049,7 @@ components:
           type: string
           enum:
           - reply
+          - prompt
           - prompt_parent
           - resume
           - start
@@ -93782,6 +94104,7 @@ components:
           type: string
           enum:
           - reply
+          - prompt
           - prompt_parent
           - resume
           - start
@@ -96750,6 +97073,10 @@ components:
             exposed as '<prefix>_<tool>' for listing, routing, policy and configuration.
             Lowercase [a-z0-9_], at most 32 characters. Never set automatically. Send
             null or an empty string to clear.
+        only_me:
+          type: boolean
+          title: Only Me
+          default: false
       type: object
       required:
       - name
@@ -96897,6 +97224,16 @@ components:
           - type: boolean
           - type: 'null'
           title: Runner Online
+        hidden:
+          type: boolean
+          title: Hidden
+          default: false
+        only_me:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Only Me
+          default: false
         runner_shared:
           anyOf:
           - type: boolean
@@ -108494,6 +108831,10 @@ components:
           maxLength: 255
           minLength: 1
           title: Name
+        only_me:
+          type: boolean
+          title: Only Me
+          default: false
         base_url:
           type: string
           maxLength: 1024
@@ -110103,6 +110444,10 @@ components:
             exposed as '<prefix>_<tool>' for listing, routing, policy and configuration.
             Lowercase [a-z0-9_], at most 32 characters. Never set automatically. Send
             null or an empty string to clear.
+        only_me:
+          type: boolean
+          title: Only Me
+          default: false
       additionalProperties: false
       type: object
       required:
@@ -112751,6 +113096,11 @@ components:
           type: boolean
           title: Acknowledge Machine Access
           default: false
+        revision:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Revision
       additionalProperties: false
       type: object
       required:

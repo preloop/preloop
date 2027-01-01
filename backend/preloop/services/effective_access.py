@@ -31,6 +31,7 @@ from sqlalchemy.orm import Session
 from preloop.models import models
 from preloop.models.crud import (
     crud_account,
+    server_access,
     crud_approval_workflow,
     crud_managed_agent,
     agent_access,
@@ -226,6 +227,7 @@ class _Caller:
     runtime_session_id: str | None = None
     flow_id: str | None = None
     credential_type: str = "legacy"
+    builtin_agent: bool = False
     allowed_flow_tools: list[str] | None = None
 
 
@@ -413,7 +415,12 @@ class AgentToolLimit:
 
 
 def agent_tool_limit(
-    db: Session, account_id: UUID, agent_id: UUID, visible: Callable[[UUID], bool]
+    db: Session,
+    account_id: UUID,
+    agent_id: UUID,
+    visible: Callable[[UUID], bool],
+    *,
+    viewer: models.User | None = None,
 ) -> AgentToolLimit | None:
     """List what the gateway lets an agent's tool sets call.
 
@@ -425,6 +432,7 @@ def agent_tool_limit(
         account_id: The agent's account.
         agent_id: The managed agent.
         visible: Whether the reader may see a server.
+        viewer: Signed-in reader of the limit.
 
     Returns:
         The names of the sets and the tools they allow or hold, or None when
@@ -445,7 +453,13 @@ def agent_tool_limit(
         return None
     names = [(None, str(tool["name"]), str(tool["name"])) for tool in BUILTIN_TOOLS]
     inventory: list[tuple[UUID | None, str, str]] = [*names]
-    for row in access_samples.inventory(db, account_id):
+    if viewer and (
+        viewer.id != owner_id
+        or server_access.exclusive_agent_member(db, account_id, agent_id, None)
+        != viewer.id
+    ):
+        viewer = None
+    for row in access_samples.inventory(db, account_id, viewer=viewer):
         if visible(row.server_id):
             inventory.append(
                 (
@@ -1630,6 +1644,7 @@ def preview_samples(
     db: Session,
     *,
     account_id: UUID,
+    viewer: models.User | None = None,
     subject_kind: SubjectKind,
     subject_id: str,
     proposal: ProposedSet | None = None,
@@ -1656,6 +1671,7 @@ def preview_samples(
     now = now or datetime.now(timezone.utc)
     since = now - timedelta(days=HISTORY_DAYS)
     recent: list[access_samples.RecentCall] = []
+    user_id = None
     if subject_kind == "invitee":
         sources = _invitee_sources(db, account_id, invitee or Invitee())
     else:
@@ -1684,7 +1700,23 @@ def preview_samples(
     if proposal is not None and assign_proposal:
         sources = _assign(sources, subject_kind, proposal)
     surface = _surface(db, account_id, sources, proposal)
-    inventory = access_samples.inventory(db, account_id)
+    if viewer and viewer.id != user_id:
+        viewer = None
+    if viewer and subject_kind == "agent" and agent_id:
+        if (
+            server_access.exclusive_agent_member(
+                db, account_id, agent_id, issued_key.id if issued_key else None
+            )
+            != viewer.id
+        ):
+            viewer = None
+    elif viewer and issued_key:
+        if (
+            server_access.key_member(db, replace(caller, api_key_id=str(issued_key.id)))
+            != viewer.id
+        ):
+            viewer = None
+    inventory = access_samples.inventory(db, account_id, viewer=viewer)
     picks = choose_samples(
         recent,
         access_samples.rule_targets(db, account_id),

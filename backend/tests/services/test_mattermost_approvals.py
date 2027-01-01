@@ -570,3 +570,62 @@ async def test_literal_body_survives_vote_without_entering_receipt(
         make_due(f)
         assert await chat_worker.process_one(f.db, real_app)
     assert "sample body" in str(f.edits[-1]["attachments"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["none", "revoke", "unlink", "permission", "refuse"])
+async def test_button_wakes_only_its_session(
+    mattermost: SimpleNamespace,
+    real_app: FastAPI,
+    monkeypatch: pytest.MonkeyPatch,
+    change: str,
+) -> None:
+    """A replayed press has one effect and a failed resume never starts a replacement."""
+    from preloop.services import continuation
+    from tests.continuation_helpers import Sent, agent, session
+    from tests.permission_helpers import grant_permission
+
+    f = mattermost
+    grant_permission(f.db, f.user, "control_managed_agent")
+    owner = agent(f.db, f.user)
+    asker = session(f.db, owner)
+    owner.runtime_session_id = asker.id
+    f.db.commit()
+    sent = Sent("resume") if change == "refuse" else Sent()
+    monkeypatch.setattr(continuation, "control_delivery", sent.delivery)
+    monkeypatch.setattr(
+        "preloop.models.db.session.get_session_factory", lambda: sessionmaker(f.engine)
+    )
+    request = make_request(
+        f,
+        managed_agent_id=owner.id,
+        runtime_session_id=asker.id,
+        rule_context={"mcp_execution": "poll"},
+    )
+    await deliver(f, real_app, request)
+    for _ in range(2):
+        await press(f, real_app, buttons(f)["Approve"], trigger_id="one")
+    assert len(decisions(f)) == 1
+    if change == "revoke":
+        owner.lifecycle_state = "decommissioned"
+    elif change == "unlink":
+        f.db.delete(f.identity)
+    elif change == "permission":
+        monkeypatch.setattr(
+            "preloop.utils.permissions.user_holds_permission",
+            lambda db, user, name: name != "control_managed_agent",
+        )
+    f.db.commit()
+    make_due(f)
+    await chat_worker.process_one(f.db, real_app)
+    f.db.refresh(request)
+    assert sent.kinds == (["resume"] if change == "none" else [])
+    if change == "unlink":
+        assert request.status == "pending"
+        return
+    assert request.status == "approved"
+    receipt = continuation.stored_receipt(request)
+    assert receipt and receipt["action"] == ("resume" if change == "none" else "hold")
+    make_due(f)
+    await chat_worker.process_one(f.db, real_app)
+    assert continuation.chat_result(request).rstrip(".") in str(f.edits[-1])

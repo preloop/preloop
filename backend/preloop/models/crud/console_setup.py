@@ -20,6 +20,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, lazyload, load_only
 
 from preloop.models import models
+from .server_access import private_sql, visible_rule_sql, visible_sql
 from preloop.models.crud import tool_sets, upstream_connections
 from preloop.models.crud.approval_request import crud_approval_request
 from preloop.models.models.approval_request import CALL_NOT_RUN_YET
@@ -110,6 +111,8 @@ def _server(
 ) -> Step:
     server, tool = models.MCPServer, models.MCPTool
     scope = [server.account_id == account_id, server.status != "disabled"]
+    if not target:
+        scope.append(~private_sql(server))
     if target:
         scope.append(server.id == target.id)
     servers = _count(db, select(func.count(server.id)).where(*scope))
@@ -171,6 +174,8 @@ def _holds(account_id: UUID, target: models.MCPServer | None) -> Any:
     )
     if target:
         query = query.where(tool.mcp_server_id == target.id)
+    else:
+        query = query.where(visible_rule_sql())
     return query
 
 
@@ -1483,6 +1488,7 @@ def personal_plan(
     query = select(server.id, server.name, server.auth_type).where(
         server.account_id == user.account_id,
         server.connection_mode == "per_member",
+        visible_sql(server, user),
         server.status != "disabled",
     )
     if surface:
