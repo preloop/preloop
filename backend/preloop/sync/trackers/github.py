@@ -32,6 +32,7 @@ from preloop.schemas.tracker_models import (
 from ..exceptions import (
     TrackerAuthenticationError,
     TrackerConnectionError,
+    ReviewedCommitMovedError,
     TrackerRateLimitError,
     TrackerResponseError,
     TrackerIssueIsPullRequestError,
@@ -42,6 +43,7 @@ from .utils import (
     request_failure,
     async_retry,
     check_request_path,
+    require_commit_prefix,
     require_number,
     require_reference_number,
     require_token,
@@ -2925,6 +2927,7 @@ class GitHubTracker(BaseTracker):
         body: str,
         event: Literal["APPROVE", "REQUEST_CHANGES", "COMMENT"],
         comments: Optional[List[Dict[str, Any]]] = None,
+        reviewed_commit: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Submit a review on a pull request.
@@ -2938,6 +2941,9 @@ class GitHubTracker(BaseTracker):
                 - line: line number in the diff
                 - body: comment text
                 - side: "LEFT" (old) or "RIGHT" (new), default "RIGHT"
+            reviewed_commit: The commit an APPROVE covers, in full or as a
+                prefix. An APPROVE always names the head it was checked
+                against, so a later push is not part of it.
 
         Returns:
             Dict with review details including id, state, body. GitHub refuses
@@ -2947,6 +2953,8 @@ class GitHubTracker(BaseTracker):
             request.
 
         Raises:
+            ReviewedCommitMovedError: The head is not ``reviewed_commit``.
+                Nothing was submitted.
             TrackerResponseError: If owner/repo not found or API call fails.
             TrackerAuthenticationError: If authentication fails.
             TrackerConnectionError: If connection fails.
@@ -2977,6 +2985,17 @@ class GitHubTracker(BaseTracker):
             "body": clean_body,
             "event": clean_event,
         }
+
+        if clean_event == "APPROVE":
+            reviewed = (
+                require_commit_prefix(reviewed_commit) if reviewed_commit else None
+            )
+            pull = await self._request("GET", f"/repos/{owner}/{repo}/pulls/{pr_num}")
+            head_sha = str(pull["head"]["sha"])
+            if reviewed and not head_sha.lower().startswith(reviewed):
+                raise ReviewedCommitMovedError(reviewed, head_sha)
+            # GitHub would otherwise use whatever is newest when this arrives.
+            payload["commit_id"] = head_sha
 
         # Add inline comments if provided
         if comments:
@@ -3068,8 +3087,9 @@ class GitHubTracker(BaseTracker):
                     )
                     # Retry without inline comments - just submit the review body
                     payload_without_comments = {
-                        "body": payload["body"],
-                        "event": payload["event"],
+                        key: value
+                        for key, value in payload.items()
+                        if key != "comments"
                     }
                     warnings.append(
                         f"Submitted without {len(formatted_comments)} inline "

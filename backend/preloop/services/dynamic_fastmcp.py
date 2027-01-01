@@ -261,6 +261,7 @@ def github_reviewer_tool(tool: Tool) -> Tool:
             "review_action",
             "review_body",
             "review_comments",
+            "reviewed_commit",
             "description",
         }
     }
@@ -273,6 +274,7 @@ def github_reviewer_tool(tool: Tool) -> Tool:
         update={
             "parameters": schema,
             "description": "Submit the final review with review_action, review_body and optional inline review_comments. "
+            "When you approve, set reviewed_commit to the head_sha you reviewed. "
             "For a separate PR summary edit, send a changed description. Read first with get_pull_request. "
             "Preloop handles reactions. Never send a progress update or repeat a write.",
         }

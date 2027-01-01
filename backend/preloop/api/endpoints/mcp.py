@@ -88,8 +88,12 @@ from preloop.models.models.project import Project
 from preloop.models.models.tracker import TrackerType
 from preloop.models.models.issue_compliance_result import IssueComplianceResult
 from preloop.api.auth.jwt import get_user_from_token_if_valid
-from preloop.sync.exceptions import InvalidTrackerIdError
-from preloop.sync.trackers.utils import require_number, require_token
+from preloop.sync.exceptions import InvalidTrackerIdError, ReviewedCommitMovedError
+from preloop.sync.trackers.utils import (
+    require_commit_prefix,
+    require_number,
+    require_token,
+)
 from fastmcp.server.dependencies import get_http_request
 
 
@@ -905,6 +909,56 @@ def _flow_run_trigger_project_id(db: Session, current_user: Any) -> Optional[str
         return None
     return _trigger_project_from_event(
         db, current_user.account_id, execution.trigger_event_details
+    )
+
+
+def _flow_run_reviewed_commit(
+    db: Session,
+    current_user: Any,
+    *,
+    execution_id: Optional[str],
+    repository: Optional[str],
+    pull_request: Any,
+) -> Optional[str]:
+    """The commit a flow run was started to review, when it is this PR's run.
+
+    Args:
+        db: Database session.
+        current_user: Authenticated caller.
+        execution_id: The flow run behind the call, if any.
+        repository: ``owner/repo`` of the pull request in the call.
+        pull_request: Number of the pull request in the call.
+
+    Returns:
+        The head commit of the trigger event, or None when the run started for
+        another reason.
+    """
+    from preloop.services.checkpoint_runtime import trigger_head_sha
+    from preloop.services.review_publication import (
+        normalize_repository,
+        trigger_pull_request,
+    )
+
+    if not execution_id or not repository:
+        return None
+    execution = crud_flow_execution.get_without_workspace(
+        db, id=execution_id, account_id=current_user.account_id
+    )
+    event = getattr(execution, "trigger_event_details", None)
+    if trigger_pull_request(event) != (
+        normalize_repository(repository),
+        str(pull_request),
+    ):
+        return None
+    return trigger_head_sha(event)
+
+
+def _moved_commit_refusal(error: ReviewedCommitMovedError) -> HTTPException:
+    """Tell the caller how to approve after the pull request got new commits."""
+    return HTTPException(
+        status_code=409,
+        detail=f"{error} Nothing was approved or posted. Review the new commits, "
+        "then approve with reviewed_commit set to the commit you reviewed.",
     )
 
 
@@ -3381,7 +3435,11 @@ class GitLabApprovalDenied(HTTPException):
 
 
 async def _change_gitlab_approval(
-    tracker: Any, pr_number: str, *, approve: bool
+    tracker: Any,
+    pr_number: str,
+    *,
+    approve: bool,
+    reviewed_commit: Optional[str] = None,
 ) -> dict[str, Any]:
     """Stop the review before publishing comments or a receipt on denial."""
     from preloop.sync.exceptions import (
@@ -3392,6 +3450,10 @@ async def _change_gitlab_approval(
     from preloop.sync.trackers.gitlab import GitLabApprovalIndependenceError
 
     try:
+        if approve and reviewed_commit:
+            return await tracker.approve_merge_request(
+                pr_number, reviewed_commit=reviewed_commit
+            )
         if approve:
             return await tracker.approve_merge_request(pr_number)
         return await tracker.unapprove_merge_request(pr_number)
@@ -3402,6 +3464,8 @@ async def _change_gitlab_approval(
             "body. Report comment only. An independent GitLab approval is required.",
             status_code=409,
         ) from None
+    except ReviewedCommitMovedError as exc:
+        raise _moved_commit_refusal(exc) from None
     except (TrackerAuthenticationError, TrackerPermissionError):
         raise GitLabApprovalDenied() from None
     except TrackerResponseError:
@@ -3476,6 +3540,7 @@ async def update_pull_request(
     ] = None,  # Emoji name to add (e.g., "eyes", "+1", "rocket")
     remove_reaction: Optional[str] = None,  # Emoji name to remove
     project: Optional[str] = None,
+    reviewed_commit: Optional[str] = None,
 ) -> "UpdatePullRequestResponse":
     """
     Handles the 'update_pull_request' tool call.
@@ -3504,12 +3569,25 @@ async def update_pull_request(
             GitLab uses: thumbsup, thumbsdown, smile, grinning, eyes, rocket, etc.
         remove_reaction: Emoji name to remove from reactions.
         project: Optional project path that a bare number belongs to.
+        reviewed_commit: The commit an approval covers. GitHub and GitLab refuse
+            the approval when the pull request has a newer one. A flow run
+            started by a GitHub pull request event uses that event's commit
+            when this is left out.
 
     Returns:
         UpdatePullRequestResponse with update status.
     """
     from preloop.schemas.mcp import UpdatePullRequestResponse
     from preloop.services.review_publication import is_review_start_notice
+
+    approving = (review_action or "").strip().lower() == "approve"
+    if (reviewed_commit or "").strip().casefold() in {"", "null"}:
+        reviewed_commit = None
+    if reviewed_commit and approving:
+        try:
+            reviewed_commit = require_commit_prefix(reviewed_commit)
+        except InvalidTrackerIdError as exc:
+            raise HTTPException(400, str(exc)) from exc
 
     db, current_user = await _get_authenticated_user(get_http_request().headers)
 
@@ -3551,6 +3629,20 @@ async def update_pull_request(
     receipt_repository = _review_receipt_repository(
         project_path, owner, repo, project_obj
     )
+    provider = (tracker_client.tracker_type or "").lower()
+    named_commit = reviewed_commit is not None
+    if approving and named_commit and provider not in {"github", "gitlab"}:
+        raise HTTPException(
+            400, "reviewed_commit works with GitHub and GitLab approvals only."
+        )
+    if approving and not named_commit and provider == "github":
+        reviewed_commit = _flow_run_reviewed_commit(
+            db,
+            current_user,
+            execution_id=receipt_execution_id,
+            repository=receipt_repository,
+            pull_request=pr_number,
+        )
     # Client configuration is materialized; provider I/O needs no DB checkout.
     db.close()
 
@@ -3565,7 +3657,6 @@ async def update_pull_request(
 
     # GitHub and GitLab already load current metadata when updating.
     # Bitbucket and Azure write directly, so compare only for flow edits.
-    provider = (tracker_client.tracker_type or "").lower()
     requested_state = (state or "").strip().lower()
     if (
         receipt_execution_id
@@ -3717,6 +3808,7 @@ async def update_pull_request(
         # What GitHub accepted differently from the requested review.
         github_review_warning: Optional[str] = None
         submitted_review_action = review_action
+        approved_commit: Optional[str] = None
 
         # Handle review action if provided
         if review_action:
@@ -3807,12 +3899,19 @@ async def update_pull_request(
                     body=effective_body,
                     event=event,
                     comments=review_comments,
+                    **(
+                        {"reviewed_commit": reviewed_commit}
+                        if event == "APPROVE" and reviewed_commit
+                        else {}
+                    ),
                 )
                 result_id = review_result.get("id")
                 result_url = review_result.get("html_url")
                 github_review_warning = review_result.get("warning")
                 if review_result.get("downgraded_from"):
                     submitted_review_action = "comment"
+                elif event == "APPROVE" and review_result.get("commit_id"):
+                    approved_commit = str(review_result["commit_id"])
                 logger.info(f"Successfully submitted review for PR {pr_number}")
                 record_receipt(
                     "github",
@@ -3825,7 +3924,10 @@ async def update_pull_request(
                 if review_action_lower == "approve":
                     logger.info(f"Approving GitLab MR {pr_number}")
                     approval_result = await _change_gitlab_approval(
-                        tracker_client, pr_number, approve=True
+                        tracker_client,
+                        pr_number,
+                        approve=True,
+                        reviewed_commit=reviewed_commit,
                     )
                     result_id = approval_result.get("id")
                     if review_body:
@@ -4162,6 +4264,14 @@ async def update_pull_request(
         if gitlab_warnings:
             message += f". Note: {'; '.join(gitlab_warnings)}"
 
+        if approved_commit:
+            message += f". The approval covers commit {approved_commit}"
+            if not reviewed_commit:
+                message += (
+                    ", the newest one. Pass reviewed_commit to have an approval "
+                    "refused when newer commits arrive during a review"
+                )
+
         if github_review_warning:
             message += f". Note: {github_review_warning}"
 
@@ -4174,6 +4284,8 @@ async def update_pull_request(
 
     except HTTPException:
         raise
+    except ReviewedCommitMovedError as e:
+        raise _moved_commit_refusal(e) from e
     except Exception as e:
         if refusal := _tracker_not_found(
             e, "update pull request/merge request", f"{project_path}#{pr_number}"

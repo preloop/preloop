@@ -82,6 +82,26 @@ class InvalidTrackerIdError(TrackerResponseError):
         super().__init__(message, status_code=400)
 
 
+class ReviewedCommitMovedError(TrackerResponseError):
+    """The pull request has commits that the approving review did not cover.
+
+    No approval was sent. Sending it again cannot help, so retries skip this
+    error.
+
+    Attributes:
+        head_sha: The newest commit of the pull request.
+    """
+
+    def __init__(self, reviewed_sha: str, head_sha: str) -> None:
+        super().__init__(
+            f"The reviewed commit {reviewed_sha} is no longer the newest commit. "
+            f"The head is now {head_sha}.",
+            status_code=409,
+        )
+        self.reviewed_sha = reviewed_sha
+        self.head_sha = head_sha
+
+
 class TrackerPermissionError(TrackerResponseError):
     """Provider explicitly denied permission, excluding throttling/auth failures."""
 

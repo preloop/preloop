@@ -20,6 +20,7 @@ from preloop.models.models import Organization, Project, Tracker
 from preloop.models.models.user import User
 from preloop.models.schemas.flow import FlowCreate
 from preloop.models.schemas.flow_execution import FlowExecutionCreate
+from preloop.sync.exceptions import ReviewedCommitMovedError
 
 HEAD = "e" * 40
 
@@ -375,6 +376,7 @@ async def test_real_github_tracker_shape_binds_the_head(db_session, test_user):
     tracker._request = AsyncMock(
         return_value={
             "id": 77,
+            "head": {"sha": HEAD},
             "state": "APPROVED",
             "user": {"login": "bot"},
             "commit_id": HEAD,
@@ -1015,3 +1017,100 @@ async def test_gitlab_findings_only_receipt(
     [receipt] = _receipts(db_session, test_user, execution)
     assert receipt.provider_review_id == "d1"
     assert receipt.review_action == action
+
+
+def _started_by(db_session: Session, execution_id: str, number: int, sha: str) -> None:
+    """Give the run a GitHub pull request trigger."""
+    execution = crud_flow_execution.get(db_session, id=execution_id)
+    execution.trigger_event_details = {
+        "source": "github",
+        "payload": {
+            "pull_request": {
+                "html_url": f"https://github.com/Example-Org/example-repo/pull/{number}",
+                "head": {"sha": sha},
+            }
+        },
+    }
+    db_session.commit()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("number", "given", "sent"),
+    [
+        (7, None, "a" * 40),
+        (7, "null", "a" * 40),
+        (7, HEAD, HEAD),
+        (8, None, None),
+    ],
+)
+async def test_a_run_approves_the_commit_it_was_started_for(
+    db_session: Session,
+    test_user: User,
+    number: int,
+    given: str | None,
+    sent: str | None,
+) -> None:
+    _project(db_session, test_user)
+    execution_id = _execution(db_session, test_user)
+    _started_by(db_session, execution_id, number, "a" * 40)
+    tracker = _github_tracker()
+    result = await _call(
+        db_session,
+        test_user,
+        tracker,
+        execution_id,
+        review_action="approve",
+        review_body="LGTM",
+        reviewed_commit=given,
+    )
+    sent_kwargs = tracker.submit_pull_request_review.await_args.kwargs
+    assert sent_kwargs.get("reviewed_commit") == sent
+    assert f"covers commit {HEAD}" in result.message
+    assert ("Pass reviewed_commit" in result.message) is (sent is None)
+
+
+@pytest.mark.asyncio
+async def test_a_moved_head_is_explained(db_session: Session, test_user: User) -> None:
+    _project(db_session, test_user)
+    execution_id = _execution(db_session, test_user)
+    tracker = _github_tracker()
+    tracker.submit_pull_request_review.side_effect = ReviewedCommitMovedError(
+        "a" * 40, HEAD
+    )
+    with pytest.raises(HTTPException) as caught:
+        await _call(
+            db_session,
+            test_user,
+            tracker,
+            execution_id,
+            review_action="approve",
+            reviewed_commit="a" * 40,
+        )
+    assert caught.value.status_code == 409
+    assert HEAD in caught.value.detail
+    assert "Nothing was approved or posted" in caught.value.detail
+    assert _receipts(db_session, test_user, execution_id) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("provider", "commit"), [("github", "main"), ("bitbucket", HEAD)]
+)
+async def test_an_unusable_commit_is_refused(
+    db_session: Session, test_user: User, provider: str, commit: str
+) -> None:
+    _project(db_session, test_user, provider)
+    tracker = _github_tracker()
+    tracker.tracker_type = provider
+    with pytest.raises(HTTPException) as caught:
+        await _call(
+            db_session,
+            test_user,
+            tracker,
+            None,
+            review_action="approve",
+            reviewed_commit=commit,
+        )
+    assert caught.value.status_code == 400
+    tracker.submit_pull_request_review.assert_not_awaited()

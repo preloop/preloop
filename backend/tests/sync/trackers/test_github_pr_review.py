@@ -21,6 +21,9 @@ from preloop.sync.exceptions import (
 )
 from preloop.sync.trackers.github import GitHubTracker
 
+#: The pull request an approval is checked against.
+PULL = {"head": {"sha": "f" * 40}}
+
 
 @pytest.mark.asyncio
 class TestSubmitPullRequestReview(IsolatedAsyncioTestCase):
@@ -41,7 +44,7 @@ class TestSubmitPullRequestReview(IsolatedAsyncioTestCase):
 
         connection_details = {"owner": "testowner", "repo": "testrepo"}
         tracker = GitHubTracker(str(uuid4()), "api-key", connection_details)
-        tracker._request = AsyncMock(return_value=review_response)
+        tracker._request = AsyncMock(side_effect=[PULL, review_response])
 
         # Act
         result = await tracker.submit_pull_request_review(
@@ -55,10 +58,14 @@ class TestSubmitPullRequestReview(IsolatedAsyncioTestCase):
         self.assertEqual(result["state"], "APPROVED")
         self.assertEqual(result["body"], "Looks good to me!")
         self.assertEqual(result["user"], "reviewer")
-        tracker._request.assert_called_once_with(
+        tracker._request.assert_awaited_with(
             "POST",
             "/repos/testowner/testrepo/pulls/1/reviews",
-            data={"body": "Looks good to me!", "event": "APPROVE"},
+            data={
+                "body": "Looks good to me!",
+                "event": "APPROVE",
+                "commit_id": "f" * 40,
+            },
         )
 
     async def test_submit_review_request_changes_with_comments(self):
@@ -176,7 +183,7 @@ class TestSubmitPullRequestReview(IsolatedAsyncioTestCase):
 
         connection_details = {"owner": "testowner", "repo": "testrepo"}
         tracker = GitHubTracker(str(uuid4()), "api-key", connection_details)
-        tracker._request = AsyncMock(return_value=review_response)
+        tracker._request = AsyncMock(side_effect=[PULL, review_response])
 
         # Test with "owner/repo#123" format
         await tracker.submit_pull_request_review(
@@ -847,7 +854,9 @@ class TestPRReviewIntegration(IsolatedAsyncioTestCase):
 
         # Set up mocks
         tracker._make_request = AsyncMock(side_effect=[existing_comments, []])
-        tracker._request = AsyncMock(side_effect=[updated_comment, review_response])
+        tracker._request = AsyncMock(
+            side_effect=[updated_comment, PULL, review_response]
+        )
 
         # Act - Step 1: Get existing comments by bot
         comments = await tracker.get_pull_request_comments(
@@ -1150,13 +1159,14 @@ async def test_submit_review_returns_the_reviewed_commit(retry):
     if retry:
         tracker._request = AsyncMock(
             side_effect=[
+                PULL,
                 TrackerResponseError("422 Line could not be resolved"),
                 review,
             ]
         )
         comments = [{"path": "a.py", "line": 1, "body": "x"}]
     else:
-        tracker._request = AsyncMock(return_value=review)
+        tracker._request = AsyncMock(side_effect=[PULL, review])
         comments = None
     result = await tracker.submit_pull_request_review(
         pr_number="1", body="ok", event="APPROVE", comments=comments
@@ -1191,7 +1201,9 @@ async def test_submit_review_on_own_pull_request_becomes_a_comment(
         outcomes.append(TrackerResponseError("422 Line could not be resolved"))
     outcomes.append({"id": 1, "state": "COMMENTED", "user": {"login": "author"}})
 
-    async def request(method, path, data):
+    async def request(method, path, data=None):
+        if method == "GET":
+            return PULL
         sent.append(dict(data))
         outcome = outcomes.pop(0)
         if isinstance(outcome, Exception):

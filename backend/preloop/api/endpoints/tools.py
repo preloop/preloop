@@ -82,6 +82,7 @@ from preloop.tools.builtin_defs import (
     GET_PULL_REQUEST_DESCRIPTION,
     PR_PROJECT_PARAMETER_DESCRIPTION,
     PULL_REQUEST_PARAMETER_DESCRIPTION,
+    REVIEWED_COMMIT_DESCRIPTION,
     ASK_USER_TOOL,
     DEPOSIT_ARTIFACT_TOOL,
     REPORT_OUTCOME_TOOL,
@@ -426,6 +427,10 @@ BUILTIN_TOOLS = [
                     "type": "array",
                     "items": {"type": "object"},
                     "description": "Inline comments: [{path, line, body, side}]. Each comment requires path, line, and body. On Bitbucket, task: true also opens a pull request task on the comment.",
+                },
+                "reviewed_commit": {
+                    "type": "string",
+                    "description": REVIEWED_COMMIT_DESCRIPTION,
                 },
                 "add_reaction": {
                     "type": "string",

@@ -44,6 +44,7 @@ from preloop.tools.builtin_defs import (
     GET_ISSUE_SCHEMA,
     PERMISSION_PROMPT_TOOL,
     PR_PROJECT_PARAMETER_DESCRIPTION,
+    REVIEWED_COMMIT_DESCRIPTION,
     PULL_REQUEST_PARAMETER_DESCRIPTION,
     REQUEST_APPROVAL_TOOL,
     RESOLVE_SBOM_UPSTREAMS_TOOL,
@@ -2588,6 +2589,9 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
         project: Annotated[
             str | None, Field(description=PR_PROJECT_PARAMETER_DESCRIPTION)
         ] = None,
+        reviewed_commit: Annotated[
+            str | None, Field(description=REVIEWED_COMMIT_DESCRIPTION)
+        ] = None,
         ctx: Optional[Context] = None,
     ) -> str:
         """Update a pull request's metadata, submit a review, and/or manage reactions. To update PR properties: provide title, description, labels, state (open/closed), etc. To submit a review: provide review_action (approve/request_changes/comment) with optional review_body and review_comments for inline feedback. On Bitbucket, unapprove and remove_request_changes withdraw a verdict, and a review comment with task: true also opens a task. On Azure DevOps, the review is posted as pull request threads (file comments become general threads naming the file and line) and approve/request_changes also cast the token owner's vote when permitted. To add/remove reactions: use add_reaction or remove_reaction with emoji names (GitHub: +1, -1, laugh, confused, heart, hooray, rocket, eyes; GitLab: thumbsup, thumbsdown, smile, eyes, rocket, etc.)."""
@@ -2636,6 +2640,7 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                 "add_reaction": add_reaction,
                 "remove_reaction": remove_reaction,
                 "project": project,
+                **({"reviewed_commit": reviewed_commit} if reviewed_commit else {}),
             },
             ctx=ctx,
             workflow_id=_rule_workflow_id_var.get(None),
@@ -2662,6 +2667,7 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                 add_reaction=add_reaction,
                 remove_reaction=remove_reaction,
                 project=project,
+                reviewed_commit=reviewed_commit,
             )
         except mcp_router.GitLabApprovalDenied as denial:
             from fastmcp.exceptions import ToolError

@@ -12,7 +12,11 @@ from functools import wraps
 from typing import Any, Callable, List, Mapping, Optional, Type, Union
 from urllib.parse import unquote
 
-from ..exceptions import InvalidTrackerIdError, TrackerResponseError
+from ..exceptions import (
+    InvalidTrackerIdError,
+    ReviewedCommitMovedError,
+    TrackerResponseError,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -230,6 +234,26 @@ def require_token(value: object, what: str) -> str:
     return text
 
 
+def require_commit_prefix(value: object) -> str:
+    """Return a commit id of at least seven hex digits, in lower case.
+
+    Args:
+        value: Commit id as the caller passed it.
+
+    Returns:
+        The full or shortened commit id.
+
+    Raises:
+        InvalidTrackerIdError: The value is anything else.
+    """
+    text = str(value).strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{7,64}", text):
+        raise InvalidTrackerIdError(
+            "The commit id must be the full id, or its first 7 or more digits."
+        )
+    return text
+
+
 def check_request_path(path: str) -> None:
     """Refuse a request path that would not reach the address it spells.
 
@@ -280,7 +304,11 @@ def async_retry(
             for attempt in range(max_attempts):
                 try:
                     return await func(*args, **kwargs)
-                except (InvalidTrackerIdError, *non_retryable):
+                except (
+                    InvalidTrackerIdError,
+                    ReviewedCommitMovedError,
+                    *non_retryable,
+                ):
                     raise
                 except exceptions as e:
                     last_exception = e

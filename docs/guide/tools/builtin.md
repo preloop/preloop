@@ -605,9 +605,14 @@ Update a pull request's metadata, submit a review, and/or manage reactions.
 - `project` (string, optional) - Project path a bare number belongs to
 - `title`, `description`, `state`, `labels`, `assignees`, `reviewers`, `draft` (optional) - Metadata updates (`state`: open/closed)
 - `review_action` (string, optional) - `approve`, `request_changes`, or `comment`
+- `reviewed_commit` (string, optional) - With `approve` on GitHub or GitLab: the commit you reviewed, `head_sha` from `get_pull_request`. If the pull request has newer commits, nothing is approved and the tool says so
 - `review_body` (string, optional) - Review summary text
 - `review_comments` (object[], optional) - Inline review comments
 - `add_reaction` / `remove_reaction` (string, optional) - Emoji reaction names. Bitbucket and Azure DevOps pull requests ignore them
+
+On GitHub every approval names one commit, and the result says which. Without
+`reviewed_commit`, a flow run started by a pull request event uses the commit of
+that event. Any other caller approves the newest commit.
 
 **When to preloop:**
 

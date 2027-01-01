@@ -518,6 +518,11 @@ rule that holds the whole tool, or it still applies.
   the prompt is your own, or other agents use the tool, write
   `args.review_action.matches("(?i)^approve$")` instead.
 
+If someone pushes while the reviewer works or the verdict waits, a GitHub
+approval is refused and nothing is posted. The reviewer is told to look at the
+new commits and to approve again with `reviewed_commit` set to the commit it
+reviewed.
+
 After a person approves, the approved verdict is posted once with the arguments
 that person saw. How the run continues is described in
 [Approvals](../../architecture/approvals.md).

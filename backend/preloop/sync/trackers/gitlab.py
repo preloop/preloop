@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from ..config import logger
 from ..exceptions import (
     InvalidTrackerIdError,
+    ReviewedCommitMovedError,
     TrackerAuthenticationError,
     TrackerConnectionError,
     TrackerPermissionError,
@@ -28,6 +29,7 @@ from .utils import (
     request_failure,
     is_not_found_error,
     async_retry,
+    require_commit_prefix,
     require_number,
     require_token,
     HTTP_STATUS_UNAUTHORIZED,
@@ -2211,21 +2213,28 @@ class GitLabTracker(BaseTracker):
             logger.error(f"Error creating merge request: {type(e).__name__}")
             raise TrackerResponseError(f"Failed to create merge request: {e}")
 
-    async def approve_merge_request(self, mr_iid: str) -> Dict[str, Any]:
+    async def approve_merge_request(
+        self, mr_iid: str, reviewed_commit: Optional[str] = None
+    ) -> Dict[str, Any]:
         """
         Approve a merge request.
 
         Args:
             mr_iid: MR internal ID (IID).
+            reviewed_commit: The commit the approval covers, in full or as a
+                prefix. Without it GitLab approves the merge request as it is.
 
         Returns:
             Dict with approval details.
 
         Raises:
+            ReviewedCommitMovedError: The head is not ``reviewed_commit``.
+                Nothing was approved.
             TrackerAuthenticationError: If GitLab rejects authentication.
             TrackerPermissionError: If the caller lacks access.
             TrackerResponseError: If project ID not found or API call fails.
         """
+        reviewed = require_commit_prefix(reviewed_commit) if reviewed_commit else None
         project_id = self.connection_details.get("project_id")
         if not project_id:
             raise TrackerResponseError("Project ID not found in connection details")
@@ -2251,7 +2260,14 @@ class GitLabTracker(BaseTracker):
                     else "Could not verify the GitLab user and MR author IDs."
                 )
 
-            approval = await self._make_request_no_retry(mr.approve)
+            binding = {}
+            if reviewed:
+                head_sha = str(getattr(mr, "sha", "") or "")
+                if not head_sha.lower().startswith(reviewed):
+                    raise ReviewedCommitMovedError(reviewed, head_sha)
+                # GitLab refuses the vote when the head moves after this read.
+                binding["sha"] = head_sha
+            approval = await self._make_request_no_retry(mr.approve, **binding)
 
             return {
                 "id": mr_id,
@@ -2260,7 +2276,11 @@ class GitLabTracker(BaseTracker):
                 "approval_details": approval if approval else {},
             }
 
-        except (TrackerAuthenticationError, TrackerPermissionError):
+        except (
+            TrackerAuthenticationError,
+            TrackerPermissionError,
+            ReviewedCommitMovedError,
+        ):
             raise
         except Exception as e:
             logger.error(f"Error approving merge request {mr_iid}: {type(e).__name__}")
