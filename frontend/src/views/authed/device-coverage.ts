@@ -191,7 +191,7 @@ function deepActive(): Element | null {
 const FP = /^[0-9a-f]{64}$/;
 const evidenceHref = (fp: string): string =>
   '/console/devices/' + fp + '?tab=evidence';
-const decisionsHref = '/console/settings/compliance?tab=needs-decision';
+const decisionsHref = '/console/agents/extensions?state=waiting_on_devices';
 
 const RUNNER_FILTERS: readonly RunnerFilter[] = [
   'online',
@@ -1088,8 +1088,13 @@ export class DeviceCoverage extends LitElement {
           Agents · ${row.governed} governed · ${row.discovered} discovered
         </div>
         <div>
-          Extensions · ${ext.total} reported · ${ext.needs_decision} need a
-          decision · ${ext.not_allowed} not allowed · ${ext.changed} changed
+          Extensions · ${ext.total}
+          reported${
+            ext.needs_decision
+              ? ` · ${ext.needs_decision} ${ext.needs_decision === 1 ? 'needs' : 'need'} a decision`
+              : ''
+          }
+          · ${ext.not_allowed} not allowed · ${ext.changed} changed
         </div>
         <div>
           Decision applied ·

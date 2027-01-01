@@ -944,6 +944,7 @@ def discovery_summary(
     require_evidence: bool = False,
 ) -> dict[str, Any]:
     """Read waiting work independently of list filters and omit unavailable sources."""
+    from preloop.models.crud import discovery_rule
     from preloop.services.agent_policy import build_inventory
 
     account = actor.account_id
@@ -955,12 +956,19 @@ def discovery_summary(
         ),
         crud.crud_agent_approval.list_for_account(db, account_id=account),
     )
-    pending = [t["agent_kind"] for t in types if t["verdict"] == "needs_decision"]
-    definitions = crud.crud_discovered_extension.count_by_decision(
-        db, account_id=account, require_evidence=require_evidence
-    )["verdicts"]
+    # As in Inbox, merely seeing an agent type does not request a decision.
+    ruled = discovery_rule.get(db, account) is not None
+    pending = [
+        t["agent_kind"]
+        for t in types
+        if t["verdict"] == "needs_decision"
+        and (ruled or (t["decision"] and t["decision"].approval_state == "approved"))
+    ]
     result: dict[str, Any] = dict(
-        types=pending, definitions=definitions["needs_decision"]
+        types=pending,
+        definitions=crud.crud_discovered_extension.count_waiting(
+            db, account_id=account, require_evidence=require_evidence
+        ),
     )
     if include_fleet:
         device = models.ExpectedDevice

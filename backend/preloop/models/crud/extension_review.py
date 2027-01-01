@@ -20,8 +20,15 @@ from preloop.schemas.extension_policy import EnforcementPolicy
 from preloop.services.extension_enforcement_status import RUNTIME_KINDS, explain
 
 from . import discovery_rule
+from .discovered_extension import needs_decision_sql
 from .expected_device import crud_expected_device
-from .extension_approval import PinConflictError, PinStateError, crud_extension_approval
+from .extension_approval import (
+    PinConflictError,
+    PinStateError,
+    approval_join,
+    crud_extension_approval,
+    effective_state_sql,
+)
 from .extension_enforcement_policy import get as get_policy
 
 
@@ -89,7 +96,12 @@ def review(
             delivery.state,
             delivery.policy_revision_hash,
             delivery.reported_at,
+            needs_decision_sql(
+                account_id, effective_state_sql(require_evidence=True)
+            ).label("waiting"),
         )
+        .select_from(installation)
+        .outerjoin(models.ExtensionApproval, approval_join())
         .outerjoin(
             delivery,
             and_(
@@ -190,6 +202,7 @@ def review(
         **fields,
         revision=revision,
         approval=summary,
+        needs_decision=any(r.waiting for r in rows) if rows else not approval,
         hashes=hashes,
         files=files,
         evidence_revision=_digest(

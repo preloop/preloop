@@ -253,6 +253,7 @@ class CRUDExtensionRiskCheck:
                 *identities,
                 ext.content_hash,
                 func.max(ext.content_hash_status).label("hash_status"),
+                func.bool_and(ext.source_kind == "builtin").label("builtin"),
                 func.max(ext.details["skill_origin"].as_string()).label("origin"),
                 func.max(ext.details["read_problem"].as_string()).label("reason"),
             )
@@ -319,6 +320,8 @@ class CRUDExtensionRiskCheck:
             problem = None
             if row.extension_kind == "mcp_server":
                 problem = "metadata_only"
+            elif not digest and row.extension_kind == "plugin" and row.builtin:
+                problem = "builtin_plugin"
             elif not digest:
                 problem = row.reason or row.hash_status
             elif not row.stored_count:

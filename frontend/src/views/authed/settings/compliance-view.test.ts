@@ -280,7 +280,7 @@ const AGENT = (
 describe('compliance items', () => {
   it('maps extension states and agent verdicts to one vocabulary', () => {
     // protects=the three tabs; fails_when=content drift or an undecided
-    // extension lands outside "Needs a decision"; no_claim=server states.
+    // extension lands outside "Unreviewed or unverified"; no_claim=server states.
     expect(extensionItem(AGG('a', 'unknown', 1)).verdict).to.equal(
       'needs_decision'
     );
@@ -318,7 +318,7 @@ describe('compliance items', () => {
       .split('\n');
     expect(csv[0]).to.contain('2026-12-01');
     expect(csv[2]).to.contain(
-      'Needs a decision,Nobody decided,extension,alpha'
+      'Unreviewed or unverified,Nobody decided,extension,alpha'
     );
   });
 
@@ -1077,7 +1077,7 @@ describe('Compliance view', () => {
     );
     expect(
       el.shadowRoot!.querySelector('[data-testid="empty"]')!.textContent
-    ).to.contain('Nothing is waiting for a decision.');
+    ).to.contain('No unreviewed, changed or unverified items.');
     expect(el.shadowRoot!.querySelector('[data-testid="no-agents"]')).to.exist;
   });
 

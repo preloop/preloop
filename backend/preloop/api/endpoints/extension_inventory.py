@@ -356,7 +356,11 @@ def list_extensions(
     person_id: UUID | None = None,
     verdict: ExtensionVerdict | None = Query(
         default=None,
-        description="Only rows whose effective state is in this Compliance verdict",
+        description=(
+            "Filter by verdict. Without a discovery rule, needs_decision excludes "
+            "initial inventory unless an approval no longer matches. Use state for "
+            "the full compliance inventory."
+        ),
     ),
     approval_mode: Literal["legacy_any_version"] | None = Query(
         default=None,

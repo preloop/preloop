@@ -202,7 +202,7 @@ describe('Review agent type', () => {
     ).to.equal('Refused');
     expect(typeOutcome('Deny type', '2.1.4', none)).to.equal('Refused');
     expect(typeOutcome('Reset decision', '2.1.4', none)).to.equal(
-      'Needs a decision'
+      'No decision'
     );
     expect(compareVersions('2.10.0', '2.9.9')).to.be.greaterThan(0);
   });
