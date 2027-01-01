@@ -7,6 +7,7 @@ import { currentConsoleSession } from '../console-session';
 import { getConsoleAuthIdentity } from '../utils/console-auth-identity';
 import { REST_API_PREFIX } from '../api-path';
 import { confirmDialog } from './confirm-dialog';
+import { audienceChoice } from './server-audience';
 import { setupLink } from './upstream-connections';
 import {
   CATALOG_CATEGORIES,
@@ -215,6 +216,21 @@ export class MCPServerForm extends LitElement {
   protected authType = 'none';
 
   @state() protected agentKeyHeader = 'Authorization';
+  @state() protected onlyMe = false;
+
+  protected audience() {
+    if (this.server)
+      return html`<p>
+        Who can use this server ·
+        ${this.server.only_me ? 'Only me' : 'Everyone in the account'}. Change
+        this in Tools → Manage servers.
+      </p>`;
+    return audienceChoice(this.onlyMe, (mine) => {
+      this.onlyMe = mine;
+      if (mine) this.connectionMode = 'shared';
+    });
+  }
+
   @state() protected connectionMode = 'shared';
 
   @state()
@@ -678,7 +694,9 @@ export class MCPServerForm extends LitElement {
                     : ''
                 }
                 ${this.useApiKey ? html`<p role="note">This changes how everyone connects to this server. To give one caller a key, open that caller’s connection settings.</p>` : ''}
+                ${this.audience()}
                 <sl-select
+                  ?disabled=${this.onlyMe}
                   label="Connection mode"
                   name="connection_mode"
                   .value=${this.connectionMode}
@@ -691,7 +709,9 @@ export class MCPServerForm extends LitElement {
                       this.bearerToken = '';
                   }}
                 >
-                  <sl-option value="shared">Shared connection</sl-option>
+                  <sl-option value="shared"
+                    >${this.onlyMe || this.server?.only_me ? 'My connection' : 'Shared connection'}</sl-option
+                  >
                   ${this.canManageDiscovery || this.server?.connection_mode === 'per_member' ? html`<sl-option value="per_member">Each member signs in</sl-option>` : ''}
                 </sl-select>
                 ${
@@ -748,6 +768,8 @@ export class MCPServerForm extends LitElement {
         }
         ${
           !choosing &&
+          !this.onlyMe &&
+          !this.server?.only_me &&
           this.connectionMode === 'shared' &&
           this.authType !== 'none'
             ? html`<p class="help-text">
@@ -768,7 +790,7 @@ export class MCPServerForm extends LitElement {
         ${
           // Sharing and tags of an existing server, where the deployment
           // reports the capability; nothing otherwise.
-          this.server?.id
+          this.server?.id && !this.server.only_me
             ? html`<capability-extension
                 name="resource-access"
                 style="display: contents;"
@@ -1286,6 +1308,7 @@ export class MCPServerForm extends LitElement {
 
   protected _pickCatalog(entry: api.CatalogServer | null) {
     this._choosing = false;
+    this.onlyMe = false;
     this.manuallySelectedAuth = false;
     this.authProbeGeneration++;
     this.probing = false;
@@ -1638,6 +1661,7 @@ export class MCPServerForm extends LitElement {
       name: this.serverName,
       url: this.serverUrl,
       transport: this.transport,
+      ...(!target && this.onlyMe ? { only_me: true } : {}),
       connection_mode: this.connectionMode,
       ...(individualOAuth && headerSupported
         ? { agent_key_header: header }
@@ -1674,6 +1698,7 @@ export class MCPServerForm extends LitElement {
         (target?.connection_mode || 'shared') !== serverData.connection_mode;
       const confirmed =
         !!saved?.id &&
+        (!this.onlyMe || saved.only_me === true) &&
         (!target || saved.id === target.id) &&
         !saved.read_only &&
         !saved.is_shared &&

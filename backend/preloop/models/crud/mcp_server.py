@@ -589,7 +589,7 @@ class CRUDMCPServer(CRUDBase[models.MCPServer]):
         return query.first()
 
     def get_by_name(
-        self, db: Session, account_id: str, name: str
+        self, db: Session, account_id: str, name: str, *, owner_id: Any = None
     ) -> Optional[models.MCPServer]:
         """Retrieve an MCP server by name and account.
 
@@ -601,12 +601,19 @@ class CRUDMCPServer(CRUDBase[models.MCPServer]):
         Returns:
             The MCP server object if found, otherwise None.
         """
+        from .server_access import private_sql
+
+        permitted = ~private_sql(self.model)
+        if owner_id:
+            permitted = permitted | (self.model.owner_user_id == owner_id)
         return (
             db.query(self.model)
             .filter(
+                permitted,
                 self.model.account_id == account_id,
                 self.model.name == name,
             )
+            .order_by(private_sql(self.model), self.model.id)
             .first()
         )
 
@@ -756,6 +763,7 @@ class CRUDMCPServer(CRUDBase[models.MCPServer]):
             self.model.account_id,
             self.model.owner_user_id,
             self.model.runner_shared,
+            self.model.only_me,
         ).where(self.model.status == "active")
         order = (self.model.created_at, self.model.id)
         own = db.execute(

@@ -115,6 +115,10 @@ def review(
         server, _, configured = agent_access.server_metadata(
             db, account.id, sid, lock=lock
         )
+        from preloop.services.runner_mcp import can_use
+
+        if not can_use(server, owner):
+            raise LookupError("Server unavailable")
         if server.status != "active":
             raise ValueError("Choose an active server.")
         if server.connection_mode == "per_member":
@@ -244,7 +248,7 @@ def review(
     if not lock:
         tools = [
             t
-            for t in access_samples.inventory(db, account.id)
+            for t in access_samples.inventory(db, account.id, viewer=user)
             if f"{t.server_id}/{t.tool_name}" in inventory
         ]
         examples = access.choose_samples(

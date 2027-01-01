@@ -6,6 +6,12 @@ sign-ins**. In Classic, open **Tools → Your connections**.
 
 ## Personal provider sign-in
 
+Choose **Everyone in the account** and **Each member signs in** when your
+team needs the same tools but each person should use their own provider
+permissions. For a tool only you and your personal agents need, choose
+[Only me](external-mcp.md) when adding the server. Hiding a team server
+only changes your list. It leaves the connection and permissions in place.
+
 **Discovery** lets Preloop list tools for the account. Even when the server
 is active, check **Your connection** to see whether you can sign in or
 need to reconnect.

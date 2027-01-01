@@ -11,6 +11,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from preloop.models import models
+from .server_access import private_sql
 from preloop.models.crud.agent_note_policy import seeded_rule
 
 # Display and tree order; Start shows the cards in this order.
@@ -183,7 +184,9 @@ def has_setup(db: Session, account_id: UUID) -> bool:
     rule = models.ToolAccessRule
     created = models.Account.created_at
     probes = [
-        exists().where(models.MCPServer.account_id == account_id),
+        exists().where(
+            models.MCPServer.account_id == account_id, ~private_sql(models.MCPServer)
+        ),
         exists().where(models.ManagedAgent.account_id == account_id),
         exists().where(
             models.Flow.account_id == account_id,

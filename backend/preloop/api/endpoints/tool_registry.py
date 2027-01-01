@@ -93,6 +93,7 @@ def registry_directory(
         db,
         account,
         "registry",
+        viewer=current_user,
         q=q,
         state=state,
         sort=sort,
@@ -140,7 +141,12 @@ def list_registry(
 ) -> list[RegistryEntryResponse]:
     """List only the current account's observed execution routes."""
     entries = tool_registry.list_entries(
-        db, account_id=account.id, state=state, page=page, page_size=page_size
+        db,
+        account_id=account.id,
+        state=state,
+        page=page,
+        page_size=page_size,
+        viewer=current_user,
     )
     servers, agents = tool_registry.display_names(
         db, account_id=account.id, entries=entries
@@ -177,8 +183,14 @@ def decide_registry(
         # its id first and use that same order here to avoid inverse lock ordering.
         crud_account_halt.lock_account(db, account_id=account.id)
         entry = tool_registry.get(db, account_id=account.id, entry_id=entry_id)
+        from preloop.models.crud.server_access import check_selection
+
         if entry is None:
             raise HTTPException(404, "Tool registry entry not found")
+        try:
+            check_selection(db, current_user, None, [entry])
+        except LookupError:
+            raise HTTPException(404, "Tool registry entry not found") from None
         adapter = SyncApprovalSession(db)
         request = (
             await get_approval_request_for_update_async(

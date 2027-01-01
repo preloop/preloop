@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from preloop.api.auth.jwt import get_current_active_user
 from preloop.api.endpoints.tools import BUILTIN_TOOLS
 from preloop.models import models
-from preloop.models.crud import agent_access, tool_sets
+from preloop.models.crud import agent_access, server_access, tool_sets
 from preloop.models.db.session import get_db_session
 
 router = APIRouter(prefix="/tool-sets", tags=["Tool sets"])
@@ -215,6 +215,7 @@ def member_access(
         if sources
         else {}
     )
+    hidden = server_access.hidden_sets(db, user) if sources else set()
     return MemberAccess(
         can_manage=tool_sets.can_manage(db, user),
         assignments=[
@@ -226,7 +227,7 @@ def member_access(
                 enabled=row.enabled,
             )
             for item in sources
-            if (row := rows.get(item.tool_set_id))
+            if item.tool_set_id not in hidden and (row := rows.get(item.tool_set_id))
         ],
     )
 
@@ -238,9 +239,11 @@ def list_sets(
     """List the account's sets."""
     callers = tool_sets.bound_callers(db, user.account_id)
     private = agent_access.private_sets(db, user.account_id)
+    hidden = server_access.hidden_sets(db, user)
     return [
         _view(row, callers.get(row.id, []), private=row.id in private)
         for row in tool_sets.list_sets(db, user.account_id)
+        if row.id not in hidden
     ]
 
 
@@ -269,7 +272,12 @@ def directory(
             return {"can_manage": False, "matched": 0, "total": 0}
         return {"can_manage": False, "items": [], "nextCursor": None}
     try:
-        return tool_sets.directory(db, user.account_id, **filters.model_dump())
+        return tool_sets.directory(
+            db,
+            user.account_id,
+            hidden=server_access.hidden_sets(db, user),
+            **filters.model_dump(),
+        )
     except ValueError as exc:
         raise HTTPException(422, "Invalid directory cursor or sort") from exc
 
@@ -282,7 +290,7 @@ def selection(
 ) -> dict[str, Any]:
     """Read one editable selection, keeping assignments separately paged."""
     row = tool_sets.get_set(db, user.account_id, set_id)
-    if row is None:
+    if row is None or row.id in server_access.hidden_sets(db, user):
         raise HTTPException(404, "Tool set unavailable")
     return {
         **_view(
@@ -331,6 +339,15 @@ def projection(
 ) -> dict[str, Any]:
     """Preview the strictest applicable set without changing the caller."""
     with _translate_errors(db):
+        server_access.check_selection(
+            db,
+            user,
+            payload.target,
+            [*payload.proposed.members, *payload.proposed.rules]
+            if payload.proposed
+            else [],
+        )
+        server_access.check_selection(db, user, payload.previous, [])
         return tool_sets.project_assignment(db, user.account_id, **payload.model_dump())
 
 
@@ -345,6 +362,9 @@ def review(
 ) -> dict[str, Any]:
     """Inspect an unsaved selection using the same read hints as dispatch."""
     with _translate_errors(db):
+        server_access.check_selection(
+            db, user, set_id, [*payload.members, *payload.rules]
+        )
         return tool_sets.review_selection(
             db,
             user.account_id,
@@ -364,6 +384,9 @@ def _save(
 ) -> SetView:
     """Write all endpoint settings and members together."""
     with _translate_errors(db):
+        server_access.check_selection(
+            db, user, set_id, [*payload.members, *payload.rules]
+        )
         if review is not None:
             checked = tool_sets.review_selection(
                 db, user.account_id, set_id, payload.model_dump(), saving=True
@@ -424,6 +447,7 @@ def delete_set(
 ) -> Response:
     """Delete an unbound set."""
     with _translate_errors(db):
+        server_access.check_selection(db, user, set_id, [])
         tool_sets.remove(db, user.account_id, set_id)
     return Response(status_code=204)
 
@@ -437,6 +461,8 @@ def bind_key(
 ) -> Response:
     """Bind or unbind one account key."""
     with _translate_errors(db):
+        server_access.check_selection(db, user, payload.tool_set_id, [])
+        server_access.check_selection(db, user, payload.previous, [])
         payload.check(db, user.account_id, "keys", str(key_id))
         tool_sets.bind_key(db, user.account_id, key_id, payload.tool_set_id)
     return Response(status_code=204)
@@ -452,6 +478,8 @@ def bind_client(
 ) -> Response:
     """Bind or unbind one account sign-in connection."""
     with _translate_errors(db):
+        server_access.check_selection(db, user, payload.tool_set_id, [])
+        server_access.check_selection(db, user, payload.previous, [])
         payload.check(db, user.account_id, "clients", client_id, user_id)
         tool_sets.bind_client(
             db, user.account_id, user_id, client_id, payload.tool_set_id
@@ -474,9 +502,11 @@ def list_callers(
     user: models.User = Depends(admin), db: Session = Depends(get_db_session)
 ) -> list[AssignmentChoice]:
     """List assignment choices within one account."""
+    hidden = server_access.hidden_sets(db, user)
     return [
         AssignmentChoice(**row)
         for row in tool_sets.assignment_choices(db, user.account_id)
+        if row["tool_set_id"] not in hidden
     ]
 
 
@@ -490,6 +520,8 @@ def bind_principal(
 ) -> Response:
     """Assign a member, team or managed agent to a tool set."""
     with _translate_errors(db):
+        server_access.check_selection(db, user, payload.tool_set_id, [])
+        server_access.check_selection(db, user, payload.previous, [])
         # Directory edits carry the prior binding (including an explicit null).
         # The grant wizard instead supplies the access comparison revision.
         if "previous" in payload.model_fields_set or payload.review is not None:

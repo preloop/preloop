@@ -77,6 +77,7 @@ def _tool_calls(
         return [Example("Custom call", "custom", result)]
     rows = preview_samples(
         db,
+        viewer=user,
         account_id=user.account_id,
         subject_kind=kind,
         subject_id=subject,

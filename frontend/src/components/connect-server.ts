@@ -86,6 +86,7 @@ interface Receipt {
 
 /** What a person entered. Keys and client secrets are never part of it. */
 interface TypedServer {
+  onlyMe?: boolean;
   entry?: string;
   name: string;
   url: string;
@@ -138,6 +139,7 @@ export class ConnectServer extends MCPServerForm {
   private readonly draft = new FormDraft<TypedServer>(this, {
     kind: 'server',
     read: () => ({
+      onlyMe: this.onlyMe,
       entry: this._catalogEntry?.id ?? this.draftEntry,
       name: this.serverName,
       url: plainAddress(this.serverUrl.trim()),
@@ -307,6 +309,7 @@ export class ConnectServer extends MCPServerForm {
     this.transport = typed.transport;
     this.authType = typed.auth;
     this.agentKeyHeader = typed.header;
+    this.onlyMe = typed.onlyMe === true;
     this.connectionMode = typed.mode;
     this.oauthClientId = typed.clientId;
     this.oauthIssuer = typed.issuer;
@@ -315,6 +318,7 @@ export class ConnectServer extends MCPServerForm {
     if (typed.checked) this.checkedUrl = typed.url;
   }
   private startOver(): void {
+    this.onlyMe = false;
     this.draft.finish();
     this.draftEntry = '';
     if (this.server) {
@@ -542,7 +546,9 @@ export class ConnectServer extends MCPServerForm {
             ? 'bearer'
             : 'none';
       this.connectionMode =
-        result.can_manage && this.authType !== 'none' ? 'per_member' : 'shared';
+        !this.onlyMe && result.can_manage && this.authType !== 'none'
+          ? 'per_member'
+          : 'shared';
     }
     const first = this.checkedUrl !== this.serverUrl;
     this.checkedUrl = this.serverUrl;
@@ -1084,7 +1090,11 @@ export class ConnectServer extends MCPServerForm {
       </details>`;
   }
   private signin(): unknown {
-    return html`<p>Choose how people will sign in to ${this.serverName}.</p>
+    return html`${this.audience()}
+      <p>
+        ${this.onlyMe || this.server?.only_me ? 'Choose how you will sign in to' : 'Choose how people will sign in to'}
+        ${this.serverName}.
+      </p>
       ${this.unchecked ? html`<p>The address was not checked, so Preloop cannot suggest a sign-in. Choose the one this server needs.</p>` : nothing}
       <sl-select
         name="auth_type"
@@ -1095,7 +1105,7 @@ export class ConnectServer extends MCPServerForm {
           this.bearerToken = '';
           this.oauthClientSecret = '';
           this.connectionMode =
-            this.impact?.can_manage && this.authType !== 'none'
+            !this.onlyMe && this.impact?.can_manage && this.authType !== 'none'
               ? 'per_member'
               : 'shared';
         }}
@@ -1106,7 +1116,7 @@ export class ConnectServer extends MCPServerForm {
         ><sl-option value="api_key">API key header</sl-option>
       </sl-select>
       ${
-        this.authType !== 'none' && this.impact?.can_manage
+        !this.onlyMe && this.authType !== 'none' && this.impact?.can_manage
           ? html` <sl-select
               label="Who signs in"
               name="connection_mode"
@@ -1125,6 +1135,8 @@ export class ConnectServer extends MCPServerForm {
       ${this.authType === 'oauth' ? this.moreOptions(this._oauthFields(), !!this.impact?.can_manage) : nothing}`;
   }
   private consequence(): string {
+    if (this.onlyMe || this.server?.only_me)
+      return 'Only you and your personal agents can use this server. Account rules and approvals still apply.';
     return this.authType === 'none'
       ? 'The server will receive calls without a credential.'
       : this.connectionMode === 'per_member'

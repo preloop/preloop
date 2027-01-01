@@ -1032,7 +1032,11 @@ def setup(
         db, account, user_id=actor.id, agent_id=agent_id, bound_id=bound
     )
     t = models.ToolSet
-    stmt = select(t.id, t.name, t.slug).where(t.account_id == account, t.enabled)
+    from .server_access import hidden_sets
+
+    stmt = select(t.id, t.name, t.slug).where(
+        t.account_id == account, t.enabled, t.id.not_in(hidden_sets(db, actor))
+    )
     if bound:
         stmt = stmt.where(t.id == bound)
     elif not admin:

@@ -136,11 +136,22 @@ def list_entries(
     state: str | None = None,
     page: int = 0,
     page_size: int = 50,
+    viewer: models.User | None = None,
 ) -> list[models.ToolRegistryEntry]:
     """Return one stable page without exposing entries from another account."""
     stmt = select(models.ToolRegistryEntry).where(
         models.ToolRegistryEntry.account_id == account_id
     )
+    if viewer is not None:
+        from .server_access import visible_sql
+
+        s, entry = models.MCPServer, models.ToolRegistryEntry
+        stmt = stmt.where(
+            entry.mcp_server_id.is_(None)
+            | entry.mcp_server_id.in_(
+                select(s.id).where(s.account_id == account_id, visible_sql(s, viewer))
+            )
+        )
     if state:
         stmt = stmt.where(models.ToolRegistryEntry.state == state)
     return list(

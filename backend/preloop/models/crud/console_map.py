@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session, lazyload
 
 from preloop.models.crud.member_display import member_name, named_users
 from preloop.models import models
+from .server_access import visible_sql, visible_rule_sql
 from preloop.models.crud.owner_consent import visible_approval
 from preloop.plugins import account_hooks
 
@@ -215,10 +216,10 @@ def _query(db: Session, scope: MapScope, kind: Kind) -> Any:
         return stmt.where(false()) if subject else stmt
     if kind == "rule":
         r = models.ToolAccessRule
-        return select(r).where(r.account_id == account)
+        return select(r).where(r.account_id == account, visible_rule_sql(scope.user))
     if kind == "server":
         s = models.MCPServer
-        return select(s).where(s.account_id == account)
+        return select(s).where(s.account_id == account, visible_sql(s, scope.user))
     if kind == "model":
         m2 = models.AIModel
         return select(m2).where(m2.account_id == account)
@@ -605,6 +606,7 @@ def edges_for(
                 .join(srv, srv.id == asg.server_id)
                 .where(
                     srv.account_id == account,
+                    visible_sql(srv, scope.user),
                     asg.agent_id.is_not(None),
                     or_(asg.agent_id.in_(agents), asg.server_id.in_(servers)),
                 )
@@ -625,6 +627,7 @@ def edges_for(
                 .join(srv, srv.id == con.server_id)
                 .where(
                     srv.account_id == account,
+                    visible_sql(srv, scope.user),
                     con.user_id.is_not(None),
                     con.state == "connected",
                     or_(con.user_id.in_(people), con.server_id.in_(servers)),

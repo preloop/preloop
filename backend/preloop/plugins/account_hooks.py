@@ -548,6 +548,10 @@ def filter_viewable(
     ``VISIBLE_*`` constants and is passed in ``ctx.attributes``. With no
     authorizer registered the rows come back unchanged, in order.
     """
+    if resource_type == VISIBLE_MCP_SERVER:
+        from preloop.services.runner_mcp import can_use
+
+        resources = [row for row in resources if can_use(row, user)]
     if _authorizer is None:
         return list(resources)
     ctx = AuthorizationContext(

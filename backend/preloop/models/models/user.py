@@ -14,7 +14,7 @@ from sqlalchemy import (
     UniqueConstraint,
     false,
 )
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import ARRAY, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship, query_expression
 from sqlalchemy.types import Boolean
 
@@ -88,6 +88,10 @@ class User(Base):
     """
 
     __tablename__ = "user"
+
+    hidden_mcp_servers: Mapped[list[uuid.UUID]] = mapped_column(
+        ARRAY(UUID(as_uuid=True)), default=list, server_default="{}"
+    )
 
     tool_set_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("tool_set.id", deferrable=True, initially="IMMEDIATE"), index=True
