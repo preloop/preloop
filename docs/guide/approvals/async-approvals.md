@@ -91,7 +91,7 @@ this example.
 {
   "status": "pending_approval",
   "request_id": "8f14e45f-…",
-  "message": "Nothing will wake you up. Call get_approval_status(request_id='8f14e45f-…') again now. Do not finish your turn or ask the person to report back while the request is open.",
+  "message": "To be notified, call get_approval_status(request_id='8f14e45f-…', wake_url='<your HTTPS webhook>') once and collect with get_approval_status when notified, or use a timer with get_approval_status.",
   "poll_interval_seconds": 15,
   "timeout_seconds": 600,
   "channels": ["email", "mobile_push"]
@@ -123,9 +123,47 @@ call hands off. The request keeps the same deadline across polls and retries.
 
 ### 2. Agent Polls for Decision
 
-Call `get_approval_status(request_id)` with the original credential and session
-as soon as the call returns pending. Nothing wakes the agent up. Keep the
-turn open and check again without asking the person to report back. For longer
+**If your agent can watch a webhook**, start watching a private HTTPS URL
+and register it once with the original credential and session. For example,
+after a tool returns pending, call `get_approval_status` with these arguments.
+
+```json
+{
+  "request_id": "8f14e45f-ea15-4f69-9a7d-9e3be70a9000",
+  "wake_url": "https://example.com/hooks/approval-ready"
+}
+```
+
+Registration returns `{"wake":"registered"}` with collection instructions.
+It never runs the held call. The first registration wins. Approval, decline,
+expiry or cancellation makes a single notification due on the next outbound
+worker pass, even if the request was already closed. The POST body contains
+only these two fields.
+
+```json
+{"request_id":"8f14e45f-ea15-4f69-9a7d-9e3be70a9000","status":"decided"}
+```
+
+Return a 2xx response promptly. Deduplicate by the `Idempotency-Key` header.
+A lost response or worker restart can cause another attempt with the same key,
+up to four attempts in total. When notified, call `get_approval_status` with
+just the original `request_id` to collect the result. Never resubmit the tool.
+Both consoles show the subscription and its delivery receipt on the request.
+Delivery means the receiver accepted the POST. The agent still has to collect.
+
+Agent webhooks are enabled by default because only the requester can opt in
+and only a public HTTPS destination can receive this minimal message. Preloop
+checks DNS at registration and on every attempt, pins the checked address,
+ignores redirects and response bodies, and erases the encrypted URL after
+delivery or final failure. Each account can start 10 registrations per minute
+and have 50 outstanding. To disable them, set `agent_webhooks` to `false` on
+the account (`PATCH /api/v1/account/details`) or the approval route
+(`PUT /api/v1/approval-routes/{id}` or the route in policy YAML). Either switch
+blocks registration and queued deliveries.
+
+**Without a webhook**, or if registration fails, use a timer and call
+`get_approval_status(request_id)` with the original credential and session.
+Keep the turn open if the client cannot schedule a later check. For longer
 waits use the latest `poll_interval_seconds`. Check every 15 seconds for the first five minutes
 from creation, every minute through the first hour, then every five minutes.
 Make a final check at the deadline if the decision is still pending. If the
@@ -134,8 +172,7 @@ the status tool needs an operator to check the request.
 
 If the caller disconnects while it waits, the call does not run on its own. The
 request stays open, says that the caller disconnected, and the call runs when
-the agent asks again. It can do so in two ways: poll with the `request_id`, or
-make the same call again. An identical call from the same agent and session,
+the agent polls with the `request_id`. An identical call from the same agent and session,
 with the same tool, arguments and route, joins the open request instead of
 creating a second one, and the approved call runs once. This holds for one
 hour after the approval. A call that differs in any of these asks for its own
@@ -455,6 +492,7 @@ Called by the agent to poll approval status.
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `request_id` | string | Yes | The approval request ID returned by the original tool call |
+| `wake_url` | string | No | Register one private HTTPS notification. Omit when collecting. |
 
 ### REST Endpoints
 

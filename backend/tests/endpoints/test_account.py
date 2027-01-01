@@ -23,6 +23,17 @@ class TestAccountDetails:
         assert isinstance(data["created_at"], str)
         assert isinstance(data["updated_at"], str)
 
+    def test_agent_webhook_switch(self, client: TestClient) -> None:
+        """An opt-out survives unrelated edits."""
+        path = "/api/v1/account/details"
+        assert client.get(path).json()["agent_webhooks"] is True
+        assert client.patch(path, json={"agent_webhooks": False}).status_code == 200
+        assert (
+            client.patch(path, json={"approval_email_held_content": True}).status_code
+            == 200
+        )
+        assert client.get(path).json()["agent_webhooks"] is False
+
     def test_patch_account_details_success(self, client: TestClient):
         """Test PATCH /account/details updates organization name."""
         response = client.patch(

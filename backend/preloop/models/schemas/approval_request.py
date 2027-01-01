@@ -512,6 +512,7 @@ class ApprovalRequestResponse(ApprovalRequestBase):
     external_result: Optional[Dict[str, Any]] = None
     external_handoff_state: Optional[str] = None
     status: str
+    wake_state: str | None = None
     delivery: list[dict[str, str | None]] = Field(default_factory=list)
     unreachable: bool = False
     chat_delivery_status: Literal["sent", "failed", "late"] | None = None

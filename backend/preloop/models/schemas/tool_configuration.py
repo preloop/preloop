@@ -155,6 +155,7 @@ class ApprovalWorkflowBase(RouteFields):
     require_reason: Optional[bool] = Field(
         False, description="Whether approver must provide a reason"
     )
+    agent_webhooks: bool = True
     blocking_wait_seconds: int = Field(
         100,
         ge=1,

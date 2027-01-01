@@ -275,6 +275,9 @@ class ApprovalWorkflow(Base):
         default=False,
         comment="Whether approver must provide a reason",
     )
+    agent_webhooks: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default="true"
+    )
     blocking_wait_seconds: Mapped[int] = mapped_column(
         Integer, nullable=False, default=100, server_default="100"
     )

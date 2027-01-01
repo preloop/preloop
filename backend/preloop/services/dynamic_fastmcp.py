@@ -3856,6 +3856,44 @@ async def proxied_tool_wrapper({params_str}):
             invocation_tools = await self._invocation_tools(name)
             name = _builtin_aliases(caller, invocation_tools).get(name, name)
 
+        from preloop.services.approval_wake import secret_url
+
+        token = None
+        if run_middleware and name == "get_approval_status":
+            arguments = dict(arguments)
+            value = arguments.pop("wake_url", None)
+            if value is not None and not isinstance(value, str):
+                return _tool_error_result("Invalid wake_url")
+            token = secret_url.set(value)
+        try:
+            return await self._dispatch_tool(
+                name,
+                arguments,
+                version,
+                run_middleware,
+                _code_child,
+                caller,
+                discovery,
+                search,
+                invocation_tools,
+            )
+        finally:
+            if token is not None:
+                secret_url.reset(token)
+
+    async def _dispatch_tool(
+        self,
+        name: str,
+        arguments: dict,
+        version: Any,
+        run_middleware: bool,
+        _code_child: tuple[CodeEntry, str] | None,
+        caller: Any,
+        discovery: bool,
+        search: SearchTools | None,
+        invocation_tools: list[Tool] | None,
+    ) -> Any:
+        """Authorize, audit and dispatch a canonical tool call."""
         # Check even on FastMCP re-entry and approval replay. Scope grants do
         # not replace the account, tool, runtime or policy checks below.
         # A bridge read needs only read authority. The broker additionally

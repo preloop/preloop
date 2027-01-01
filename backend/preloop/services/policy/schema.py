@@ -369,6 +369,7 @@ class ApprovalWorkflowDefinition(RouteFields):
         None,
         description="Name of policy to escalate to when AI is uncertain (for fallback_behavior='escalate')",
     )
+    agent_webhooks: bool = True
     blocking_wait_seconds: int = Field(100, ge=1)
     async_approval: bool = Field(
         False,

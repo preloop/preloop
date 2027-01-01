@@ -329,7 +329,7 @@ class TestRegisteredToolBehaviour:
         assert "every 15 seconds" in message
         assert "while the request is open" in message
         assert ("Do not finish your turn" in message) is not question
-        assert ("Nothing will wake you up" in message) is not question
+        assert ("Without a webhook" in message) is not question
         assert "100 seconds" not in message
 
     async def test_approval_replay_honours_flow_tool_aliases(

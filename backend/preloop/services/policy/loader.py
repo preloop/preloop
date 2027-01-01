@@ -1758,6 +1758,8 @@ class PolicyApplier:
                 or self.restoring
             ):
                 data["timeout_seconds"] = item.timeout_seconds
+            if "agent_webhooks" in item.model_fields_set or existing is None:
+                data["agent_webhooks"] = item.agent_webhooks
             if "blocking_wait_seconds" in item.model_fields_set or existing is None:
                 data["blocking_wait_seconds"] = item.blocking_wait_seconds
             if "close_on_decline" in item.model_fields_set or existing is None:
@@ -2447,6 +2449,7 @@ def export_current_policy(
             **crud_approval_workflow.export_recipient_names(db, workflow=policy),
             name=policy.name,
             description=policy.description,
+            agent_webhooks=getattr(policy, "agent_webhooks", True),
             blocking_wait_seconds=getattr(policy, "blocking_wait_seconds", 100),
             timeout_seconds=_export_workflow_timeout(policy),
             close_on_decline=policy.close_on_decline,

@@ -335,14 +335,14 @@ async def _wait_for_replay(
     return True
 
 
-async def _announce_replay(approval_id: Any, call_state: str) -> None:
-    """Tell open pages that an approved call started or ended.
+async def _announce_replay(approval_id: Any, call_state: str | None = None) -> None:
+    """Refresh open pages when a call or its webhook changes.
 
     Best effort and bounded: a slow broker never holds up the call itself.
 
     Args:
         approval_id: The approval request whose call it is.
-        call_state: ``running``, or how the call ended.
+        call_state: Running or final call state. Omit for a wake receipt.
     """
     from preloop.models.crud.approval_request import get_approval_request_async
     from preloop.models.db.session import get_async_db_session
@@ -354,7 +354,12 @@ async def _announce_replay(approval_id: Any, call_state: str) -> None:
                 request = await get_approval_request_async(db, approval_id)
                 if request is not None:
                     await ApprovalService(db, "")._broadcast_approval_update(
-                        request, "updated", {"call_state": call_state}, webhook=False
+                        request,
+                        "updated",
+                        {"call_state": call_state}
+                        if call_state
+                        else {"wake_state": request.wake_state},
+                        webhook=False,
                     )
     except Exception as exc:  # noqa: BLE001 - the page catches up on its next read
         logger.warning("Replay announcement failed: %s", type(exc).__name__)
@@ -2746,8 +2751,12 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
     async def get_approval_status(
         request_id: str,
         ctx: Optional[Context] = None,
+        wake_url: str | None = None,
     ) -> str:
         """Check the status of a pending approval request.
+
+        Supply wake_url once to register a private HTTPS notification without
+        running the call. After notification, omit wake_url to collect the result.
 
         For synchronous calls wait for the original response. If polling is
         unavailable, stop and ask the operator to check the request. Never
@@ -2757,8 +2766,8 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
         Other clients can also receive the event log, votes and comments.
 
         Call this after a tool returns a response with status 'pending_approval'
-        to follow the request through its approval route. For replayable calls,
-        check again now while pending and keep your turn open. Questions can
+        to follow the request through its approval route. Without a webhook
+        or timer, keep your turn open and check again. Questions can
         deliver an answer on a later turn. Follow the returned instructions
         and poll_interval_seconds for longer waits. Stop on a terminal decision
         or error.
@@ -2767,6 +2776,13 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
         from preloop.services.dynamic_fastmcp_http import get_current_user_context
         from preloop.models.db.session import get_async_db_session
 
+        from preloop.services import approval_wake as wake
+        from preloop.models.crud import approval_wake as outbox
+        from preloop.config import settings
+        from preloop.utils.encryption import encrypt_value
+
+        if wake_url is None:
+            wake_url = wake.secret_url.get()
         user_context = get_current_user_context()
 
         if not user_context:
@@ -2806,6 +2822,47 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                         return json.dumps(
                             {
                                 "error": f"Approval request '{request_id}' not found or access denied"
+                            }
+                        )
+                    if wake_url is not None:
+                        if not wake.owns(user_context, approval_request):
+                            return json.dumps(
+                                {"error": "Approval not found or access denied"}
+                            )
+                        if approval_request.wake_state:
+                            return json.dumps(
+                                {
+                                    "wake": approval_request.wake_state,
+                                    "message": "A webhook was already registered. The destination cannot be changed.",
+                                }
+                            )
+                        if (
+                            not settings.webhook_delivery_enabled
+                            or not await outbox.allowed(db, approval_request)
+                        ):
+                            return json.dumps(
+                                {"error": f"Webhook unavailable. {wake.FALLBACK}"}
+                            )
+                        if not attempt:
+                            if not await wake.prepare(
+                                db, user_context.account_id, wake_url
+                            ):
+                                return json.dumps(
+                                    {"error": f"Webhook refused. {wake.FALLBACK}"}
+                                )
+                            # Recheck ownership, limits and terminal state after DNS.
+                            continue
+                        await outbox.register(
+                            db, approval_request, encrypt_value(wake_url)
+                        )
+                        await _announce_replay(UUID(request_id))
+                        return json.dumps(
+                            {
+                                "wake": "registered",
+                                "message": (
+                                    "On notification, collect the result with "
+                                    "get_approval_status(request_id) without wake_url."
+                                ),
                             }
                         )
                     if (

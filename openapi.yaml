@@ -61324,6 +61324,10 @@ components:
           description: 'Account default runner pool: a runner id, name, or label;
             the literal ''server'' for Preloop hosted; null for any online private
             runner.'
+        agent_webhooks:
+          type: boolean
+          title: Agent Webhooks
+          default: true
         approval_email_held_content:
           type: boolean
           title: Approval Email Held Content
@@ -61364,6 +61368,10 @@ components:
           description: 'Account default runner pool: a runner id, name, or label;
             the literal ''server'' for Preloop hosted; null for any online private
             runner.'
+        agent_webhooks:
+          type: boolean
+          title: Agent Webhooks
+          default: true
         approval_email_held_content:
           anyOf:
           - type: boolean
@@ -67457,6 +67465,11 @@ components:
         status:
           type: string
           title: Status
+        wake_state:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Wake State
         delivery:
           items:
             additionalProperties:
@@ -68191,6 +68204,10 @@ components:
           title: Require Reason
           description: Whether approver must provide a reason
           default: false
+        agent_webhooks:
+          type: boolean
+          title: Agent Webhooks
+          default: true
         blocking_wait_seconds:
           type: integer
           minimum: 1.0
@@ -68425,6 +68442,10 @@ components:
           title: Require Reason
           description: Whether approver must provide a reason
           default: false
+        agent_webhooks:
+          type: boolean
+          title: Agent Webhooks
+          default: true
         blocking_wait_seconds:
           type: integer
           minimum: 1.0
@@ -68695,6 +68716,10 @@ components:
           title: Require Reason
           description: Whether approver must provide a reason
           default: false
+        agent_webhooks:
+          type: boolean
+          title: Agent Webhooks
+          default: true
         blocking_wait_seconds:
           type: integer
           minimum: 1.0
