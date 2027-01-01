@@ -83,7 +83,7 @@ def decide(
 # --- Who is a signed-in person -----------------------------------------------
 
 
-def test_a_chat_button_does_not_resume_or_start_a_session(
+def test_a_channel_token_alone_cannot_resume_or_start_a_session(
     db_session: Session,
     test_user: models.User,
     owner: models.ManagedAgent,
@@ -517,6 +517,64 @@ def _as_a_route_does(call: Any) -> Any:
         return await anyio.to_thread.run_sync(call)
 
     return anyio.run(main)
+
+
+@pytest.mark.parametrize("control", ["reachable", "offline", "terminal"])
+def test_idle_mcp_prompt_uses_only_live_agent_control(
+    db_session: Session,
+    test_user: models.User,
+    owner: models.ManagedAgent,
+    monkeypatch: pytest.MonkeyPatch,
+    control: str,
+) -> None:
+    """Check the persisted command and its target at the WebSocket boundary."""
+    from unittest.mock import AsyncMock
+
+    from preloop.api.endpoints.agent_control import agent_control_manager
+    from tests.continuation_helpers import utcnow
+    from tests.permission_helpers import grant_permission
+
+    grant_permission(db_session, test_user, "control_managed_agent")
+    wire = AsyncMock(return_value=True)
+    monkeypatch.setattr(agent_control_manager, "send_to_agent", wire)
+    asker = session(
+        db_session,
+        owner,
+        ended_at=None,
+        turn_ended_at=utcnow(),
+        turn_state="your_turn",
+        control_owned=control != "terminal",
+    )
+    owner.runtime_session_id = asker.id
+    if control == "offline":
+        owner.control_last_heartbeat_at = None
+    row = approval(
+        db_session,
+        asker,
+        owner,
+        status="pending",
+        tool_args={},
+        rule_context={"mcp_execution": "poll"},
+    )
+    plan = c.plan_for_request(db_session, row, test_user)
+    expected = "prompt" if control == "reachable" else "hold"
+    assert plan and plan.default.action == expected
+    row.status = "approved"
+    row.resolved_at = utcnow()
+    receipt = _as_a_route_does(lambda: decide(db_session, row, test_user))
+    assert receipt and receipt["action"] == expected
+    if expected == "hold":
+        wire.assert_not_awaited()
+        assert "remote control" in receipt["reason"]
+        return
+    wire.assert_awaited_once()
+    assert wire.await_args is not None
+    command = wire.await_args.kwargs
+    assert command["managed_agent_id"] == str(owner.id)
+    payload = command["envelope"].payload
+    assert not payload["start_new_session"]
+    assert payload["target_session_id"] == str(asker.id)
+    assert f"get_approval_status(request_id='{row.id}')" in payload["text"]
 
 
 def _worker_asked(

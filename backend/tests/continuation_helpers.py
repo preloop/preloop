@@ -232,6 +232,7 @@ class Sent:
         metadata: Any = None,
         compose: Any = None,
         continued: Any = None,
+        wake_agent_id: uuid.UUID | None = None,
     ) -> continuation.Delivery:
         """Stand in for ``continuation.control_delivery``."""
 
