@@ -36,28 +36,19 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi import HTTPException
 from preloop.api.endpoints import approval_bypass as bypass_endpoints
+from preloop.utils import permissions
 
 
 @pytest.fixture(autouse=True)
 def _restore_permission_modules(monkeypatch):
-    """Undo the module reloads and authorizer changes made by these tests.
-
-    The stand-in plugin must be gone from ``sys.modules`` before the reload,
-    or the reload imports it again and every later test in this worker runs
-    with it. Autouse fixtures in ``conftest.py`` set ``monkeypatch`` up first,
-    so it would only be undone after this teardown: undo it here instead.
-    """
+    """Restore the permission state before rebuilding the endpoint decorators."""
     from preloop.plugins import account_hooks
 
-    permissions = importlib.import_module("preloop.utils.permissions")
-    plugin = permissions._plugin_require_permission
     authorizer = account_hooks.get_authorizer()
     yield
     monkeypatch.undo()
     account_hooks.register_authorizer(authorizer)
-    importlib.reload(permissions)
     importlib.reload(bypass_endpoints)
-    assert permissions._plugin_require_permission is plugin
 
 
 # --------------------------------------------------------------------------
@@ -90,11 +81,9 @@ def _oss_state(monkeypatch):
     No RBAC plugin, no registered authorizer.  This is the state a stock
     self-hosted deployment is in.
     """
-    import preloop.utils.permissions as perms
-
-    monkeypatch.setattr(perms, "_plugin_require_permission", None, raising=False)
     from preloop.plugins import account_hooks
 
+    monkeypatch.setattr(permissions, "_plugin_require_permission", None)
     account_hooks.register_authorizer(None)
     return importlib.reload(bypass_endpoints)
 
@@ -107,8 +96,7 @@ def _rbac_plugin_state(monkeypatch):
     decision from the repository's own role matrix rather than a
     hard-coded deny.
     """
-    import sys
-    import types
+    from preloop.plugins import account_hooks
 
     def plugin_require_permission(permission_name):
         def decorator(func):
@@ -131,22 +119,12 @@ def _rbac_plugin_state(monkeypatch):
 
         return decorator
 
-    monkeypatch.setenv("DISABLE_PROPRIETARY_PLUGINS", "false")
-    module = types.ModuleType("preloop.plugins.proprietary.rbac.permissions")
-    module.require_permission = plugin_require_permission  # type: ignore[attr-defined]
-    monkeypatch.setitem(
-        sys.modules, "preloop.plugins.proprietary.rbac.permissions", module
+    # Reloading permissions would replace the ContextVar still used by
+    # already-imported approval handlers.
+    monkeypatch.setattr(
+        permissions, "_plugin_require_permission", plugin_require_permission
     )
-    for parent in ("preloop.plugins.proprietary", "preloop.plugins.proprietary.rbac"):
-        if parent not in sys.modules:
-            monkeypatch.setitem(sys.modules, parent, types.ModuleType(parent))
-    sys.modules["preloop.plugins.proprietary.rbac"].permissions = module  # type: ignore[attr-defined]
-
-    from preloop.plugins import account_hooks
-
     account_hooks.register_authorizer(None)
-
-    importlib.reload(sys.modules["preloop.utils.permissions"])
     return importlib.reload(bypass_endpoints)
 
 
@@ -199,6 +177,15 @@ def _call_create_bypass(actor, db, endpoints, *, gate=None, spy=None):
 
 class TestOssPermissionDegradation:
     """Establish the precondition the finding rests on."""
+
+    def test_simulated_plugin_preserves_management_mutation_context(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        mutation_context = permissions.current_mutation
+
+        _rbac_plugin_state(monkeypatch)
+
+        assert permissions.current_mutation is mutation_context
 
     def test_require_permission_is_noop_without_plugin_or_authorizer(self, monkeypatch):
         """An OSS build lets any authenticated user through the decorator."""
