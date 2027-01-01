@@ -11,6 +11,7 @@ import json
 import re
 import time
 from collections.abc import Callable
+from contextvars import ContextVar
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -23,7 +24,7 @@ from uuid import UUID, uuid4
 import httpx
 import pytest
 from fastmcp.exceptions import ToolError
-from preloop.api.endpoints import comments
+from preloop.api.endpoints import agent_settings, comments
 from preloop.models import models
 from preloop.models.crud import (
     agent_hold,
@@ -64,6 +65,7 @@ from preloop.services.model_gateway_auth import ModelGatewayAuthContext
 from preloop.services.model_gateway_budget_enforcer import reserve_agent_request
 from preloop.services.model_gateway_denials import BudgetDenialError
 from preloop.services.operation_classifier import CORE_ROUTES, OperationClass, ReadKind
+from preloop.utils import permissions
 from sqlalchemy.orm import Session
 
 from . import agent_acting_support
@@ -78,12 +80,14 @@ desk = agent_acting_support.desk
 ACTING_DEPENDENCIES = (
     "preloop.api.endpoints.account",
     "preloop.api.endpoints.agent_panel",
+    "preloop.api.endpoints.agent_review",
     "preloop.api.endpoints.agent_sessions",
     "preloop.api.endpoints.event_webhooks",
     "preloop.api.endpoints.issues",
     "preloop.api.endpoints.teams",
     "preloop.api.endpoints.users",
     "preloop.services.dynamic_mcp_server",
+    "preloop.services.management_auth",
     "preloop.services.management_tools",
 )
 
@@ -1660,6 +1664,60 @@ async def test_a_flow_card_can_be_opened_and_decided(desk: Desk, approve: bool) 
         hold = desk.hold(request["request_id"])
         desk.rig.db.refresh(hold)
         assert hold and hold.status == "cancelled"
+
+
+@pytest.mark.asyncio
+async def test_proposed_edit_uses_the_current_mutation_context(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A permissions reload replaces the context shared by dispatch and review."""
+    flow = _flow(desk.rig)
+    desk.open("Tidy up my flows.")
+    request_id = str(uuid4())
+    held = await desk.call(
+        UPDATE_FLOW,
+        path={"flow_id": str(flow.id)},
+        body={"name": "Sorted"},
+        request_id=request_id,
+    )
+    assert held["status"] == "held" and held["proposer"] == "agent"
+    monkeypatch.setattr(
+        permissions, "current_mutation", ContextVar("new", default=None)
+    )
+    decision = desk.decide(request_id)
+    assert decision.status_code == 200, decision.text
+    assert decision.json()["status"] == "committed"
+    stored = crud_flow.get(desk.rig.db, id=flow.id, refresh=True)
+    assert stored and stored.name == "Sorted"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [ToolError, LookupError])
+async def test_release_failure_logs_location_without_request_data(
+    desk: Desk,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    error: type[Exception],
+) -> None:
+    """Identify a failed release without exposing exception text or arguments."""
+    flow = _flow(desk.rig)
+    desk.open("Tidy up my flows.")
+    request = _pause(flow)
+    assert (await desk.call(UPDATE_FLOW, **request))["status"] == "held"
+
+    def refuse_release(*args: Any) -> None:
+        """Simulate a failure carrying private request data."""
+        raise error("private request detail")
+
+    monkeypatch.setattr(agent_settings, "release", refuse_release)
+    decision = desk.decide(request["request_id"])
+    assert decision.status_code == 409
+    assert decision.json() == {
+        "detail": "Access or the request changed. Review it again."
+    }
+    assert request["request_id"] in caplog.text
+    assert error.__name__ in caplog.text and "refuse_release" in caplog.text
+    assert "private request detail" not in caplog.text
 
 
 @pytest.mark.asyncio
