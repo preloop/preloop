@@ -19,6 +19,7 @@ import logging
 import os
 import time
 import uuid
+from datetime import UTC, datetime, timedelta
 from typing import Any, Optional
 from urllib.parse import unquote_plus, urlencode
 
@@ -80,7 +81,11 @@ class AuthorizationServerMetadata(BaseModel):
     revocation_endpoint: Optional[str] = None
     response_types_supported: list[str] = ["code"]
     grant_types_supported: list[str] = ["authorization_code", "refresh_token"]
-    token_endpoint_auth_methods_supported: list[str] = ["client_secret_post", "none"]
+    token_endpoint_auth_methods_supported: list[str] = [
+        "client_secret_post",
+        "client_secret_basic",
+        "none",
+    ]
     code_challenge_methods_supported: list[str] = ["S256"]
     # Not in RFC 8414, which allows extra fields: a request without a
     # code_challenge is refused.
@@ -465,21 +470,32 @@ def _cli_token_response(
     session_id: uuid.UUID,
     refresh_jti: str,
     auth_context: dict[str, Any] | None = None,
+    moved_from: uuid.UUID | None = None,
 ) -> JSONResponse:
     """Mint the CLI access/refresh JWT pair for one ``cli_session`` row.
 
     Both tokens carry ``sid`` so revoking the row rejects them. Only the
     refresh token carries ``jti``; it must match ``cli_session.refresh_jti``
-    to rotate.
-    """
-    from datetime import timedelta
+    to rotate. A ``cli_until`` in ``auth_context`` limits the life of both.
 
+    ``moved_from`` is the login an old refresh token stood for. The access token
+    then names it, so its first use retires the old token.
+    """
     from preloop.api.auth.jwt import ACCESS_TOKEN_EXPIRE_MINUTES, create_access_token
 
     sid = str(session_id)
+    access_life = timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
+    refresh_life = timedelta(days=CLI_JWT_REFRESH_TOKEN_EXPIRE_DAYS)
+    until = (auth_context or {}).get("cli_until")
+    if until is not None:
+        left = datetime.fromtimestamp(until, UTC) - datetime.now(UTC)
+        access_life, refresh_life = min(access_life, left), min(refresh_life, left)
+    data: dict[str, Any] = {"sub": sub, "scopes": scopes, "sid": sid}
+    if moved_from is not None:
+        data |= {"fam": str(moved_from), "rti": refresh_jti}
     access_token = create_access_token(
-        data={"sub": sub, "scopes": scopes, "sid": sid},
-        expires_delta=timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES),
+        data=data,
+        expires_delta=access_life,
         auth_generation=generation,
         auth_context=auth_context,
     )
@@ -491,7 +507,7 @@ def _cli_token_response(
             "sid": sid,
             "jti": refresh_jti,
         },
-        expires_delta=timedelta(days=CLI_JWT_REFRESH_TOKEN_EXPIRE_DAYS),
+        expires_delta=refresh_life,
         auth_generation=generation,
         auth_context=auth_context,
     )
@@ -500,7 +516,7 @@ def _cli_token_response(
             "access_token": access_token,
             "refresh_token": refresh_token,
             "token_type": "bearer",
-            "expires_in": ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+            "expires_in": int(access_life.total_seconds()),
         }
     )
 
@@ -614,17 +630,31 @@ def _may_become_cli_session(user: Any, token_data: TokenData) -> bool:
     """Whether a refresh token without a session belongs to a CLI login.
 
     Console refresh tokens carry the session start (``sat``) and CLI ones never
-    did. Two console-shaped tokens still belong to the CLI: the pair of an
+    did. Two console-shaped tokens may still belong to the CLI: the pair of an
     account switch made with a CLI session (``cli_login``), and a switched pair
-    from before console tokens rotated. The latter has no ``fam`` and no longer
-    exists once ``REFRESH_TOKEN_EXPIRE_DAYS`` have passed since the upgrade.
+    from before the upgrade, see :func:`_is_old_switched_pair`.
     """
     claims = token_data.claims
-    if "sat" not in claims or claims.get("cli_login") is True:
-        return True
-    return token_data.family is None and claims.get("auth_account_id") not in (
-        None,
-        str(user.account_id),
+    return (
+        "sat" not in claims
+        or claims.get("cli_login") is True
+        or _is_old_switched_pair(user, token_data)
+    )
+
+
+def _is_old_switched_pair(user: Any, token_data: TokenData) -> bool:
+    """Whether this is an account switch from before console tokens rotated.
+
+    The CLI and the console received the same pair, so it is accepted but ends
+    when a console session would. It has no ``fam``, and none is left once
+    ``REFRESH_TOKEN_EXPIRE_DAYS`` have passed since the upgrade.
+    """
+    claims = token_data.claims
+    return (
+        "sat" in claims
+        and claims.get("cli_login") is not True
+        and token_data.family is None
+        and claims.get("auth_account_id") not in (None, str(user.account_id))
     )
 
 
@@ -746,13 +776,18 @@ def _handle_refresh_token(
     # 2. Try JWT refresh token (CLI path)
     try:
         from preloop.api.auth.jwt import (
+            MAX_SESSION_DAYS,
             SESSION_REVOKED_DETAIL,
             decode_token,
             refresh_token_identity,
             reject_stale_token_generation,
             user_auth_generation,
         )
-        from preloop.models.crud import crud_cli_session, crud_user
+        from preloop.models.crud import (
+            crud_cli_session,
+            crud_console_session,
+            crud_user,
+        )
         from preloop.models.db.session import get_db_session
 
         token_data = decode_token(refresh_token_str)
@@ -778,6 +813,7 @@ def _handle_refresh_token(
                     return _oauth_error("invalid_grant", str(exc.detail))
 
                 new_jti = _new_refresh_jti()
+                moved_from: Optional[uuid.UUID] = None
                 if token_data.sid is not None:
                     # Rotate only if this token's jti is still the session's
                     # current one: a revoked session, or a refresh token that
@@ -801,19 +837,40 @@ def _handle_refresh_token(
                     # its own. A console sign-in is not a CLI login.
                     if not _may_become_cli_session(user, token_data):
                         return _oauth_error("invalid_grant", "Invalid refresh token")
-                    login_id, _ = refresh_token_identity(refresh_token_str, token_data)
+                    if _is_old_switched_pair(user, token_data):
+                        started = token_data.session_started_at or datetime.now(UTC)
+                        end = started + timedelta(days=MAX_SESSION_DAYS)
+                        auth_context["cli_until"] = int(end.timestamp())
+                    until = auth_context.get("cli_until")
+                    if until is not None and until <= time.time():
+                        return _oauth_error("invalid_grant", "Session expired")
+                    # The old token may be retried until the new pair is used,
+                    # as in the console, so a lost reply ends no login.
+                    login_id, old_jti = refresh_token_identity(
+                        refresh_token_str, token_data
+                    )
                     session_id = uuid.uuid5(login_id, "cli_session")
-                    adopted = crud_cli_session.adopt(
+                    issued = crud_console_session.rotate(
+                        db,
+                        session_id=login_id,
+                        user_id=user.id,
+                        presented_jti=old_jti,
+                        new_jti=new_jti,
+                        expires_at=datetime.fromtimestamp(
+                            token_data.claims["exp"], UTC
+                        ),
+                    )
+                    if issued is None or not crud_cli_session.adopt(
                         db,
                         session_id=session_id,
                         user_id=user.id,
-                        refresh_jti=new_jti,
+                        refresh_jti=issued,
                         user_agent=user_agent,
                         hostname=hostname,
-                    )
-                    if adopted is None:
+                    ):
                         return _oauth_error("invalid_grant", SESSION_REVOKED_DETAIL)
-                    new_jti = adopted
+                    new_jti = issued
+                    moved_from = login_id
 
                 return _cli_token_response(
                     sub=token_data.sub,
@@ -822,6 +879,7 @@ def _handle_refresh_token(
                     session_id=session_id,
                     refresh_jti=new_jti,
                     auth_context=auth_context,
+                    moved_from=moved_from,
                 )
             finally:
                 db.close()

@@ -116,9 +116,11 @@ Preloop implements authentication and multi-tenancy:
   (`jti`); the first refresh writes the sign-in's `console_session` row, so the
   code that signs a person in does not have to. A refresh replaces the current
   `jti`. The replaced token is refused (401) 60 seconds after the new pair is
-  first used, by an API call or by the next refresh. Until then it is answered
+  first used by an API call. Until then it is answered
   with the same replacement, so parallel refreshes end with one token and a
-  lost reply can be retried at any time. Access tokens from a refresh carry
+  lost reply can be retried at any time. Only the last replaced token is kept:
+  when the new token is itself refreshed, the one before it is refused at once.
+  Access tokens from a refresh carry
   `fam` and `rti` to record that first use, once per process and after the
   request has released its connection. A token from before these claims is
   identified by a digest of its signed content: it refreshes once and continues
@@ -152,12 +154,16 @@ Preloop implements authentication and multi-tenancy:
   `POST /auth/refresh` does not accept a token with `sid`, so a CLI refresh
   token cannot be turned into console tokens that escape the row check.
   A CLI refresh token from before `sid` existed is moved onto a new row the
-  next time it rotates, once: the row id is derived from the token, and a
-  second attempt is refused except within 60 seconds, for commands that run in
-  parallel. `/oauth/token` tells it apart from a console refresh token by the
+  next time it rotates: the row id is derived from the token. The old token can
+  be retried until 60 seconds after the new pair is first used, or until the new
+  pair is refreshed. Then it is refused. `/oauth/token` tells it apart from a console refresh token by the
   missing `sat` claim and refuses console tokens. An account switch made with
   a CLI session returns a console-shaped pair marked `cli_login`, which the CLI
-  may bind to a session of its own in the same way.
+  may bind to a session of its own in the same way. A switched pair from before
+  the upgrade has no such mark and can come from the console too. It is
+  accepted until it expires, and the login it starts carries `cli_until`: it
+  ends `MAX_SESSION_DAYS` after the switch, also when it is refreshed or
+  switched again.
 - `POST /oauth/revoke` still revokes opaque MCP tokens. A JWT without `sid`
   (console tokens, CLI tokens from before `cli_session`) gets 400
   `unsupported_token_type` pointing at `POST /auth/sessions/revoke-all`

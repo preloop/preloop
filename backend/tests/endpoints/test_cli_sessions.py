@@ -7,7 +7,7 @@ both the access and the refresh token of that login, and no other login.
 """
 
 import time
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any, Iterator
 from unittest.mock import MagicMock, patch
 from uuid import uuid4
@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 
 from preloop.api.auth import auth_router
 from preloop.api.auth.jwt import (
+    MAX_SESSION_DAYS,
     create_access_token,
     create_refresh_token,
     decode_token,
@@ -29,6 +30,7 @@ from preloop.api.auth.jwt import (
 # first import under that patch would bind the mock into the route signature.
 from preloop.api.endpoints.flow_reviews import human_session
 from preloop.api.endpoints.oauth_server import router as oauth_router
+from preloop.models.crud import console_session as rotation
 from preloop.models.crud import crud_cli_session
 from preloop.models.db.session import get_db_session
 from preloop.models.models.user import User
@@ -237,20 +239,54 @@ def _old_cli_token(user: User) -> str:
     )
 
 
+def test_old_cli_login_has_no_session_end(client, test_user, monkeypatch):
+    """The limit of a switched pair is never applied to a plain CLI login."""
+    ticks = iter(range(int(time.time()), int(time.time()) + 10_000))
+    monkeypatch.setattr(
+        "preloop.api.endpoints.oauth_server.time.time", lambda: next(ticks)
+    )
+
+    response = _refresh(client, _old_cli_token(test_user))
+
+    assert response.status_code == 200, response.text
+    left = _expires(response.json()["refresh_token"]) - datetime.now(UTC)
+    assert left > timedelta(days=364)
+
+
 def test_old_cli_refresh_token_upgrades_only_once(client, db_session, test_user):
     """The upgrade moves the login to its session; the old token is then used."""
     legacy = _old_cli_token(test_user)
     upgraded = _refresh(client, legacy).json()
-    row = crud_cli_session.list_active(db_session, user_id=test_user.id)[0]
-    row.created_at -= timedelta(minutes=2)
-    db_session.flush()
+    assert _me(client, upgraded["access_token"]).status_code == 200
+    later = rotation.utcnow() + timedelta(minutes=2)
 
-    again = _refresh(client, legacy)
+    with patch.object(rotation, "utcnow", lambda: later):
+        again = _refresh(client, legacy)
 
     assert again.status_code == 400
     assert again.json()["error"] == "invalid_grant"
     assert len(crud_cli_session.list_active(db_session, user_id=test_user.id)) == 1
     assert _refresh(client, upgraded["refresh_token"]).status_code == 200
+
+
+def test_old_cli_token_can_be_retried_after_a_lost_reply(client, test_user):
+    """A client that never got its new pair upgrades with the old token later."""
+    legacy = _old_cli_token(test_user)
+    lost = _refresh(client, legacy).json()
+    later = rotation.utcnow() + timedelta(hours=9)
+
+    with patch.object(rotation, "utcnow", lambda: later):
+        retried = _refresh(client, legacy)
+
+    assert retried.status_code == 200, retried.text
+    pair = retried.json()
+    assert (
+        decode_token(pair["refresh_token"]).jti
+        == decode_token(lost["refresh_token"]).jti
+    )
+    assert _me(client, pair["access_token"]).status_code == 200
+    assert _refresh(client, pair["refresh_token"]).status_code == 200
+    assert _refresh(client, legacy).status_code == 400
 
 
 def test_parallel_commands_upgrade_an_old_cli_token_together(
@@ -277,10 +313,11 @@ def test_revoked_upgrade_cannot_be_repeated(client, test_user):
     assert _refresh(client, legacy).status_code == 400
 
 
-def _before_rotation(user: User, **context: Any) -> str:
+def _before_rotation(user: User, *, age_days: int = 0, **context: Any) -> str:
     """A console refresh token in the format used before rotation."""
+    started = int(time.time()) - age_days * 86400
     return create_access_token(
-        {"sub": str(user.id), "scopes": [], "refresh": True, "sat": int(time.time())},
+        {"sub": str(user.id), "scopes": [], "refresh": True, "sat": started},
         expires_delta=timedelta(days=7),
         auth_context=context or None,
     )
@@ -341,6 +378,49 @@ def test_account_switch_from_before_the_upgrade_still_binds(client, test_user):
     )
 
     assert _refresh(client, pair).status_code == 200
+
+
+def _expires(token: str) -> datetime:
+    return datetime.fromtimestamp(decode_token(token).claims["exp"], UTC)
+
+
+def test_account_switch_from_before_the_upgrade_keeps_its_session_end(
+    client, db_session, test_user
+):
+    """It may come from the console, so it ends when that session would have."""
+    age = MAX_SESSION_DAYS - 2
+    end = datetime.now(UTC) + timedelta(days=2, minutes=1)
+    pair = _before_rotation(
+        test_user,
+        age_days=age,
+        amr=["password"],
+        auth_account_id=str(uuid4()),
+        nsg=test_user.non_sso_auth_generation,
+    )
+
+    bound = _refresh(client, pair).json()
+    renewed = _refresh(client, bound["refresh_token"]).json()
+    claims = decode_token(renewed["access_token"]).claims
+    switched = _refresh(client, _switched_pair(db_session, claims, test_user)).json()
+
+    for tokens in (bound, renewed, switched):
+        assert _expires(tokens["refresh_token"]) <= end
+
+
+def test_account_switch_past_its_session_end_does_not_bind(
+    client, db_session, test_user
+):
+    """A session that is over in the console is over here too."""
+    pair = _before_rotation(
+        test_user,
+        age_days=MAX_SESSION_DAYS + 1,
+        amr=["password"],
+        auth_account_id=str(uuid4()),
+        nsg=0,
+    )
+
+    assert _refresh(client, pair).status_code == 400
+    assert crud_cli_session.list_active(db_session, user_id=test_user.id) == []
 
 
 def test_oauth_revoke_for_jwt_without_session_still_does_not_claim_success(

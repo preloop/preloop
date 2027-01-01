@@ -4,6 +4,9 @@ Console refresh tokens carry the row id as ``fam`` and their own id as
 ``jti``. The row is written by the first refresh, so no sign-in path has to
 create it. A refresh token from before these claims existed is identified by a
 digest of its signed content.
+
+A CLI login without a ``cli_session`` has a row here too, from its one move to
+a session, so the old token can be retried when the reply was lost.
 """
 
 import uuid

@@ -1,7 +1,7 @@
 """CRUD operations for CLI login sessions (issue #839)."""
 
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import List, Optional
 
 from sqlalchemy import select, update
@@ -12,9 +12,6 @@ from ..models.cli_session import CliSession
 
 # Columns are String(255); a client-supplied value longer than that is cut.
 _MAX_TEXT = 255
-
-# Commands that run in parallel may bind the same login within this time.
-_ADOPT_GRACE = timedelta(seconds=60)
 
 
 def _clip(value: Optional[str]) -> Optional[str]:
@@ -70,51 +67,46 @@ class CRUDCliSession:
         refresh_jti: str,
         user_agent: Optional[str] = None,
         hostname: Optional[str] = None,
-    ) -> Optional[str]:
-        """Create the session of a login that has none yet, once.
+    ) -> bool:
+        """Create the session of a login that has none yet.
 
-        ``session_id`` is derived from the login, so a second attempt finds
-        the row. Within a short time it is given the same refresh token id;
-        later, or after the session was revoked, it is refused.
+        ``session_id`` is derived from the login, so a repeated request finds
+        the row. It may continue while ``refresh_jti`` is still the session's
+        first token: not after a refresh, and not after the session was revoked.
 
         Args:
             db: Database session; committed here.
             session_id: Session id derived from the login.
             user_id: The user who signed in.
-            refresh_jti: ``jti`` to use when the session is created.
+            refresh_jti: ``jti`` of the refresh token being issued.
             user_agent: ``User-Agent`` of the request.
             hostname: Host name reported by the CLI.
 
         Returns:
-            The ``jti`` to issue, or None when the login was already bound.
+            True when the token may be issued for this session.
         """
-        now = datetime.now(UTC)
-        created = db.execute(
+        db.execute(
             insert(CliSession)
             .values(
                 id=session_id,
                 user_id=user_id,
                 refresh_jti=refresh_jti,
-                created_at=now.replace(tzinfo=None),
-                last_seen_at=now,
+                last_seen_at=datetime.now(UTC),
                 user_agent=_clip(user_agent),
                 hostname=_clip(hostname),
             )
             .on_conflict_do_nothing(index_elements=[CliSession.id])
-            .returning(CliSession.id)
+        )
+        current = db.execute(
+            select(CliSession.id).where(
+                CliSession.id == session_id,
+                CliSession.user_id == user_id,
+                CliSession.refresh_jti == refresh_jti,
+                CliSession.revoked_at.is_(None),
+            )
         ).first()
-        issued: Optional[str] = refresh_jti
-        if created is None:
-            issued = db.execute(
-                select(CliSession.refresh_jti).where(
-                    CliSession.id == session_id,
-                    CliSession.user_id == user_id,
-                    CliSession.revoked_at.is_(None),
-                    CliSession.created_at >= (now - _ADOPT_GRACE).replace(tzinfo=None),
-                )
-            ).scalar_one_or_none()
         db.commit()
-        return issued
+        return current is not None
 
     def get(self, db: Session, *, session_id: uuid.UUID) -> Optional[CliSession]:
         """Return the session row, revoked or not."""

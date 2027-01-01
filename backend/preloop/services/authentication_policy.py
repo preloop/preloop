@@ -38,7 +38,8 @@ _UUID_CLAIMS = (
     "auth_account_id",
     "passkey_only_continuation",
 )
-_INTEGER_CLAIMS = ("nsg", "auth_nsg", "auth_time")
+# ``cli_until``: a CLI login may not outlive this time, however often it renews.
+_INTEGER_CLAIMS = ("nsg", "auth_nsg", "auth_time", "cli_until")
 
 
 def authentication_claims(claims: Mapping[str, Any] | None) -> dict[str, Any]:

@@ -385,6 +385,11 @@ def test_metadata_says_pkce_is_required(client: TestClient) -> None:
 
     assert body["code_challenge_methods_supported"] == ["S256"]
     assert body["require_pkce"] is True
+    assert body["token_endpoint_auth_methods_supported"] == [
+        "client_secret_post",
+        "client_secret_basic",
+        "none",
+    ]
 
 
 def _with_pkce(client: TestClient, db: Session, user: User, app: dict, **send: Any):
