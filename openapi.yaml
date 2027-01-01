@@ -67525,6 +67525,11 @@ components:
         status:
           type: string
           title: Status
+        wake_state:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Wake State
         delivery:
           items:
             additionalProperties:

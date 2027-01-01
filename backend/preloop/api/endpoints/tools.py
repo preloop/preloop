@@ -519,6 +519,10 @@ BUILTIN_TOOLS = [
                     "type": "string",
                     "description": "The approval request ID returned by a tool that triggered an approval route",
                 },
+                "wake_url": {
+                    "type": "string",
+                    "description": "Register an HTTPS notification without collecting the result.",
+                },
             },
             "required": ["request_id"],
         },

@@ -288,6 +288,7 @@ def caller_approval_workflow(
             approval_config={"note_caller_user_id": str(user.id)},
             require_reason=workflow.require_reason,
             timeout_seconds=workflow.timeout_seconds,
+            wake_after_approval=workflow.wake_after_approval,
             blocking_wait_seconds=workflow.blocking_wait_seconds,
             async_approval_enabled=workflow.async_approval_enabled,
         )
@@ -297,6 +298,7 @@ def caller_approval_workflow(
         changed = False
         for field in (
             "timeout_seconds",
+            "wake_after_approval",
             "blocking_wait_seconds",
             "async_approval_enabled",
             "require_reason",
