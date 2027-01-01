@@ -1238,7 +1238,9 @@ def _evaluate_loaded_access_rules(
                 error_context["approval_behavior"] = behavior
             return PolicyDecision(
                 action,
-                tool_config.approval_workflow_id or default_workflow_id_for_account,
+                rule.approval_workflow_id
+                or tool_config.approval_workflow_id
+                or default_workflow_id_for_account,
                 error_desc,
                 error_context,
             )
@@ -1839,7 +1841,6 @@ def _unreadable_explanation(error: Exception) -> str | None:
     )
 
 
-_QUOTED = re.compile(r"'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"")
 _JOINERS = (
     (re.compile(r"\s+or(?:\s+|$)|\s*\|\|\s*", re.IGNORECASE), True),
     (re.compile(r"\s+and(?:\s+|$)|\s*&&\s*", re.IGNORECASE), False),
@@ -1851,9 +1852,39 @@ _CONDITION = re.compile(
 )
 
 
+def _closing_quote(expression: str, start: int) -> int | None:
+    """Position of the quote that closes the one at ``start``, if any."""
+    position = start + 1
+    while position < len(expression):
+        if expression[position] == "\\":
+            position += 1
+        elif expression[position] == expression[start]:
+            return position
+        position += 1
+    return None
+
+
 def _mask_quotes(expression: str) -> str:
-    """Blank out quoted text, keeping every position."""
-    return _QUOTED.sub(lambda match: "_" * len(match.group()), expression)
+    """Blank out quoted text, keeping every position.
+
+    A quote that is never closed is ordinary text, and so is every later quote
+    of that kind. Each kind is therefore searched to the end at most once.
+    """
+    masked: list[str] = []
+    unclosed: set[str] = set()
+    position = 0
+    while position < len(expression):
+        character = expression[position]
+        if character in "'\"" and character not in unclosed:
+            end = _closing_quote(expression, position)
+            if end is not None:
+                masked.append("_" * (end + 1 - position))
+                position = end + 1
+                continue
+            unclosed.add(character)
+        masked.append(character)
+        position += 1
+    return "".join(masked)
 
 
 def _mask_literals(expression: str) -> str:

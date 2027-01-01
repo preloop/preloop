@@ -1,5 +1,6 @@
 """Ordering rules on values that cannot be read as the kind the rule needs."""
 
+import time
 from typing import Any
 from unittest.mock import MagicMock
 from uuid import uuid4
@@ -13,6 +14,7 @@ from preloop.services.policy_evaluator import (
     _evaluate_loaded_access_rules,
     _evaluate_rule_candidates,
     _evaluate_rule_condition,
+    _mask_quotes,
     evaluate_cel_expression,
     evaluate_condition_against_bindings,
     evaluate_simple_expression,
@@ -222,3 +224,38 @@ def test_private_arguments_stay_out_of_the_reason() -> None:
     )
     assert "secret-amount" not in str(decision.rule_context)
     assert "secret-amount" not in (decision.rule_description or "")
+
+
+@pytest.mark.parametrize("scoped", [False, True])
+def test_the_request_goes_to_the_route_of_the_rule(scoped: bool) -> None:
+    rule = _rule("args.amount > 300", action="require_approval")
+    rule.approval_workflow_id = uuid4()
+
+    decision = _decide(rule, {"amount": "1,000"}, scoped=scoped)
+
+    assert decision.approval_workflow_id == rule.approval_workflow_id
+
+
+@pytest.mark.parametrize(
+    ("expression", "masked"),
+    [
+        ("a == 'x or y' or b == \"z\"", "a == ________ or b == ___"),
+        (r"a == 'it\'s' and b == 2", "a == _______ and b == 2"),
+        ('a == O\'Brien or a == "x or y"', "a == O'Brien or a == ________"),
+        ("a == 'open or a == 2", "a == 'open or a == 2"),
+        ("a == 'open\\", "a == 'open\\"),
+        ("", ""),
+    ],
+)
+def test_quoted_text_is_masked_in_place(expression: str, masked: str) -> None:
+    assert _mask_quotes(expression) == masked
+
+
+@pytest.mark.parametrize("quote", ["'", '"'])
+def test_an_unclosed_quote_is_read_once(quote: str) -> None:
+    expression = quote + f"\\{quote}" * 20_000
+    started = time.perf_counter()
+    unchanged = _mask_quotes(expression) == expression
+    quick = time.perf_counter() - started < 2
+    # Compared first: a failure must not print the long text.
+    assert unchanged and quick
