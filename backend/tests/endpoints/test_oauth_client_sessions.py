@@ -454,10 +454,14 @@ def test_a_wrong_secret_is_refused_and_uses_nothing_up(
 
 
 @pytest.mark.parametrize("send", ["form", "basic", "missing"])
-def test_client_registered_with_a_secret_must_send_it(
-    client: TestClient, db_session: Session, test_user: User, send: str
+def test_client_registered_with_a_secret_is_checked_or_logged(
+    client: TestClient,
+    db_session: Session,
+    test_user: User,
+    send: str,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Both ways to send it work, for the code and for the refresh token."""
+    """Both ways to send it work. Leaving it out continues, with a warning."""
     app = _register(client, token_endpoint_auth_method="client_secret_post")
     fields: dict[str, Any] = {}
     if send == "form":
@@ -470,12 +474,9 @@ def test_client_registered_with_a_secret_must_send_it(
 
     response = _with_pkce(client, db_session, test_user, app, **fields)
 
-    if send == "missing":
-        assert response.status_code == 401
-        assert response.json()["error"] == "invalid_client"
-        return
     assert response.status_code == 200, response.text
+    assert ("sent no secret" in caplog.text) is (send == "missing")
     token = response.json()["refresh_token"]
-    assert _renew(client, token).status_code == 401
+    assert _renew(client, token, client_secret="wrong").status_code == 401
     renewed = _renew(client, token, client_secret=app["client_secret"])
     assert renewed.status_code == 200

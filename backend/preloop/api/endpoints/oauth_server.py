@@ -235,8 +235,9 @@ def _client_authentication_error(
 ) -> Optional[JSONResponse]:
     """Check the secret of the client a code or refresh token was issued to.
 
-    A client registered without a secret method (``none``, the default) may
-    send no secret. A secret that is sent must be the one issued to it.
+    A secret that is sent must be the one issued to the client. A client
+    registered with a secret method that sends none is logged and continues for
+    now: earlier releases never asked, so connected clients may leave it out.
 
     Args:
         db: Database session.
@@ -253,11 +254,15 @@ def _client_authentication_error(
     client = crud_oauth_mcp_client.get_by_client_id(db, client_id=client_id)
     if client is None:
         return None
-    if client_secret:
-        valid = crud_oauth_mcp_client.verify_client_secret(client, client_secret)
-    else:
-        valid = client.token_endpoint_auth_method == "none"
-    if valid:
+    if not client_secret:
+        if client.token_endpoint_auth_method != "none":
+            logger.warning(
+                "OAuth client %s is registered with %s but sent no secret",
+                client_id,
+                client.token_endpoint_auth_method,
+            )
+        return None
+    if crud_oauth_mcp_client.verify_client_secret(client, client_secret):
         return None
     return _oauth_error("invalid_client", "Client authentication failed", 401)
 

@@ -132,10 +132,11 @@ Preloop implements authentication and multi-tenancy:
   opaque MCP tokens. `/oauth/token` reads the client and the challenge from
   the stored code, never from the request, and the server metadata carries
   `require_pkce`.
-- A client registered with `client_secret_post` or `client_secret_basic` must
-  send its secret to `/oauth/token`, in the form or as HTTP Basic. A client
-  registered with `none`, the default, may leave it out. A secret that is sent
-  must be the one issued to that client (401 `invalid_client` otherwise).
+- A client secret sent to `/oauth/token`, in the form or as HTTP Basic, must be
+  the one issued to that client (401 `invalid_client` otherwise). A client
+  registered with `client_secret_post` or `client_secret_basic` that sends none
+  is logged as a warning and continues in this release. A later release will
+  refuse it. A client registered with `none`, the default, may leave it out.
 - A passkey sign-in challenge and the link that starts an upstream MCP sign-in
   each work once. A start link is used up when the sign-in begins, not when the
   provider cannot be reached.

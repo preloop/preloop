@@ -32,8 +32,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   every member counts as an administrator.
 - A passkey-only account accepts single sign-on from itself or from a parent
   account, not from an unrelated one.
-- OAuth clients registered with a client secret must send it. Passkey
-  challenges and MCP sign-in links work once.
+- A wrong OAuth client secret is refused. A client registered with a secret
+  that sends none is logged for now and will be refused in a later release.
+  Passkey challenges and MCP sign-in links work once.
 
 ### Fixed
 
