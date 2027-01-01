@@ -72,9 +72,10 @@ async def test_broadcast_applies_the_filter_only_to_attached_sockets() -> None:
     manager.session_streams["attached"] = SessionStreamFilter(
         runtime_session_id=SESSION
     )
-    manager.execution_recipients["attached"] = MagicMock(
-        account_id=owner_account, delivery=AsyncMock(return_value=Delivery.FULL)
-    )
+    for name in ("console", "attached"):
+        manager.execution_recipients[name] = MagicMock(
+            account_id=owner_account, delivery=AsyncMock(return_value=Delivery.FULL)
+        )
 
     mine: dict[str, Any] = {"topic": "runtime_sessions", "runtime_session_id": SESSION}
     theirs: dict[str, Any] = {"topic": "runtime_sessions", "runtime_session_id": OTHER}
