@@ -14,6 +14,8 @@ from sqlalchemy.orm import Session
 
 from ..config import logger
 from ..exceptions import (
+    InvalidTrackerIdError,
+    ReviewedCommitMovedError,
     TrackerAuthenticationError,
     TrackerConnectionError,
     TrackerPermissionError,
@@ -27,6 +29,9 @@ from .utils import (
     request_failure,
     is_not_found_error,
     async_retry,
+    require_commit_prefix,
+    require_number,
+    require_token,
     HTTP_STATUS_UNAUTHORIZED,
     HTTP_STATUS_NOT_FOUND,
     HTTP_STATUS_CONFLICT,
@@ -239,6 +244,10 @@ class GitLabTracker(BaseTracker):
         """
         Execute a GitLab API request with error handling in a separate thread.
         """
+        # python-gitlab escapes an id but leaves dots alone, and the HTTP client
+        # folds a bare ".." into the parent path.
+        if any(value in (".", "..") for value in args if isinstance(value, str)):
+            raise InvalidTrackerIdError("The id is not valid.")
         try:
             # Run the synchronous method in a thread pool
             result = await asyncio.to_thread(method, *args, **kwargs)
@@ -356,6 +365,10 @@ class GitLabTracker(BaseTracker):
         Execute a GitLab API request without retry logic.
         Used for operations where we want to immediately handle specific errors like 404.
         """
+        # python-gitlab escapes an id but leaves dots alone, and the HTTP client
+        # folds a bare ".." into the parent path.
+        if any(value in (".", "..") for value in args if isinstance(value, str)):
+            raise InvalidTrackerIdError("The id is not valid.")
         try:
             # Run the synchronous method in a thread pool
             result = await asyncio.to_thread(method, *args, **kwargs)
@@ -2202,21 +2215,28 @@ class GitLabTracker(BaseTracker):
             logger.error(f"Error creating merge request: {type(e).__name__}")
             raise TrackerResponseError(f"Failed to create merge request: {e}")
 
-    async def approve_merge_request(self, mr_iid: str) -> Dict[str, Any]:
+    async def approve_merge_request(
+        self, mr_iid: str, reviewed_commit: Optional[str] = None
+    ) -> Dict[str, Any]:
         """
         Approve a merge request.
 
         Args:
             mr_iid: MR internal ID (IID).
+            reviewed_commit: The commit the approval covers, in full or as a
+                prefix. Without it GitLab approves the merge request as it is.
 
         Returns:
             Dict with approval details.
 
         Raises:
+            ReviewedCommitMovedError: The head is not ``reviewed_commit``.
+                Nothing was approved.
             TrackerAuthenticationError: If GitLab rejects authentication.
             TrackerPermissionError: If the caller lacks access.
             TrackerResponseError: If project ID not found or API call fails.
         """
+        reviewed = require_commit_prefix(reviewed_commit) if reviewed_commit else None
         project_id = self.connection_details.get("project_id")
         if not project_id:
             raise TrackerResponseError("Project ID not found in connection details")
@@ -2242,7 +2262,14 @@ class GitLabTracker(BaseTracker):
                     else "Could not verify the GitLab user and MR author IDs."
                 )
 
-            approval = await self._make_request_no_retry(mr.approve)
+            binding = {}
+            if reviewed:
+                head_sha = str(getattr(mr, "sha", "") or "")
+                if not head_sha.lower().startswith(reviewed):
+                    raise ReviewedCommitMovedError(reviewed, head_sha)
+                # GitLab refuses the vote when the head moves after this read.
+                binding["sha"] = head_sha
+            approval = await self._make_request_no_retry(mr.approve, **binding)
 
             return {
                 "id": mr_id,
@@ -2251,7 +2278,11 @@ class GitLabTracker(BaseTracker):
                 "approval_details": approval if approval else {},
             }
 
-        except (TrackerAuthenticationError, TrackerPermissionError):
+        except (
+            TrackerAuthenticationError,
+            TrackerPermissionError,
+            ReviewedCommitMovedError,
+        ):
             raise
         except Exception as e:
             logger.error(f"Error approving merge request {mr_iid}: {type(e).__name__}")
@@ -2447,6 +2478,8 @@ class GitLabTracker(BaseTracker):
         Raises:
             TrackerResponseError: If project ID not found or API call fails.
         """
+        mr_iid = require_number(mr_iid, "merge request")
+        note_id = require_number(note_id, "comment")
         project_id = self.connection_details.get("project_id")
         if not project_id:
             raise TrackerResponseError("Project ID not found in connection details")
@@ -2494,6 +2527,8 @@ class GitLabTracker(BaseTracker):
         Raises:
             TrackerResponseError: If project ID not found or API call fails.
         """
+        mr_iid = require_number(mr_iid, "merge request")
+        discussion_id = require_token(discussion_id, "discussion")
         project_id = self.connection_details.get("project_id")
         if not project_id:
             raise TrackerResponseError("Project ID not found in connection details")
@@ -2640,6 +2675,8 @@ class GitLabTracker(BaseTracker):
         Raises:
             TrackerResponseError: If project ID not found or API call fails.
         """
+        mr_iid = require_number(mr_iid, "merge request")
+        discussion_id = require_token(discussion_id, "discussion")
         project_id = self.connection_details.get("project_id")
         if not project_id:
             raise TrackerResponseError("Project ID not found in connection details")

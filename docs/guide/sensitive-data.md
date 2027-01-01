@@ -128,6 +128,10 @@ classifier deny (approving the hold would let the content through).
 | `action: deny` (block) | Refuses tool arguments before forwarding; a result rule replaces the result after the tool has already run. Model-request rules block before the provider call. |
 | `action: require_approval` | Pauses arguments/results or model content for a configured human workflow/account default; fails closed without a usable route. |
 
+A tool that fails is covered too: `tool.result` rules and tool result rules
+read the error it returned or raised before the agent sees it. Preloop's own
+refusals, such as a policy denial, are not tool output and pass unchanged.
+
 `redact_upstream: true` additionally rewrites arguments sent to a tool, a tool
 result returned to the agent, or a model request sent to the provider. It can
 break a tool that needs the original identifier: an email tool cannot send a

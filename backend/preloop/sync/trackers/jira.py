@@ -60,6 +60,7 @@ from preloop.services.tracker_probe import probe_httpx_timeout, probe_timeout
 
 from .base import BaseTracker
 from .utils import (
+    check_request_path,
     HTTP_STATUS_NO_CONTENT,
     HTTP_STATUS_UNAUTHORIZED,
     HTTP_STATUS_NOT_FOUND,
@@ -294,6 +295,11 @@ class JiraWebhookCallbackConflictError(TrackerResponseError):
     def __init__(self, callback_url: str) -> None:
         super().__init__("Jira requires the OAuth user's existing webhook callback.")
         self.callback_url = callback_url
+
+
+def _issue_path_id(issue_id: object) -> str:
+    """Return an issue id or key as one escaped path segment."""
+    return urllib.parse.quote(str(issue_id).strip(), safe="")
 
 
 class JiraTracker(BaseTracker):
@@ -584,6 +590,7 @@ class JiraTracker(BaseTracker):
         api_version: str = "2",
     ) -> Any:
         """Make a request to the Jira API using httpx."""
+        check_request_path(endpoint)
         if self.managed:
             return await self._make_managed_request(
                 method,
@@ -1273,7 +1280,7 @@ class JiraTracker(BaseTracker):
         """
         try:
             issue_data = await self._make_request(
-                "GET", f"issue/{issue_id}", api_version="3"
+                "GET", f"issue/{_issue_path_id(issue_id)}", api_version="3"
             )
         except TrackerResponseError as exc:
             if exc.status_code == HTTP_STATUS_NOT_FOUND:
@@ -1300,7 +1307,7 @@ class JiraTracker(BaseTracker):
         """Get comments for an issue."""
         try:
             comments_data = await self._make_request(
-                "GET", f"issue/{issue_id}/comment", api_version="3"
+                "GET", f"issue/{_issue_path_id(issue_id)}/comment", api_version="3"
             )
         except TrackerResponseError as e:
             if "404" in str(e):
@@ -2002,7 +2009,7 @@ class JiraTracker(BaseTracker):
         )
         await self._make_request(
             "PUT",
-            f"issue/{issue_id}",
+            f"issue/{_issue_path_id(issue_id)}",
             json_data={"fields": fields},
         )
 
@@ -2010,7 +2017,7 @@ class JiraTracker(BaseTracker):
         if issue_data.status is not None:
             # Get available transitions
             transitions = await self._make_request(
-                "GET", f"issue/{issue_id}/transitions"
+                "GET", f"issue/{_issue_path_id(issue_id)}/transitions"
             )
 
             # Find matching transition
@@ -2019,7 +2026,7 @@ class JiraTracker(BaseTracker):
                     # Execute the transition
                     await self._make_request(
                         "POST",
-                        f"issue/{issue_id}/transitions",
+                        f"issue/{_issue_path_id(issue_id)}/transitions",
                         json_data={"transition": {"id": transition["id"]}},
                     )
                     break
@@ -2044,7 +2051,7 @@ class JiraTracker(BaseTracker):
         # Add the comment
         comment_data = await self._make_request(
             "POST",
-            f"issue/{issue_id}/comment",
+            f"issue/{_issue_path_id(issue_id)}/comment",
             json_data=comment_body,
             api_version="3",
         )
@@ -2120,7 +2127,7 @@ class JiraTracker(BaseTracker):
         }
         response = await self._make_request(
             "POST",
-            f"issue/{issue_id}/remotelink",
+            f"issue/{_issue_path_id(issue_id)}/remotelink",
             json_data=payload,
             api_version="3",
         )

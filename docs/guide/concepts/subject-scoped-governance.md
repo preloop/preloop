@@ -106,6 +106,11 @@ flow, so these settings apply to that execution's traffic:
 | `native_tool_approvals` | native tool permission checks (flow, then agent, then account default) |
 | `approval_route_id` | route used for native tool approvals |
 
+`tool_enabled_overrides` also apply to the tools in a request to the model
+gateway: a tool that is turned off is taken out before the request is sent. If
+Preloop cannot read the settings, it answers 503 `tool_settings_unavailable`
+and sends nothing. Clients retry this. A request without tools is not affected.
+
 A flow that runs as a managed agent (an employee flow) uses the flow override
 first and the agent's settings for anything the flow leaves unset. There is no
 agent-type default in between: flow override, then managed agent if any, then

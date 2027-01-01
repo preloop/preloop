@@ -372,3 +372,34 @@ def test_summary_authorizes_before_ranking(
     assert result.headers["X-Total-Count"] == "1"
     assert result.json()[0]["id"] == str(mine)
     assert result.json()[0]["execution_stats"]["runs"] == 2
+
+
+def test_lifecycle_follows_the_run_and_the_flow(
+    db_session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The snapshot is readable exactly when the run is."""
+    from preloop.api.endpoints import websockets
+    from preloop.plugins import account_hooks
+
+    db = db_session
+    reader, peer = _members(db, "executor")
+    _, run_id = _history(db, peer)
+    path = f"/flow-executions/{run_id}/lifecycle"
+
+    def status(user: models.User) -> int:
+        client = _client(db, user, monkeypatch)
+        client.app.include_router(websockets.router)  # type: ignore[attr-defined]
+        return client.get(path).status_code
+
+    assert (status(peer), status(reader)) == (200, 404)
+    account = crud.crud_account.get(db, id=reader.account_id)
+    assert account is not None
+    account.members_view_others_work = True
+    db.flush()
+    assert status(reader) == 200
+    monkeypatch.setattr(
+        account_hooks,
+        "filter_viewable",
+        lambda db, user, kind, rows: [] if user.id == reader.id else list(rows),
+    )
+    assert (status(peer), status(reader)) == (200, 404)

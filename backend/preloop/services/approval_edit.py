@@ -850,7 +850,8 @@ async def _judge_mcp(
     if action == "require_approval" or (
         ceiling == "require_approval" and action != "deny"
     ):
-        if ceiling == "require_approval":
+        if action != "require_approval":
+            # A rule that already asks keeps the route it chose.
             workflow_id = None
             reason = "The tool's owner requires an approval"
         workflow_id = workflow_id or await asyncio.to_thread(

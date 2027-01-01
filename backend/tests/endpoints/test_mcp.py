@@ -1069,14 +1069,14 @@ async def test_add_comment_threaded_reply_github(db_session: Session, test_user:
         response = await mcp.add_comment(
             target="owner/repo#123",
             comment="Good point, I'll fix this",
-            in_reply_to="original-comment-123",
+            in_reply_to="123",
         )
 
     assert response.status == "created"
     assert "replied to comment" in response.message.lower()
     mock_tracker.reply_to_review_comment.assert_called_once_with(
         pr_number="123",
-        comment_id="original-comment-123",
+        comment_id="123",
         body="Good point, I'll fix this",
     )
 
@@ -1380,7 +1380,7 @@ async def test_update_comment_body_github(db_session: Session, test_user: User):
         mock_tracker.tracker_type = "github"
         mock_tracker.update_review_comment = AsyncMock(
             return_value={
-                "id": "comment-123",
+                "id": "123",
                 "html_url": "https://github.com/owner/repo/pull/123#discussion_r123",
             }
         )
@@ -1388,15 +1388,15 @@ async def test_update_comment_body_github(db_session: Session, test_user: User):
 
         response = await mcp.update_comment(
             target="owner/repo#123",
-            comment_id="comment-123",
+            comment_id="123",
             body="Updated comment text",
         )
 
     assert response.status == "updated"
-    assert response.comment_id == "comment-123"
+    assert response.comment_id == "123"
     assert "body updated" in response.message.lower()
     mock_tracker.update_review_comment.assert_called_once_with(
-        comment_id="comment-123",
+        comment_id="123",
         body="Updated comment text",
     )
 
@@ -1451,7 +1451,7 @@ async def test_update_comment_body_gitlab(db_session: Session, test_user: User):
 
         mock_tracker = MagicMock()
         mock_tracker.tracker_type = "gitlab"
-        mock_tracker.update_mr_note = AsyncMock(return_value={"id": "note-456"})
+        mock_tracker.update_mr_note = AsyncMock(return_value={"id": "456"})
         mock_get_tracker.return_value = mock_tracker
 
         from fastapi import HTTPException
@@ -1464,7 +1464,7 @@ async def test_update_comment_body_gitlab(db_session: Session, test_user: User):
 
         response = await mcp.update_comment(
             target="https://gitlab.com/group/project/-/merge_requests/10",
-            comment_id="note-456",
+            comment_id="456",
             body="Updated note text",
         )
 
@@ -1472,7 +1472,7 @@ async def test_update_comment_body_gitlab(db_session: Session, test_user: User):
     assert "body updated" in response.message.lower()
     mock_tracker.update_mr_note.assert_called_once_with(
         mr_iid="10",
-        note_id="note-456",
+        note_id="456",
         body="Updated note text",
     )
 
@@ -1669,14 +1669,14 @@ async def test_update_comment_body_and_resolve(db_session: Session, test_user: U
         mock_tracker = MagicMock()
         mock_tracker.tracker_type = "github"
         mock_tracker.update_review_comment = AsyncMock(
-            return_value={"id": "comment-123", "html_url": "https://example.com"}
+            return_value={"id": "123", "html_url": "https://example.com"}
         )
         mock_tracker.resolve_review_thread = AsyncMock(return_value={})
         mock_get_tracker.return_value = mock_tracker
 
         response = await mcp.update_comment(
             target="owner/repo#123",
-            comment_id="comment-123",
+            comment_id="123",
             body="Fixed the issue",
             resolved=True,
             thread_id="PRRT_thread123",

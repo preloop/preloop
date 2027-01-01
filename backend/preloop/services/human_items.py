@@ -1286,7 +1286,12 @@ async def evaluate_filing_policy(
                 denial="Tool call denied by the resource owner's policy",
                 code="access_rule_denied",
             )
-        if owner_action == "require_approval" and action != "deny":
+        if (
+            owner_action == "require_approval"
+            and action == "allow"
+            and not (outcome is not None and outcome.action == "require_approval")
+        ):
+            # A rule of the consumer that already asks keeps its own route.
             action = "require_approval"
             workflow_id = await run_db_off_loop(
                 lambda: mcp._resolve_approval_workflow_id(account_id, None)

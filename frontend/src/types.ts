@@ -3196,6 +3196,8 @@ export interface ApprovalRequest extends ChangedArguments, PersonalDelivery {
   decline_count?: number;
   remaining_approver?: string | null;
   my_decision?: 'approved' | 'declined' | null;
+  /** Widest scope the approvals so far allow, while more are needed. */
+  scope_limit?: 'once' | 'session' | 'always' | null;
   external_url?: string | null;
   external_reference?: string | null;
   external_result?: Record<string, unknown> | null;

@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **A standing approval needs everyone.** On a route with several approvers,
+  "for this session" and "always" apply only when each required approver chose
+  them. Otherwise the call is approved once. Standing approvals that one person
+  made on such a route ask again.
+- **Approvals name a commit.** `update_pull_request` accepts `reviewed_commit`.
+  On GitHub and GitLab an approval is refused when the pull request has newer
+  commits. A flow run started by a GitHub pull request uses that commit.
+- A rule that compares a number asks a person when the value cannot be read as
+  one, and the request says why.
+- A shared tool whose owner also asks for approval now keeps the approval route
+  of the account that uses it.
+- Result rules and sensitive data rules also cover the errors of a tool.
+- Live updates follow **Members can view other people's sessions**.
+
+### Fixed
+
+- Tracker tools answer 400 for a comment, issue or pull request id that is not
+  valid, before any request is sent.
+- Deactivated members get no approval emails or push notifications.
+- The model gateway answers 503 when it cannot read which tools are turned off.
+
 ## [1.1.0-rc.15] - 2027-01-01
 
 ### Added

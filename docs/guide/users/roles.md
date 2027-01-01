@@ -395,7 +395,9 @@ releases. When an owner or admin turns it off, a member sees only:
 This covers session and execution lists, detail pages, logs, interactions and
 activity, session search, similar sessions and the sessions-first home.
 Anything else answers 404, so the existence of a private session is not
-disclosed. Owners, admins and roles carrying `view_others_work` (Analyst does)
+disclosed. Live updates follow the same rule: the console receives no events
+about a session or run that the member cannot open. Agent status and approval
+requests the member may see still arrive. Owners, admins and roles carrying `view_others_work` (Analyst does)
 always see everything. Read or change the switch with
 `GET`/`PUT /api/v1/account/member-visibility`; changing it needs
 `manage_account` and is audited.
@@ -531,7 +533,8 @@ available. Every member has full account access and there is no role picker.
 2. Open the user's action menu and choose **Deactivate account membership**.
 3. Confirm with **Deactivate**.
 
-The user loses access to this account. Their memberships in other accounts
+The user loses access to this account and gets no more approval emails or push
+notifications. Check that the routes they decided on have another approver. Their memberships in other accounts
 are kept. See [Removing members](../removing-members.md) for exactly what is
 revoked.
 

@@ -1423,6 +1423,29 @@ def _unusable_credentials_message(resolved: Any) -> str:
     )
 
 
+def _tool_settings_unavailable(
+    provider: GatewayProvider, exc: Exception
+) -> ModelGatewayAPIError:
+    """Refuse a request whose disabled tools could not be determined.
+
+    Args:
+        provider: The protocol the client speaks.
+        exc: The failure.
+
+    Returns:
+        A 503 that clients retry. Nothing was sent to the model.
+    """
+    logger.warning("Tool settings unavailable: error_type=%s", type(exc).__name__)
+    return ModelGatewayAPIError(
+        provider=provider,
+        status_code=503,
+        message="Preloop could not check which tools are turned off for this "
+        "agent, so the request was not sent. Try again.",
+        code="tool_settings_unavailable",
+        retry_after_seconds=1,
+    )
+
+
 def _refresh_failure_error(
     provider: GatewayProvider, exc: CredentialRefreshError
 ) -> ModelGatewayAPIError:
@@ -8681,6 +8704,35 @@ class OpenAIGatewayService:
             return str(resolved.value)
         return None
 
+    def _without_disabled_tools(
+        self, payload: Dict[str, Any]
+    ) -> tuple[List[Any], List[str]]:
+        """Split the tools of a request into kept ones and disabled names.
+
+        Args:
+            payload: The client's request payload, in any provider's shape.
+
+        Returns:
+            Tuple of (kept tool definitions, removed tool names). The second is
+            empty when no setting of this caller touches a tool.
+        """
+        raw_tools = payload.get("tools")
+        if not isinstance(raw_tools, list) or not raw_tools:
+            return [], []
+        meta_data = get_cached_account_meta_data(
+            self.db, str(self.auth_context.account_id)
+        )
+        if meta_data is None:
+            return raw_tools, []
+        subject_context = build_subject_context_from_api_key(self.auth_context.api_key)
+        if not subject_governance_affects_gateway_context(
+            meta_data, subject_context=subject_context, has_tools=True
+        ):
+            return raw_tools, []
+        return strip_disabled_tools(
+            raw_tools, meta_data=meta_data, subject_context=subject_context
+        )
+
     def _strip_anthropic_passthrough_tools(
         self, payload: Dict[str, Any]
     ) -> Dict[str, Any]:
@@ -8704,28 +8756,7 @@ class OpenAIGatewayService:
         if not self.auth_context.api_key:
             return payload
         try:
-            raw_tools = payload.get("tools")
-            if not isinstance(raw_tools, list) or not raw_tools:
-                return payload
-            meta_data = get_cached_account_meta_data(
-                self.db, str(self.auth_context.account_id)
-            )
-            if meta_data is None:
-                return payload
-            subject_context = build_subject_context_from_api_key(
-                self.auth_context.api_key
-            )
-            if not subject_governance_affects_gateway_context(
-                meta_data,
-                subject_context=subject_context,
-                has_tools=True,
-            ):
-                return payload
-            kept_tools, removed_names = strip_disabled_tools(
-                raw_tools,
-                meta_data=meta_data,
-                subject_context=subject_context,
-            )
+            kept_tools, removed_names = self._without_disabled_tools(payload)
             if not removed_names:
                 return payload
             optimized: Dict[str, Any] = {**payload, "tools": kept_tools}
@@ -8742,12 +8773,9 @@ class OpenAIGatewayService:
                 stripped_tools=removed_names
             )
             return optimized
-        except Exception:
-            logger.warning(
-                "Anthropic passthrough governance strip failed; forwarding request unchanged"
-            )
+        except Exception as exc:
             self._last_context_optimization = None
-            return payload
+            raise _tool_settings_unavailable("anthropic", exc) from exc
 
     def _passthrough_upstream_model_ref(
         self, ai_model: GatewayModel, requested_model: Any
@@ -9520,28 +9548,7 @@ class OpenAIGatewayService:
         if not self.auth_context.api_key:
             return payload
         try:
-            raw_tools = payload.get("tools")
-            if not isinstance(raw_tools, list) or not raw_tools:
-                return payload
-            meta_data = get_cached_account_meta_data(
-                self.db, str(self.auth_context.account_id)
-            )
-            if meta_data is None:
-                return payload
-            subject_context = build_subject_context_from_api_key(
-                self.auth_context.api_key
-            )
-            if not subject_governance_affects_gateway_context(
-                meta_data,
-                subject_context=subject_context,
-                has_tools=True,
-            ):
-                return payload
-            kept_tools, removed_names = strip_disabled_tools(
-                raw_tools,
-                meta_data=meta_data,
-                subject_context=subject_context,
-            )
+            kept_tools, removed_names = self._without_disabled_tools(payload)
             if not removed_names:
                 return payload
             optimized: Dict[str, Any] = {**payload, "tools": kept_tools}
@@ -9560,12 +9567,9 @@ class OpenAIGatewayService:
                 stripped_tools=removed_names
             )
             return optimized
-        except Exception:
-            logger.warning(
-                "OpenAI Responses passthrough governance strip failed; forwarding request unchanged"
-            )
+        except Exception as exc:
             self._last_context_optimization = None
-            return payload
+            raise _tool_settings_unavailable("openai", exc) from exc
 
     def _prepare_openai_responses_passthrough(
         self, ai_model: GatewayModel, payload: Dict[str, Any], *, stream: bool
@@ -10883,9 +10887,12 @@ class OpenAIGatewayService:
         # Capture the ORIGINAL tools before optimization strips any of them so
         # per-tool attribution covers the request as the client sent it.
         original_tools = payload.get("tools")
-        messages, payload = self._optimize_request_context(
-            messages=messages, payload=payload
-        )
+        try:
+            messages, payload = self._optimize_request_context(
+                messages=messages, payload=payload
+            )
+        except ModelGatewayAPIError as exc:
+            raise exc.for_provider(self.client_protocol or provider) from exc
         # Per locked decision D14: compute tools_meta in its own guarded block
         # at the single choke point, outside _optimize_request_context's broad
         # fail-open, and independent of whether an api_key is present (OAuth
@@ -11622,6 +11629,9 @@ class OpenAIGatewayService:
             messages: Normalized chat messages for the upstream call.
             payload: Original request payload (read for ``tools``).
 
+        Raises:
+            ModelGatewayAPIError: 503 when the tool settings cannot be read.
+
         Returns:
             Tuple of (messages, payload), replaced with optimized copies only
             when a transform changed something.
@@ -11629,58 +11639,51 @@ class OpenAIGatewayService:
         self._last_context_optimization = None
         if not self.auth_context.api_key:
             return messages, payload
+        # Turning a tool off is a control: without an answer nothing is sent.
+        # The transforms below only save tokens, so they may be skipped.
+        try:
+            kept_tools, removed_names = self._without_disabled_tools(payload)
+        except Exception as exc:
+            raise _tool_settings_unavailable("openai", exc) from exc
+        stats = ContextOptimizationStats(stripped_tools=removed_names)
+        if removed_names:
+            payload = {**payload, "tools": kept_tools}
+            if not kept_tools:
+                payload.pop("tools", None)
+                payload.pop("tool_choice", None)
+            elif "tool_choice" in payload:
+                # Partial strip: if tool_choice names a removed tool it
+                # would dangle and the upstream rejects the request with
+                # HTTP 400. Fall back to "auto" in that case only.
+                sanitized_choice, choice_changed = sanitize_tool_choice(
+                    payload["tool_choice"],
+                    removed_tool_names=set(removed_names),
+                )
+                if choice_changed:
+                    payload["tool_choice"] = sanitized_choice
         try:
             meta_data = get_cached_account_meta_data(
                 self.db, str(self.auth_context.account_id)
             )
-            if meta_data is None:
-                return messages, payload
-            subject_context = build_subject_context_from_api_key(
-                self.auth_context.api_key
-            )
-            raw_tools = payload.get("tools")
-            has_tools = isinstance(raw_tools, list) and bool(raw_tools)
-            if not subject_governance_affects_gateway_context(
-                meta_data,
-                subject_context=subject_context,
-                has_tools=has_tools,
-            ):
-                return messages, payload
-            settings_resolved = resolve_context_optimization_settings(
-                meta_data, subject_context=subject_context
-            )
-            optimized_messages, stats = optimize_messages(messages, settings_resolved)
-            optimized_payload = payload
-            if has_tools:
-                kept_tools, removed_names = strip_disabled_tools(
-                    raw_tools,
-                    meta_data=meta_data,
-                    subject_context=subject_context,
+            if meta_data is not None:
+                subject_context = build_subject_context_from_api_key(
+                    self.auth_context.api_key
                 )
-                if removed_names:
+                if subject_governance_affects_gateway_context(
+                    meta_data, subject_context=subject_context, has_tools=False
+                ):
+                    messages, stats = optimize_messages(
+                        messages,
+                        resolve_context_optimization_settings(
+                            meta_data, subject_context=subject_context
+                        ),
+                    )
                     stats.stripped_tools = removed_names
-                    optimized_payload = {**payload, "tools": kept_tools}
-                    if not kept_tools:
-                        optimized_payload.pop("tools", None)
-                        optimized_payload.pop("tool_choice", None)
-                    elif "tool_choice" in optimized_payload:
-                        # Partial strip: if tool_choice names a removed tool it
-                        # would dangle and the upstream rejects the request with
-                        # HTTP 400. Fall back to "auto" in that case only.
-                        sanitized_choice, choice_changed = sanitize_tool_choice(
-                            optimized_payload["tool_choice"],
-                            removed_tool_names=set(removed_names),
-                        )
-                        if choice_changed:
-                            optimized_payload["tool_choice"] = sanitized_choice
-            if stats.changed:
-                self._last_context_optimization = stats
-            return optimized_messages, optimized_payload
         except Exception:
-            logger.warning(
-                "Context optimization pass failed; forwarding request unchanged"
-            )
-            return messages, payload
+            logger.warning("Context optimization pass failed; messages kept as sent")
+        if stats.changed:
+            self._last_context_optimization = stats
+        return messages, payload
 
     def _normalize_responses_input_recorded(
         self,

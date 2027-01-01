@@ -39,6 +39,7 @@ from pydantic import TypeAdapter, ValidationError
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException
 from fastmcp import Context, FastMCP
+from fastmcp.exceptions import ToolError
 from fastmcp.exceptions import ValidationError as FastMCPValidationError
 from fastmcp.server.middleware.dereference import DereferenceRefsMiddleware
 from fastmcp.server.middleware.middleware import (
@@ -260,6 +261,7 @@ def github_reviewer_tool(tool: Tool) -> Tool:
             "review_action",
             "review_body",
             "review_comments",
+            "reviewed_commit",
             "description",
         }
     }
@@ -272,6 +274,7 @@ def github_reviewer_tool(tool: Tool) -> Tool:
         update={
             "parameters": schema,
             "description": "Submit the final review with review_action, review_body and optional inline review_comments. "
+            "When you approve, set reviewed_commit to the head_sha you reviewed. "
             "For a separate PR summary edit, send a changed description. Read first with get_pull_request. "
             "Preloop handles reactions. Never send a progress update or repeat a write.",
         }
@@ -4687,18 +4690,13 @@ async def proxied_tool_wrapper({params_str}):
                 del checked
             if owner_action == "deny":
                 return await _refuse("Tool call denied by the resource owner's policy")
-            if owner_action == "require_approval" and action != "deny":
-                action = "require_approval"
-                approval_workflow_id = await run_db_off_loop(
-                    lambda: _resolve_approval_workflow_id(user_context.account_id, None)
-                )
-                reason = "Resource owner requires consumer approval"
             set_requires_approval = (
                 set_action == "require_approval" and action == "allow"
             )
-            if set_requires_approval and not (
+            sensitive_requires_approval = bool(
                 args_outcome and args_outcome.action == "require_approval"
-            ):
+            )
+            if set_requires_approval and not sensitive_requires_approval:
                 action = "require_approval"
                 pinned = (
                     user_context.tool_surface.write_workflows.get(
@@ -4714,6 +4712,18 @@ async def proxied_tool_wrapper({params_str}):
                     lambda: _resolve_approval_workflow_id(user_context.account_id, None)
                 )
                 reason = f"{set_name} requires approval for {set_rule}"
+            if (
+                owner_action == "require_approval"
+                and action == "allow"
+                and not sensitive_requires_approval
+            ):
+                # The owner asks for an approval by the consumer's people. A
+                # consumer rule that already asks keeps the route it chose.
+                action = "require_approval"
+                approval_workflow_id = await run_db_off_loop(
+                    lambda: _resolve_approval_workflow_id(user_context.account_id, None)
+                )
+                reason = "Resource owner requires consumer approval"
             matched_rule_description = reason
 
             logger.info(
@@ -4972,6 +4982,7 @@ async def proxied_tool_wrapper({params_str}):
         approval_token = mcp_approval_outcomes.set(outcomes)
         try:
             builtin_token = _builtin_approval_var.set(builtin_approval)
+            raised: ToolError | None = None
             try:
                 result = await super().call_tool(
                     name,
@@ -4979,12 +4990,18 @@ async def proxied_tool_wrapper({params_str}):
                     version=version,
                     run_middleware=run_middleware,
                 )
+            except ToolError as tool_error:
+                if sensitive_config is None:
+                    raise
+                # The agent reads the message, so the result rules apply to it.
+                raised, result = tool_error, _tool_error_result(str(tool_error))
             finally:
                 _builtin_approval_var.reset(builtin_token)
             if held is not None and held.approved_request_id:
                 # Nothing ran. The corrected call follows below, with the
                 # checks, the audit row and the activity row of its own.
-                pass
+                if raised is not None:
+                    raise raised
             elif sensitive_config is not None:
                 # A failed rewrite must not leave the original in finally.
                 unchecked, result = result, _tool_error_result("Result withheld.")
@@ -4999,6 +5016,11 @@ async def proxied_tool_wrapper({params_str}):
                     result=unchecked,
                     correlation_id=correlation_id,
                 )
+                if result is not unchecked:
+                    # The audit reason was read from the result before the rules.
+                    _tool_error_detail_var.set(None)
+                elif raised is not None:
+                    raise raised
             # Intermediate results need mandatory policy evaluation above, but
             # never speculative classification for a later model request.
             if _code_child is None and not (held and held.approved_request_id):
@@ -5528,8 +5550,10 @@ async def proxied_tool_wrapper({params_str}):
 
         deny replaces the result with a refusal; require_approval holds the
         result on the approval workflow and releases it only when approved;
-        notify records a notice and returns the result unchanged. Private
-        results also redact error echoes without issuing new handles.
+        notify records a notice and returns the result unchanged. An error a
+        tool returns is a result like any other. Only Preloop's own refusals
+        skip the rules, because no tool ran. Private results also redact error
+        echoes without issuing new handles.
         """
         if result is None:
             return result
@@ -5565,7 +5589,10 @@ async def proxied_tool_wrapper({params_str}):
         if private:
             _proxied_raw_result_var.set(None)
             _tool_error_detail_var.set(None)
-        if getattr(result, "is_error", False):
+        if getattr(result, "is_error", False) and _tool_outcome_var.get(None) in (
+            TOOL_CALL_STATUS_REFUSED,
+            AUDIT_TOOL_CALL_PENDING_APPROVAL,
+        ):
             return await release()
         outcome = await asyncio.get_event_loop().run_in_executor(
             None,

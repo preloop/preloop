@@ -552,6 +552,14 @@ class ApprovalRequestResponse(ApprovalRequestBase):
     timeout_decision: Literal["decline", "approve"] = "decline"
     auto_approved_reason: Optional[str] = None
     approval_scope: Optional[str] = None
+    scope_limit: Optional[Literal["once", "session", "always"]] = Field(
+        None,
+        description=(
+            "The widest scope that the approvals so far allow while the request "
+            "waits for more approvers. A wider choice counts as this one. Null "
+            "until somebody approves."
+        ),
+    )
     auto_approval_bypass_id: Optional[UUID] = None
     # Why this request exists: the rule that gated the call, snapshotted at
     # creation time. Optional for backward compatibility: rows created before

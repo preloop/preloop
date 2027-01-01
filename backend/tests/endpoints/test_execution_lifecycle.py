@@ -410,9 +410,15 @@ def test_lifecycle_recovery_runs_synchronously_and_preserves_domain() -> None:
     import inspect
 
     assert not inspect.iscoroutinefunction(ws.get_execution_lifecycle)
-    snapshot = {"seq": 19, "lifecycle_seq": 4, "sequence_domain": "execution"}
+    snapshot = {
+        "flow_id": uuid4(),
+        "seq": 19,
+        "lifecycle_seq": 4,
+        "sequence_domain": "execution",
+    }
     with (
         patch.object(ws, "ensure_permission_in_oss"),
+        patch("preloop.services.member_scope.ensure_execution_visible"),
         patch.object(ws.crud_realtime, "lifecycle_snapshot", return_value=snapshot),
     ):
         result = ws.get_execution_lifecycle(

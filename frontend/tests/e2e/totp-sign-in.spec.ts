@@ -376,7 +376,8 @@ async function enroll(page: Page, info: TestInfo): Promise<Enrollment> {
   await evidence(page, info, 'enrollment-secret-and-local-qr');
   await card.locator('sl-input input').fill(code(secret, false));
   await card.getByRole('button', { name: 'Confirm code', exact: true }).click();
-  await expect(card.locator('li code')).toHaveCount(10);
+  // Hashing ten recovery codes can take over 5 seconds on a slow runner.
+  await expect(card.locator('li code')).toHaveCount(10, { timeout: 20_000 });
   const recovery = await card.locator('li code').allTextContents();
   await evidence(page, info, 'one-time-recovery-codes');
   await saved(page);
@@ -732,7 +733,9 @@ test.describe('local TOTP sign-in', () => {
       .locator('sl-dialog[open]')
       .getByRole('button', { name: 'Replace codes', exact: true })
       .click();
-    await expect(card.locator('li code')).toHaveCount(10);
+    await expect(card.locator('li code')).toHaveCount(10, {
+      timeout: 20_000,
+    });
     const replaced = await card.locator('li code').allTextContents();
     expect(replaced.some((value) => recovery.includes(value))).toBe(false);
     await saved(page);

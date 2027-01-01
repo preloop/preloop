@@ -922,7 +922,7 @@ class WebSocketManager:
         started = time.monotonic()
         message = frame.encoded
         scope = frame.scope
-        if scope.execution_id or scope.account_notice or stream is not None:
+        if not scope.shared or stream is not None:
             if recipient is None or str(recipient.account_id) != frame.account:
                 return
             decision = await recipient.delivery(

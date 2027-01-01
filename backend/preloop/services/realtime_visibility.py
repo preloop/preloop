@@ -27,7 +27,7 @@ async def execution_scope(execution_id: UUID) -> tuple[UUID, UUID] | None:
 
 
 @dataclass
-class _References:
+class References:
     """Collect all routing links, rejecting conflicting copies of an identity."""
 
     ids: dict[str, UUID] = field(default_factory=dict)
@@ -136,7 +136,7 @@ class _References:
             if current == runtime:
                 self.read(links)
             else:
-                ancestor = _References()
+                ancestor = References()
                 ancestor.read(links)
                 if not ancestor.ordinary(db, account_id):
                     return False
@@ -223,7 +223,7 @@ def matches_subject(subject: str, data: dict) -> bool:
 def ordinary_session(db: Session, account_id: UUID, session_id: UUID) -> bool:
     """Authorize a legacy session attachment without revealing private timing."""
     try:
-        return _References(ids={"runtime_session_id": session_id}).ordinary(
+        return References(ids={"runtime_session_id": session_id}).ordinary(
             db, account_id
         )
     except ValueError:
@@ -235,7 +235,7 @@ def ordinary_session_end(
 ) -> bool:
     """Check both the saved runtime and the source carried by a close event."""
     try:
-        refs = _References()
+        refs = References()
         refs.add("runtime_session_id", session_id)
         refs.read(fields)
         runtime = refs.ids.pop("runtime_session_id", None)
@@ -269,7 +269,7 @@ async def event_visible(data: dict, account_id: str | None) -> bool:
     return await event_links(data, account_id) is not None
 
 
-async def event_links(data: dict, account_id: str | None) -> _References | None:
+async def event_links(data: dict, account_id: str | None) -> References | None:
     """Return checked links, including associations found only in storage."""
     payload = data.get("payload")
     payload = payload if isinstance(payload, dict) else {}
@@ -286,7 +286,7 @@ async def event_links(data: dict, account_id: str | None) -> _References | None:
     ):
         return None
     try:
-        refs = _References()
+        refs = References()
         from preloop.services.execution_realtime import LIFECYCLE_TYPES
 
         topic = data.get("topic")

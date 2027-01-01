@@ -656,6 +656,7 @@ async def test_github_reviewer_ignores_placeholder_writes(
         "review_action",
         "review_body",
         "review_comments",
+        "reviewed_commit",
         "description",
     }
     assert "title" in tool.parameters["properties"]

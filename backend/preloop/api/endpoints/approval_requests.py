@@ -67,6 +67,7 @@ from preloop.models.crud import (
     crud_approval_request,
     crud_approval_scope_grant,
 )
+from preloop.models.crud.approval_scope_grant import agreed_scope
 from preloop.models.crud.owner_consent import visible_approval
 from preloop.models.db.session import get_async_db_session, get_db_session
 from preloop.models.models import ApprovalRequest
@@ -823,6 +824,8 @@ def _for_caller(
     if review := policy_review(row, caller=item.managed_agent_name):
         item.summary = review.question
     votes = getattr(row, "responses", None) or []
+    if item.status == "pending":
+        item.scope_limit = agreed_scope(votes)
     item.human_decision_recorded = (
         item.status in {"approved", "declined"}
         and not item.decided_by_ai
@@ -1185,13 +1188,15 @@ def _remember_scope(
     Args:
         db: Sync database session.
         approval_request: The approved request.
-        scope: Approved scope.
+        scope: Scope this approver chose. Several approvers may have agreed on
+            less, which is what the request carries.
         user_id: Approver.
     """
+    agreed = approval_request.approval_scope
     if (
         scope == "once"
         or approval_request.status != "approved"
-        or approval_request.approval_scope != scope
+        or agreed not in ("session", "always")
         or approval_request.auto_approved_reason is not None
         or is_edited(approval_request)
     ):
@@ -1202,7 +1207,7 @@ def _remember_scope(
         account_id=approval_request.account_id,
         managed_agent_id=approval_request.managed_agent_id,
         tool_name=approval_request.tool_name,
-        scope=scope,
+        scope=agreed,
         runtime_session_id=approval_request.runtime_session_id,
         created_by_user_id=user_id,
         source_approval_request_id=approval_request.id,

@@ -11,7 +11,7 @@ import pytest
 from sqlalchemy.orm import Session
 
 from preloop.models import models
-from preloop.models.crud import crud_approval_request
+from preloop.models.crud import crud_approval_request, notification_preferences
 from preloop.models.db.session import SyncApprovalSession
 from preloop.services import approval_service as service_module
 from preloop.services.approval_service import (
@@ -250,6 +250,41 @@ async def test_email_checks_the_request_before_sending(
     assert send.await_count == (0 if closing else 1)
     if closing:
         assert (result["sent"], result["skipped"]) == (0, 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("active", [True, False])
+async def test_a_deactivated_approver_is_not_notified(
+    stored: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, active: bool
+) -> None:
+    """Neither email nor push reaches a person whose access was removed."""
+    s = stored
+    prefs = notification_preferences.get_or_create(s.f.db, s.f.user.id)
+    prefs.enable_mobile_push = True
+    prefs.mobile_device_tokens = [{"platform": "ios", "token": IOS_TOKEN}]
+    s.f.user.is_active = active
+    s.f.db.commit()
+    send = AsyncMock(return_value=SimpleNamespace(sent=True, reason=None))
+    monkeypatch.setattr("preloop.utils.email.send_approval_request_email", send)
+    monkeypatch.setattr(
+        "preloop.models.db.session.get_db_session",
+        lambda: iter([Session(s.f.engine)]),
+    )
+    await s.service._send_email_notification(
+        s.request, s.workflow, user_ids=[s.f.user.id]
+    )
+    assert send.await_count == int(active)
+    apns = Mock(send_notification=AsyncMock(return_value=(True, 200, None)))
+    push = "preloop.services.push_notifications"
+    with (
+        patch(f"{push}.get_apns_service", return_value=apns),
+        patch(f"{push}.select_apns_service", return_value=apns),
+        patch(f"{push}.is_fcm_configured", return_value=False),
+    ):
+        await s.service._send_push_notification(
+            s.request, s.workflow, user_ids=[s.f.user.id]
+        )
+    assert apns.send_notification.await_count == int(active)
 
 
 @pytest.mark.asyncio

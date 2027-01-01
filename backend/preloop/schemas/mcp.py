@@ -293,6 +293,7 @@ class UpdatePullRequestRequest(BaseModel):
     review_action: Optional[str] = None  # "approve", "request_changes", "comment"
     review_body: Optional[str] = None  # Review summary comment
     review_comments: Optional[List[ReviewComment]] = None  # Inline review comments
+    reviewed_commit: Optional[str] = None  # Commit an approval covers
 
 
 class UpdatePullRequestResponse(BaseModel):

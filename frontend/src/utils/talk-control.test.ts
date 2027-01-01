@@ -200,6 +200,20 @@ describe('scopesForRequest', () => {
     expect(scopesForRequest(base, both)).to.deep.equal(both);
   });
 
+  it('offers only what the earlier approvers chose', () => {
+    expect(
+      scopesForRequest({ ...base, scope_limit: 'once' }, both)
+    ).to.deep.equal([]);
+    expect(
+      scopesForRequest({ ...base, scope_limit: 'session' }, both)
+    ).to.deep.equal(['session']);
+    for (const scope_limit of ['always', null] as const) {
+      expect(scopesForRequest({ ...base, scope_limit }, both)).to.deep.equal(
+        both
+      );
+    }
+  });
+
   it('offers no grants for an every-call rule even without arguments', () => {
     expect(
       scopesForRequest(

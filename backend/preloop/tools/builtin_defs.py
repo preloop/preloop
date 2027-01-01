@@ -1023,6 +1023,11 @@ PR_REFERENCE_FORMS = (
 )
 
 PULL_REQUEST_PARAMETER_DESCRIPTION = "Pull or merge request. " + PR_REFERENCE_FORMS
+REVIEWED_COMMIT_DESCRIPTION = (
+    "With review_action approve on GitHub or GitLab: the commit you reviewed, "
+    "from head_sha of get_pull_request. The approval is refused if the pull "
+    "request has newer commits."
+)
 PR_PROJECT_PARAMETER_DESCRIPTION = (
     "Optional project path ('group/project' or 'owner/repo') that a bare "
     "number belongs to. Ignored when pull_request names its project."
