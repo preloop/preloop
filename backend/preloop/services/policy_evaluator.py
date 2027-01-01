@@ -617,6 +617,8 @@ def _log_policy_decision_async(
             details = extra_details
             if scope.server_name == "preloop-mcp":
                 details = {**(details or {}), "tool_source": "builtin"}
+            elif scope.server_name:
+                details = {**(details or {}), "server_name": scope.server_name}
             if inspected:
                 from preloop.services.code_call_profiles import visible_inspection
 

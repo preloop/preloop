@@ -1,10 +1,10 @@
+import { scriptCharacterLimit } from '../utils/code-inspection';
 import type { BlanketRemovals } from '../api';
 import { ruleActionLabel } from '../utils/rule-actions';
 import { confirmDialog } from './confirm-dialog';
 
 export const scriptPresetName = 'Inspect scripts on this tool';
-export const scriptLimit =
-  'Scripts Preloop cannot fully read, including scripts over 8,192 characters, need approval.';
+export const scriptLimit = `Scripts Preloop cannot fully read, including scripts over ${scriptCharacterLimit} characters, need approval.`;
 
 /** Only the exact rules in this question may be removed by the save. */
 export function confirmScriptReplacement(

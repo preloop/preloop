@@ -135,7 +135,7 @@ describe('execute tool rule presets', () => {
         ></code-rule-presets>`
       );
       const text = el.shadowRoot!.textContent!.replace(/\s+/g, ' ');
-      expect(text).to.contain('8,192 characters');
+      expect(text).to.contain('262,144 characters');
       expect(text).to.match(
         /Write or unreadable script.*Needs approval.*code.writes/
       );

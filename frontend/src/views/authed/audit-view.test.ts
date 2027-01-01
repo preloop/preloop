@@ -249,7 +249,9 @@ describe('AuditView', () => {
     const content = container.textContent || '';
     expect(container.querySelector('approval-request-content')).to.exist;
     expect(content).to.contain('PUT /zones/demo');
-    expect(content).to.contain('could not be fully read');
+    expect(content).to.contain(
+      'Preloop could not work out every request in this code, so read it before approving.'
+    );
     render(
       view._renderEventDetails({
         ...details,
@@ -260,9 +262,9 @@ describe('AuditView', () => {
       }),
       container
     );
-    expect(container.textContent).to.contain(
-      'Could not read: computed call on line 4.'
-    );
+    expect(
+      container.querySelector('details:not([open])')?.textContent
+    ).to.contain('computed call on line 4');
     expect(content.indexOf('Requests')).to.be.lessThan(
       content.indexOf('Arguments')
     );

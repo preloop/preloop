@@ -33,7 +33,8 @@ from preloop.utils.redaction import (
 from preloop.utils.secret_scrubbing import scrub_secrets
 
 # Missing settings follow these defaults, including for existing accounts.
-DIRECT_CONTENT_DEFAULT = False
+# Only the person who decides reads a direct message. A channel has other readers.
+DIRECT_CONTENT_DEFAULT = True
 CHANNEL_CONTENT_DEFAULT = False
 CONTENT_SETTING = "approval_chat_content"
 CONTENT_PREVIEW = 1800
@@ -364,17 +365,18 @@ def approval_context(
             rows.append(("Statements", shorten("\n".join(lines), 2900)))
             rows.extend(arguments)
         else:
-            lines = [
-                _display(f"{r['method']} {r['path']}") for r in inspection["requests"]
-            ]
-            requests = shorten("\n".join(lines), 2900)
-            if not inspection["complete"]:
-                reason = inspection.get("reason")
-                requests += (
-                    f"\nCould not read: {_display(reason)}."
-                    if reason
-                    else "\nThe code could not be fully read."
-                )
+            from preloop.services.code_call_profiles import (
+                INCOMPLETE_CODE,
+                request_label,
+            )
+
+            lines = [_display(request_label(r)) for r in inspection["requests"]]
+            # Reserve the warning even in Mattermost's 1,500-unit field.
+            warning = "" if inspection["complete"] else INCOMPLETE_CODE
+            limit = 1499 - len(warning) if warning else 2900
+            requests = shorten("\n".join(lines), limit)
+            if warning:
+                requests = f"{requests}\n{warning}" if requests else warning
             rows.append(("Requests", requests))
             rows.append(("Code", "hidden, open in Preloop"))
     else:

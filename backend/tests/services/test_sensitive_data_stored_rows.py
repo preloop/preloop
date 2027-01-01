@@ -2,14 +2,20 @@
 
 from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock
+from uuid import UUID
 
 import pytest
 from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from preloop.config import settings
 from preloop.models import models
+from preloop.models.crud import crud_audit_log
 from preloop.services import audit_chain
-from preloop.services.policy.schema import SensitiveDataConfig
+from preloop.services.audit.service import AuditService
+from preloop.services.dynamic_fastmcp import DynamicFastMCP
+from preloop.services.dynamic_mcp_server import UserContext
+from preloop.services.policy.schema import SensitiveDataConfig, SensitiveDataScope
 from preloop.services.sensitive_data import reference, storage
 from preloop.services.sensitive_data import stored_rows
 from preloop.services.sensitive_data.stored_rows import (
@@ -153,6 +159,48 @@ def _run(db, account_id, **kwargs):
     kwargs.setdefault("config", REDACT_ONLY)
     kwargs.setdefault("stores", [STORE_AUDIT])
     return apply_to_stored_rows(db, account_id=account_id, **kwargs)
+
+
+def test_refused_mcp_call_retains_server_for_stored_redaction(
+    db_session: Session,
+    account_id: UUID,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A later server-only rule must also redact a refused call's arguments."""
+    audit = AuditService()
+    monkeypatch.setattr("preloop.services.audit.get_audit_service", lambda: audit)
+    monkeypatch.setattr("preloop.services.dynamic_fastmcp.outbox_enabled", lambda: True)
+    storage.prime_cache(account_id, SensitiveDataConfig())
+    caller = UserContext(str(test_user.id), str(account_id), "operator")
+    fields = DynamicFastMCP()._audit_refused_tool_call(
+        caller,
+        client_tool_name="send_mail",
+        arguments={"to": EMAIL},
+        reason="Declined",
+        correlation_id=None,
+        server_name="mail",
+    )
+    assert fields is not None
+    audit.log_tool_call(db_session, **fields)
+    (row,) = crud_audit_log.get_by_account(
+        db_session,
+        account_id=account_id,
+        resource_id="send_mail",
+        start_date=datetime.now(UTC) - timedelta(minutes=5),
+        limit=1,
+    )
+    assert row.details["tool_args"]["to"] == EMAIL
+    assert row.details["server_name"] == "mail"
+
+    config = REDACT_ONLY.model_copy(deep=True)
+    config.rules[0].scope = SensitiveDataScope(servers=["mail"])
+    report = _run(
+        db_session, account_id, config=config, dry_run=False, actor_user_id=test_user.id
+    )
+    assert report.stores[STORE_AUDIT].changed == 1
+    db_session.refresh(row)
+    assert row.details["tool_args"]["to"] == "[REDACTED:email]"
 
 
 def test_sealed_rows_are_redacted_and_the_chain_still_verifies(

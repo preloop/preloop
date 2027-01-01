@@ -1,3 +1,9 @@
+import {
+  inspectionWarning,
+  requestNote,
+  maxScriptCharacters,
+  scriptCharacterLimit,
+} from '../utils/code-inspection';
 import { LitElement, css, html, nothing, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
@@ -417,8 +423,9 @@ export class CodeProtectionPreview extends LitElement {
   private get tooLong(): boolean {
     // Never truncate pasted source before a policy check.
     return (
-      this.source.length > 16384 ||
-      (this.source.length > 8192 && Array.from(this.source).length > 8192)
+      this.source.length > 2 * maxScriptCharacters ||
+      (this.source.length > maxScriptCharacters &&
+        Array.from(this.source).length > maxScriptCharacters)
     );
   }
 
@@ -459,9 +466,6 @@ export class CodeProtectionPreview extends LitElement {
       p.controlling?.key === 'credential' &&
       p.controlling.outcome === 'unknown' &&
       p.credential.upstream?.mode === 'shared';
-    const inspectionMessage = reason
-      ? `Could not read: ${reason.replace(/\.$/, '')}.`
-      : 'Could not fully inspect this script.';
     const held = p.outcome === 'approval_required';
     const reasonText =
       decidingPhrase(p) ||
@@ -523,13 +527,22 @@ export class CodeProtectionPreview extends LitElement {
                   ·
                   ${profile === 'cloudflare' ? 'Cloudflare' : 'JavaScript fetch'}</small
                 >
-                ${!complete ? html`<p>${inspectionMessage} ${p.outcome === 'allowed' || policy?.outcome === 'pass' ? 'These rules let unverified code through. Consider requiring approval.' : nothing}</p>` : nothing}
                 ${
                   requests.length
                     ? html`<ul class="requests">
-                        ${requests.map((r) => html`<li><b>${r.method}</b> <code>${r.path}</code> ${r.resolved ? nothing : html`<small>Unresolved</small>`}</li>`)}
+                        ${requests.map((r) => html`<li><b>${r.method}</b> <code>${r.path}</code>${requestNote(r.method, r.path)} ${r.resolved ? nothing : html`<small>Unresolved</small>`}</li>`)}
                       </ul>`
                     : html`<p>No requests were identified.</p>`
+                }
+                ${!complete ? inspectionWarning(reason) : nothing}
+                ${
+                  !complete &&
+                  (p.outcome === 'allowed' || policy?.outcome === 'pass')
+                    ? html`<p>
+                        These rules let unverified code through. Consider
+                        requiring approval.
+                      </p>`
+                    : nothing
                 }`
       }
       ${
@@ -609,7 +622,7 @@ export class CodeProtectionPreview extends LitElement {
                             @input=${(event: Event) => this.edit((event.target as HTMLTextAreaElement).value)}
                           ></textarea>
                         </label>
-                        ${this.tooLong ? html`<p role="alert">Use at most 8,192 characters. The script has not been shortened.</p>` : nothing}
+                        ${this.tooLong ? html`<p role="alert">Use at most ${scriptCharacterLimit} characters. The script has not been shortened.</p>` : nothing}
                         <div class="actions">
                           <sl-button
                             size="small"

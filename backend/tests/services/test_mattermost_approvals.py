@@ -389,6 +389,8 @@ async def test_summary_can_be_approved(
 ) -> None:
     """A summary names missing details and still accepts a signed approval."""
     f = mattermost
+    f.account.meta_data = {"approval_chat_content": {"direct_messages": False}}
+    f.db.commit()
     request = make_request(f, tool_args)
     await deliver(f, real_app, request)
     post = f.posts[-1]

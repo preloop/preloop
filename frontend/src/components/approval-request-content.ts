@@ -1,3 +1,4 @@
+import { inspectionWarning, requestNote } from '../utils/code-inspection';
 import { visibleLine, visibleText } from '../utils/visible-text';
 import './approval-code';
 import './approval-prose';
@@ -24,19 +25,15 @@ export function requestOutline(inspection: Inspection) {
   if (!inspection) return nothing;
   if ('statements' in inspection) return sqlStatements(inspection);
   return html`<ol>
-      ${inspection.requests.map((r) => html`<li><code>${visibleLine(`${r.method} ${r.path}`)}</code></li>`)}
+      ${inspection.requests.map(
+        (r) =>
+          html`<li>
+            <code>${visibleLine(`${r.method} ${r.path}`)}</code
+            >${requestNote(r.method, r.path)}
+          </li>`
+      )}
     </ol>
-    ${
-      inspection.complete
-        ? nothing
-        : html`<p>
-            ${
-              inspection.reason
-                ? `Could not read: ${visibleLine(inspection.reason)}.`
-                : 'The code could not be fully read.'
-            }
-          </p>`
-    }`;
+    ${inspection.complete ? nothing : inspectionWarning(inspection.reason)}`;
 }
 
 @customElement('approval-request-content')

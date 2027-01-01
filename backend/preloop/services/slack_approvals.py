@@ -39,7 +39,6 @@ from preloop.services.chat_approval_context import (
     CHANGED_LABEL,
     CONTENT_PREVIEW,
     content_allowed,
-    content_settings,
     approval_context_for_request,
     recorded_member,
     shorten,
@@ -838,7 +837,6 @@ async def deliver_approval(
     )
     # A legacy receipt or a hidden first post must never expand on an edit.
     direct = actor is not None
-    enabled = content_settings(account)["direct_messages" if direct else "channels"]
     show_content = (
         not row.provider_message_id or payload.get("show_content") is True
     ) and content_allowed(db, account, request, direct=direct, actor=actor)
@@ -861,7 +859,6 @@ async def deliver_approval(
         pending
         and payload.get("personal_approval")
         and actor is not None
-        and not enabled
         and policy_review(request)
         and can_receive_original(db, actor, request)
     ):

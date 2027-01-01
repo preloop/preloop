@@ -1465,6 +1465,7 @@ def _audit_error_kwargs(
     error_reason: Optional[str],
     upstream_identity: dict[str, str] | None = None,
     tool_source: str | None = None,
+    server_name: str | None = None,
 ) -> dict[str, Any]:
     """Pass optional call metadata only to audit services that accept it."""
     fields = (
@@ -1472,6 +1473,7 @@ def _audit_error_kwargs(
         ("error_reason", error_reason),
         ("upstream_identity", upstream_identity),
         ("tool_source", tool_source),
+        ("server_name", server_name),
     )
     if all(value is None for _, value in fields):
         return {}
@@ -5059,6 +5061,7 @@ async def proxied_tool_wrapper({params_str}):
                             None if _code_child else audit_error_reason,
                             snapshot.identity if snapshot else None,
                             tool_source="mcp" if is_proxied else "builtin",
+                            server_name=scope_server_name,
                         ),
                     )
                     if not outbox_enabled():
@@ -6573,6 +6576,7 @@ async def proxied_tool_wrapper({params_str}):
                     _short_reason(reason) if error_code else None,
                     upstream_identity,
                     tool_source=tool_source,
+                    server_name=server_name,
                 ),
             )
             if not outbox_enabled():

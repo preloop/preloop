@@ -159,6 +159,18 @@ def visible_inspection(
     return result
 
 
+INCOMPLETE_CODE = (
+    "Preloop could not work out every request in this code, "
+    "so read it before approving."
+)
+
+
+def request_label(request: dict[str, Any]) -> str:
+    """Explain how GraphQL POSTs count without claiming to know their effects."""
+    label = f"{request['method']} {request['path']}"
+    return label + " (counts as a write)" if label == "POST /graphql" else label
+
+
 def inspection_question(tool: str, reading: dict[str, Any]) -> str:
     """Describe the whole call in the decision bar and notification title."""
     if "statements" in reading:
@@ -173,12 +185,14 @@ def inspection_question(tool: str, reading: dict[str, Any]) -> str:
         )
     requests = reading["requests"]
     if not reading["complete"] or not requests:
-        if reason := reading.get("reason"):
-            return f"Allow {tool}? Could not read: {reason}."
-        return f"Allow {tool}? The code could not be fully read."
-    first = requests[0]
+        found = ", ".join(request_label(row) for row in requests)
+        if len(found) > 240:
+            found = found[:239] + "…"
+        prefix = f"Found {found}. " if found else ""
+        return f"Allow {tool}? {prefix}{INCOMPLETE_CODE}"
+    first = request_label(requests[0])
     extra = f" and {len(requests) - 1} more" if len(requests) > 1 else ""
-    return f"Allow {first['method']} {first['path'][:160]}{extra}?"
+    return f"Allow {first[:160]}{extra}?"
 
 
 def inspection_input(

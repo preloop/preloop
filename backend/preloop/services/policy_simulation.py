@@ -240,7 +240,7 @@ async def simulate_policy(
         target="tool.args",
         payload=request.args,
         tool_name=request.name,
-        server_name=request.server,
+        server_name="preloop-mcp" if request.server == "builtin" else request.server,
         managed_agent_id=request.context.get("managed_agent_id"),
         record=False,
     )

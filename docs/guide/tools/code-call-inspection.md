@@ -34,7 +34,9 @@ even a GET will wait for approval.
 | Deny deletes, approve other writes | Block a snippet with a recognized DELETE, require approval for other writes and allow reads. |
 
 The first rule asks for approval for writes or unreadable scripts
-(`code.writes`). That includes scripts longer than 8,192 characters.
+(`code.writes`). The inspector accepts up to 262,144 characters, including
+large string literals. It stops after 4,096 parsing and inspection steps,
+64 requests or 250 ms of CPU time. Going over a limit requires review.
 The second allows verified read-only scripts (`code.read_only`). Approval rules
 use the tool's route or the account default. An approval needs a configured
 route before the gateway can release the call.
@@ -70,8 +72,9 @@ can enable it with `custom_config: {code_inspection: fetch}`.
    provider may still reject a credential or request at runtime. Data policies
    can hide request details. Try **Unknown method** and verify that the
    decision is as restrictive as you intended. If inspection stops early,
-   **Detected in source** gives the first reason and a line number when
-   available. Check that line even if every listed request is a GET.
+   expand **Inspection details** under **Detected in source** for the first
+   reason and a line number when available. Check that line even if every
+   listed request is a GET.
 
 Here the saved policy requires approval for the entire script. Preloop
 cannot confirm the shared sign-in, so the overall result remains uncertain.
@@ -133,6 +136,28 @@ and `map`, and conversions with `String`, `Number`, `Boolean` and
 `JSON.stringify`. It checks callback bodies and arguments for additional
 calls. For `fetch`, it also follows `response.json()` and `response.text()`.
 
+A local helper can take a path and an optional query object. Each call
+appears separately, even if several calls use the same path.
+
+```javascript
+async () => {
+  const list = (path, query) => cloudflare.request({ method: "GET", path, query });
+  await list("/projects/" + projectId + "/jobs");
+  return list("/jobs", { limit: 10 });
+}
+```
+
+The first call appears as `GET /projects/{…}/jobs`. An unknown method or a
+wholly unknown path still requires review. The inspector follows calls in
+`let` initializers and assignments without relying on a mutable value to
+determine a method or path. It also checks calls inside `FormData.append`
+and `new Blob(...)` when building an upload. A PUT upload and a
+`POST /graphql` both count as writes, even for a GraphQL query document.
+
+An external value can supply query data or part of the body of a known
+write. An unknown header or a header that can override the HTTP method
+requires review, even when the code says GET.
+
 Keep request options in a separate, unchanged literal. Changing options
 through an alias, using a computed call, passing results to an unknown
 function or shadowing a built-in requires review. The inspector also holds
@@ -147,12 +172,16 @@ match deny and approval rules and skip allow rules.
 
 ## What the reviewer sees
 
-The approval and its chat message list the requests the inspector found. An
-incomplete reading includes a short reason such as **Could not read: computed
-call on line 7.** Line numbers start at one in the submitted script. The reason
-omits source text, including variable names and argument values. The policy
-decision audit includes the same methods and paths. Argument redaction and
-reference-only storage also withhold the derived request list and reason.
+The approval and its chat message list the requests the inspector found.
+If the list may be incomplete, you’ll see this warning after it.
+
+> Preloop could not work out every request in this code, so read it before approving.
+
+Expand **Inspection details** in the console for the technical reason and
+line number, when available. Line numbers start at one in the submitted
+script. The reason omits variable names and argument values. The policy
+decision audit includes the methods, paths and reason. Argument redaction
+and reference-only storage also withhold the derived request list and reason.
 
 Inspection reads what the code says it will call. It resolves string constants,
 templates and direct calls through supported clients. Indirect calls, dynamic
