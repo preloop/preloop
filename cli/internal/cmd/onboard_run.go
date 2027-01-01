@@ -577,7 +577,7 @@ func (r *onboardRun) plan() onboardPlan {
 	if state := r.runnerState(); state == capabilityStateOn || state == capabilityStateLocked {
 		plan.Disclosures = append(plan.Disclosures, disclosure{
 			ID:    disclosureRunnerService,
-			Short: "Preloop runner: a background service that starts at login and can run flows on this machine. It " + runnerConsentPhrase(runnerConsentForOnboarding(r.sel.RunnerConsent)) + " (--flow-execution-consent).",
+			Short: "Preloop runner: a background service that starts at login and connects MCP servers and models on this computer even if you refuse flows. It " + runnerConsentPhrase(runnerConsentForOnboarding(r.sel.RunnerConsent)) + " (--flow-execution-consent).",
 		})
 	}
 	return plan

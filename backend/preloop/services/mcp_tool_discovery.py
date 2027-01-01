@@ -12,6 +12,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from preloop.services.mcp_client_pool import (
+    MCPDiscoveryUnavailableError,
     is_mcp_unavailable_error,
     get_mcp_client_pool,
     describe_mcp_connection_error,
@@ -111,6 +112,18 @@ async def scan_mcp_server_tools(
         await refresh(db, mcp_server, RestSource())
         return crud_mcp_tool.get_by_server(db, server_id=mcp_server_id)
 
+    local = mcp_server.transport == "runner"
+    revision = mcp_server.runner_revision if local else None
+
+    def current_settings() -> bool:
+        """Serialize scan publication with replacement after the network wait."""
+        if not local:
+            return True
+        row = crud_mcp_server.get(db, id=mcp_server_id, for_update=True)
+        return bool(
+            row and row.runner_revision == revision and row.status != "disabled"
+        )
+
     try:
         from preloop.services.runner_mcp import target
 
@@ -134,6 +147,8 @@ async def scan_mcp_server_tools(
             f"Discovered {len(discovered_tools)} tools from server {mcp_server.name}"
         )
 
+        if not current_settings():
+            raise MCPDiscoveryUnavailableError("Runner settings changed. Rescan tools.")
         discovered_at = datetime.utcnow().isoformat()
         crud_mcp_tool.replace_inventory(
             db,
@@ -172,6 +187,10 @@ async def scan_mcp_server_tools(
 
     except Exception as e:
         db.rollback()
+        if not current_settings():
+            raise MCPDiscoveryUnavailableError(
+                "Runner settings changed. Rescan tools."
+            ) from None
         # Update server with error status
         was_healthy = mcp_server.status != "error"
         diagnostic = describe_mcp_connection_error(e)
@@ -187,6 +206,9 @@ async def scan_mcp_server_tools(
             )
             db.refresh(mcp_server)
             logger.warning("MCP server %s is unreachable", mcp_server.id)
+            if local and isinstance(e, MCPDiscoveryUnavailableError):
+                # The stored outage tracks the first failure, not this attempt.
+                raise
             return crud_mcp_tool.get_by_server(db, server_id=mcp_server_id)
         mcp_server.status = "error"
         mcp_server.last_error = diagnostic

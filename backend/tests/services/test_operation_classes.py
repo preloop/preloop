@@ -216,6 +216,7 @@ def test_drift(schema: dict[str, Any], path: str, method: str) -> None:
             "/api/v1/upstream-connections/{server_id}/assignments/{kind}/{principal_id}/confirm",
         ),
         ("POST", "/api/v1/runners/{runner_id}/mcp"),
+        ("PUT", "/api/v1/runners/{runner_id}/mcp"),
         ("PUT", "/api/v1/mcp-servers/{server_id}/runner-access"),
         ("GET", "/api/v1/upstream-connections/{server_id}/machines"),
         ("GET", "/api/v1/upstream-connections/{server_id}/mode-change"),

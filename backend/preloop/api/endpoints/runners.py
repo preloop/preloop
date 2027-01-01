@@ -601,16 +601,15 @@ class RunnerMCPRegistration(BaseModel, extra="forbid"):
     proof: str = Field(pattern=r"^[0-9a-f]{64}$", repr=False)
 
 
-@router.post("/runners/{runner_id}/mcp")
-@require_permission("create_mcp_servers")
-def register_runner_mcp(
+def _verify_runner_mcp(
+    db: Session,
+    current_user: User,
     runner_id: UUID,
     body: RunnerMCPRegistration,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_active_user),
-) -> dict[str, UUID]:
-    """Register one entry approved with the machine's current credential."""
-    ensure_permission_in_oss(db, current_user, "create_mcp_servers")
+    *,
+    suffix: str = "",
+) -> FlowRunner:
+    """Authenticate local consent for this operation and runner."""
     runner = crud_flow_runner.get(
         db, id=runner_id, account_id=str(current_user.account_id)
     )
@@ -624,7 +623,7 @@ def register_runner_mcp(
             body.proof,
             hmac.new(
                 runner.token_hash.encode(),
-                f"mcp-v1/{runner_id}/{body.id}/{body.name}".encode(),
+                f"mcp-v1/{runner_id}/{body.id}/{body.name}{suffix}".encode(),
                 "sha256",
             ).hexdigest(),
         )
@@ -632,6 +631,59 @@ def register_runner_mcp(
         raise HTTPException(403, "Runner owner and local consent required")
     if (runner.capabilities or {}).get("mcp_proxy_version") != 1:
         raise HTTPException(409, "Upgrade the runner for MCP v1.")
+    return runner
+
+
+@router.put("/runners/{runner_id}/mcp")
+@require_permission("edit_mcp_servers")
+def replace_runner_mcp(
+    runner_id: UUID,
+    body: RunnerMCPRegistration,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+) -> dict[str, UUID]:
+    """Rotate local consent without importing settings or replacing tool rules."""
+    ensure_permission_in_oss(db, current_user, "edit_mcp_servers", server_id=body.id)
+    runner = _verify_runner_mcp(db, current_user, runner_id, body, suffix="/replace")
+    server = crud_mcp_server.get(
+        db, id=body.id, account_id=str(current_user.account_id), for_update=True
+    )
+    if (
+        not server
+        or server.transport != "runner"
+        or server.owner_user_id != current_user.id
+        or server.runner_id != runner_id
+        or (server.runner_local_name and server.runner_local_name != body.name)
+    ):
+        raise HTTPException(404, "Runner server not found")
+    revision = crud_mcp_server.replace_runner_settings(
+        db, server, generation(runner.token_hash), body.name
+    )
+    log_config_change(
+        db,
+        user=current_user,
+        config_type="mcp_server",
+        action="updated",
+        new_value={
+            "id": str(body.id),
+            "runner_id": str(runner_id),
+            "rescan_required": True,
+        },
+    )
+    return {"id": body.id, "revision": revision}
+
+
+@router.post("/runners/{runner_id}/mcp")
+@require_permission("create_mcp_servers")
+def register_runner_mcp(
+    runner_id: UUID,
+    body: RunnerMCPRegistration,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+) -> dict[str, UUID]:
+    """Register one entry approved with the machine's current credential."""
+    ensure_permission_in_oss(db, current_user, "create_mcp_servers")
+    runner = _verify_runner_mcp(db, current_user, runner_id, body)
     if crud_mcp_server.get_by_name(
         db, str(current_user.account_id), body.name
     ) or crud_mcp_server.get(db, id=body.id):
@@ -647,6 +699,7 @@ def register_runner_mcp(
             url="",
             runner_id=runner.id,
             runner_generation=generation(runner.token_hash),
+            runner_local_name=body.name,
         ),
     )
     log_config_change(
