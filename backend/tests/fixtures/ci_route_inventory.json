@@ -1143,6 +1143,7 @@
   "PUT /api/v1/projects/{project_id}/readiness-policy": "deny",
   "PUT /api/v1/projects/{project_id}/repository-binding": "deny",
   "PUT /api/v1/retention/settings": "deny",
+  "PUT /api/v1/runners/{runner_id}/mcp": "deny",
   "PUT /api/v1/runtime-sessions/settings/embedding": "deny",
   "PUT /api/v1/runtime-sessions/settings/summaries": "deny",
   "PUT /api/v1/runtime-sessions/{runtime_session_id}/desktop-endpoint": "deny",

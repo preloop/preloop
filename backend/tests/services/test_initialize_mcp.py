@@ -1436,3 +1436,69 @@ async def test_restricted_poll_lifecycle(mcp_server: DynamicFastMCP) -> None:
         )
         assert await poll() == denied
         replay.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_poll_waits_for_wake_claim(mcp_server: DynamicFastMCP) -> None:
+    """A poll racing a prompt sees no terminal result until delivery finishes."""
+    from datetime import UTC, datetime
+
+    from fastmcp.tools import FunctionTool
+
+    from preloop.services import continuation
+    from preloop.services.dynamic_mcp_server import UserContext
+
+    request = models.ApprovalRequest(
+        id=uuid4(),
+        account_id=uuid4(),
+        managed_agent_id=uuid4(),
+        runtime_session_id=uuid4(),
+        api_key_id=uuid4(),
+        status="declined",
+        tool_name="example",
+        tool_args={},
+        rule_context={
+            "mcp_execution": "poll",
+            continuation.RECEIPT_KEY: {
+                "state": "sending",
+                "at": datetime.now(UTC).isoformat(),
+            },
+        },
+    )
+    caller = UserContext(
+        user_id=None,
+        account_id=str(request.account_id),
+        username="member",
+        managed_agent_id=str(request.managed_agent_id),
+        runtime_session_id=str(request.runtime_session_id),
+        api_key_id=str(request.api_key_id),
+    )
+    db = AsyncMock()
+
+    @asynccontextmanager
+    async def session() -> AsyncIterator[AsyncMock]:
+        yield db
+
+    tool = await mcp_server.get_tool("get_approval_status")
+    assert isinstance(tool, FunctionTool)
+    crud = "preloop.models.crud.approval_request."
+    with (
+        patch(
+            "preloop.services.dynamic_fastmcp_http.get_current_user_context",
+            return_value=caller,
+        ),
+        patch("preloop.models.db.session.get_async_db_session", new=session),
+        patch(crud + "get_replay_request_async", return_value=request),
+        patch(crud + "get_replay_events_async", return_value=[]),
+    ):
+        result = json.loads(await tool.fn(request_id=str(request.id)))
+        assert result["status"] == "pending"
+        db.commit.assert_not_awaited()
+        receipt = {"action": "prompt", "state": "sent"}
+        request.rule_context = {
+            "mcp_execution": "poll",
+            continuation.RECEIPT_KEY: receipt,
+        }
+        result = json.loads(await tool.fn(request_id=str(request.id)))
+        assert result["status"] == "declined"
+        assert continuation.stored_receipt(request) == receipt

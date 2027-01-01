@@ -314,3 +314,13 @@ describe('what a decision does next', () => {
     expect(receiptIsNews(receipt())).to.equal(true);
   });
 });
+
+it('distinguishes a prompt from a polling reply', () => {
+  const planned = planOf({ if_decided: plan({ action: 'prompt' }) })!;
+  expect(effectLabel('Approve', waysOf(planned)[0])).to.equal(
+    'Approve and wake'
+  );
+  const sent = receiptOf({ action: 'prompt', state: 'sent' })!;
+  expect(receiptIsNews(sent)).to.equal(true);
+  expect(receiptLine(sent)).to.equal('The session was told');
+});

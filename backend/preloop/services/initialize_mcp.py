@@ -8,6 +8,7 @@ import asyncio
 import logging
 import weakref
 from copy import deepcopy
+from datetime import UTC, datetime
 from time import monotonic
 from typing import Annotated, Any, Literal, Optional
 from uuid import UUID
@@ -197,7 +198,11 @@ def _is_new_key_of_agent(caller: UserContext, request: models.ApprovalRequest) -
 
 
 async def _can_poll_approval(
-    db: AsyncSession, caller: UserContext, request: models.ApprovalRequest
+    db: AsyncSession,
+    caller: UserContext,
+    request: models.ApprovalRequest,
+    *,
+    ctx: Any = None,
 ) -> bool:
     """Check ownership before expiry, timeline access or cached result delivery."""
     from preloop.models.crud import crud_restricted_runtime
@@ -248,6 +253,10 @@ async def _can_poll_approval(
                 return False
         elif (
             getattr(caller, "managed_agent_id", None)
+            or (
+                getattr(request, "managed_agent_id", None)
+                and context.get("mcp_execution") == "poll"
+            )
             or getattr(caller, "runtime_session_id", None)
             or getattr(caller, "allowed_flow_tools", None) is not None
         ):
@@ -261,6 +270,25 @@ async def _can_poll_approval(
                     continue
                 if field == "api_key_id" and _is_new_key_of_agent(caller, request):
                     continue
+                if (
+                    field == "runtime_session_id"
+                    and request.runtime_session_id
+                    and not getattr(caller, "runtime_session_id", None)
+                    and request.managed_agent_id
+                    and context.get("mcp_execution") == "poll"
+                ):
+                    from preloop.services.mcp_approval_session import asking_session
+
+                    found = await asking_session(
+                        db,
+                        account_id=caller.account_id,
+                        managed_agent_id=request.managed_agent_id,
+                        ctx=ctx,
+                        tool_name="get_approval_status",
+                        arguments={"request_id": str(request.id)},
+                    )
+                    if found == request.runtime_session_id:
+                        continue
                 return False
         allowed = getattr(caller, "allowed_flow_tools", None)
         if allowed is not None and request.tool_name not in flow_allowed_tool_names(
@@ -278,7 +306,11 @@ def _is_builtin_question(request: models.ApprovalRequest) -> bool:
 
 
 async def _wait_for_replay(
-    db: AsyncSession, request: models.ApprovalRequest, ctx: Optional[Context]
+    db: AsyncSession,
+    request: models.ApprovalRequest,
+    ctx: Optional[Context],
+    *,
+    managed_poll: bool = False,
 ) -> bool:
     """Wait without a connection, then require a fresh ownership check and lock."""
     from preloop.models.crud.approval_request import get_approval_request_async
@@ -315,6 +347,8 @@ async def _wait_for_replay(
     deadline = started + limit
     # Return the account and request locks as well as the connection. Closing
     # also detaches the old row so it cannot mask a concurrent replay claim.
+    if managed_poll:
+        await db.commit()
     await db.close()
     elapsed = 0.0
     while elapsed < limit and monotonic() < deadline:
@@ -2801,19 +2835,38 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                         db, request_id=request_id, account_id=user_context.account_id
                     )
                     if not approval_request or not await _can_poll_approval(
-                        db, user_context, approval_request
+                        db, user_context, approval_request, ctx=ctx
                     ):
                         return json.dumps(
                             {
                                 "error": f"Approval request '{request_id}' not found or access denied"
                             }
                         )
+                    from preloop.services import continuation
+
+                    managed_poll = bool(
+                        continuation.is_poll_call(approval_request)
+                        and approval_request.runtime_session_id
+                        and approval_request.managed_agent_id
+                    )
+                    if (
+                        managed_poll
+                        and approval_request.status == "pending"
+                        and not attempt
+                    ):
+                        # Under the replay lock, advertise the live poll before
+                        # releasing the connection for the long wait.
+                        approval_request.last_polled_at = datetime.now(UTC).replace(
+                            tzinfo=None
+                        )
                     if (
                         attempt
                         or approval_request.status != "pending"
                         or getattr(user_context, "credential_type", None)
                         == "restricted_runtime"
-                        or not await _wait_for_replay(db, approval_request, ctx)
+                        or not await _wait_for_replay(
+                            db, approval_request, ctx, managed_poll=managed_poll
+                        )
                     ):
                         break
 
@@ -2831,6 +2884,23 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                             request_id=request_id,
                             account_id=user_context.account_id,
                         )
+
+                if approval_request is None:
+                    return json.dumps(
+                        {"error": "Approval request is no longer available"}
+                    )
+                if managed_poll and approval_request.status in ("approved", "declined"):
+                    if continuation.in_flight(approval_request):
+                        return json.dumps(
+                            {
+                                "request_id": request_id,
+                                "status": "pending",
+                                "message": "Delivery in progress. Check again in a moment.",
+                                "poll_interval_seconds": 1,
+                            }
+                        )
+                    if not continuation.decided_automatically(approval_request):
+                        continuation.collect_poll(approval_request)
 
                 from preloop.models.crud.approval_request import get_replay_events_async
 
@@ -2962,6 +3032,7 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                         requested_at=getattr(approval_request, "requested_at", None),
                         expires_at=approval_request.expires_at,
                         open_question=_is_builtin_question(approval_request),
+                        managed=managed_poll,
                     )
                     if "timeout_seconds" in poll:
                         response["remaining_seconds"] = poll["timeout_seconds"]
@@ -3308,6 +3379,8 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                     response["tool_execution_error"] = outcome_error(
                         approval_request.status, external_reference
                     )
+                if managed_poll:
+                    await db.commit()
                 return json.dumps(response)
 
         except Exception as e:

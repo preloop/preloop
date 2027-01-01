@@ -166,6 +166,7 @@ def _routes(
             s.last_scan_at,
             s.transport,
             s.runner_shared,
+            s.runner_local_name,
             s.runner_id,
             s.connection_mode,
             s.tool_prefix,

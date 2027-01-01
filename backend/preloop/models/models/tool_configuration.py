@@ -333,6 +333,19 @@ class ApprovalWorkflow(Base):
         self.workflow_config = config
 
     @property
+    def wake_after_approval(self) -> bool:
+        """Whether a person may wake the asking session on this route."""
+        return (self.workflow_config or {}).get("wake_after_approval") is not False
+
+    @wake_after_approval.setter
+    def wake_after_approval(self, enabled: bool) -> None:
+        config = dict(self.workflow_config or {})
+        config.pop("wake_after_approval", None)
+        if not enabled:
+            config["wake_after_approval"] = False
+        self.workflow_config = config
+
+    @property
     def question_defaults_on_timeout(self) -> Optional[bool]:
         """Whether unanswered questions here may end with their default.
 

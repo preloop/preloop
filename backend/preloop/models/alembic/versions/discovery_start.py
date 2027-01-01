@@ -4,7 +4,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "discovery_start"
-down_revision = "20270322_velocity"
+down_revision = "20270323_runner_settings"
 branch_labels = None
 depends_on = None
 

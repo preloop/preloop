@@ -48345,6 +48345,54 @@ paths:
       - bearerAuth: []
       x-restricted-ci: deny
   /api/v1/runners/{runner_id}/mcp:
+    put:
+      tags:
+      - Runners
+      summary: Replace Runner Mcp
+      description: Rotate local consent without importing settings or replacing tool
+        rules.
+      operationId: replace_runner_mcp_api_v1_runners__runner_id__mcp_put
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: runner_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Runner Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RunnerMCPRegistration'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: string
+                  format: uuid
+                title: Response Replace Runner Mcp Api V1 Runners  Runner Id  Mcp
+                  Put
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
     post:
       tags:
       - Runners
@@ -61668,6 +61716,10 @@ components:
           anyOf:
           - $ref: '#/components/schemas/NotificationPolicy'
           - type: 'null'
+        wake_after_approval:
+          type: boolean
+          title: Wake After Approval
+          default: true
         question_defaults_on_timeout:
           anyOf:
           - type: boolean
@@ -64121,6 +64173,12 @@ components:
       description: Extracted agent name.
     AgentPermissionCheckRequest:
       properties:
+        mcp_tool_use_id:
+          anyOf:
+          - type: string
+            maxLength: 200
+          - type: 'null'
+          title: Mcp Tool Use Id
         hook_wait_seconds:
           anyOf:
           - type: integer
@@ -68254,6 +68312,10 @@ components:
           anyOf:
           - $ref: '#/components/schemas/NotificationPolicy'
           - type: 'null'
+        wake_after_approval:
+          type: boolean
+          title: Wake After Approval
+          default: true
         question_defaults_on_timeout:
           anyOf:
           - type: boolean
@@ -68489,6 +68551,10 @@ components:
           anyOf:
           - $ref: '#/components/schemas/NotificationPolicy'
           - type: 'null'
+        wake_after_approval:
+          type: boolean
+          title: Wake After Approval
+          default: true
         question_defaults_on_timeout:
           anyOf:
           - type: boolean
@@ -68757,6 +68823,10 @@ components:
           anyOf:
           - $ref: '#/components/schemas/NotificationPolicy'
           - type: 'null'
+        wake_after_approval:
+          type: boolean
+          title: Wake After Approval
+          default: true
         question_defaults_on_timeout:
           anyOf:
           - type: boolean
@@ -78232,6 +78302,7 @@ components:
           type: string
           enum:
           - reply
+          - prompt
           - prompt_parent
           - resume
           - start
@@ -78274,6 +78345,7 @@ components:
             type: string
             enum:
             - reply
+            - prompt
             - prompt_parent
             - resume
             - start
@@ -78307,6 +78379,7 @@ components:
           type: string
           enum:
           - reply
+          - prompt
           - prompt_parent
           - resume
           - start
@@ -93706,6 +93779,7 @@ components:
           type: string
           enum:
           - reply
+          - prompt
           - prompt_parent
           - resume
           - start
@@ -93760,6 +93834,7 @@ components:
           type: string
           enum:
           - reply
+          - prompt
           - prompt_parent
           - resume
           - start
@@ -96816,6 +96891,11 @@ components:
             format: uuid
           - type: 'null'
           title: Runner Id
+        runner_local_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Runner Local Name
         runner_name:
           anyOf:
           - type: string

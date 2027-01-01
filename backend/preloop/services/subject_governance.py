@@ -283,6 +283,8 @@ def sanitize_account_governance_defaults(defaults: dict[str, Any]) -> dict[str, 
         sanitized["notification_policy"] = NotificationPolicy.model_validate(
             defaults["notification_policy"]
         ).model_dump()
+    if defaults.get("wake_after_approval") is False:
+        sanitized["wake_after_approval"] = False
     question_defaults = defaults.get("question_defaults_on_timeout")
     sanitized["question_defaults_on_timeout"] = (
         question_defaults if isinstance(question_defaults, bool) else None

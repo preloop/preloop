@@ -1689,6 +1689,8 @@
   create_runner_flow_grant_api_v1_runners__runner_id__flow_grants_post
 - H POST /api/v1/runners/{runner_id}/mcp
   register_runner_mcp_api_v1_runners__runner_id__mcp_post
+- H PUT /api/v1/runners/{runner_id}/mcp
+  replace_runner_mcp_api_v1_runners__runner_id__mcp_put
 - P POST /api/v1/runners/{runner_id}/models
   register_runner_model_api_v1_runners__runner_id__models_post
 - W PATCH /api/v1/runners/{runner_id}/scheduling
