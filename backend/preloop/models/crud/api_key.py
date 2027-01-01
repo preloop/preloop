@@ -302,6 +302,14 @@ class CRUDApiKey(CRUDBase[ApiKey]):
             db.flush()
         return db_obj, token_value
 
+    def get_for_runtime(self, db: Session, *, key_id: str) -> ApiKey | None:
+        """Resolve an already-minted runtime key only for a live account."""
+        return db.scalar(
+            select(ApiKey)
+            .where(ApiKey.id == key_id, active_account(ApiKey.account_id))
+            .execution_options(populate_existing=True)
+        )
+
     def get_by_key(
         self,
         db: Session,

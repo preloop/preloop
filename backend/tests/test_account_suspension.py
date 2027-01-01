@@ -13,7 +13,10 @@ from preloop.models import models
 from preloop.models.crud import crud_api_key, crud_flow, crud_flow_runner
 from preloop.models.crud.billing import billing
 from preloop.services.flow_trigger_service import FlowTriggerService
-from preloop.services.model_gateway_auth import authenticate_bearer_token
+from preloop.services.model_gateway_auth import (
+    authenticate_bearer_token,
+    build_runtime_key_auth_context,
+)
 from preloop.services.runner_service import hash_runner_token
 
 
@@ -136,4 +139,12 @@ async def test_gateway_key(
         account.is_active = active
         db_session.flush()
         assert bool(await authenticate_bearer_token(token, db_session)) == active
+        assert (
+            bool(
+                build_runtime_key_auth_context(
+                    db_session, token=token, api_key_id=str(key.id)
+                )
+            )
+            == active
+        )
         assert key.is_active
