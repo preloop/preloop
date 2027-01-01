@@ -174,6 +174,7 @@ class AccountGovernanceDefaults(RouteFields):
     question_window_seconds: int | None = Field(None, strict=True, ge=300, le=2592000)
     approval_window_seconds: int | None = Field(None, strict=True, ge=300, le=2592000)
     notification_policy: NotificationPolicy | None = None
+    wake_after_approval: bool = Field(default=True, strict=True)
     question_defaults_on_timeout: Optional[bool] = Field(
         None,
         description=(

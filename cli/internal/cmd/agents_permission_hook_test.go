@@ -1862,3 +1862,18 @@ func TestHookDeadlineKeepsPollingUntilDecided(t *testing.T) {
 		t.Errorf("unexpected polling cutoff in %q", message)
 	}
 }
+
+func TestClaudePreloopUseID(t *testing.T) {
+	for _, tc := range []struct{ tool, want string }{
+		{"mcp__preloop__sample", "toolu_example"},
+		{"mcp__preloop__get_approval_status", "toolu_example"},
+		{"mcp__other__sample", ""},
+		{"Bash", ""},
+	} {
+		raw := []byte(`{"tool_name":"` + tc.tool + `","tool_use_id":"toolu_example","hook_event_name":"PreToolUse","tool_input":{}}`)
+		got, err := buildPermissionRequest(permissionSourceClaudeCode, raw, permissionHookCredential{})
+		if err != nil || got.MCPToolUseID != tc.want {
+			t.Errorf("%s: use id %q, err %v", tc.tool, got.MCPToolUseID, err)
+		}
+	}
+}

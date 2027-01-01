@@ -813,7 +813,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       '4. Agent Receives Result',
       'State Transitions',
       'What a decision does next',
-      'The five actions',
+      'Continuation actions',
       'See and choose what happens',
       'The receipt',
       'A late approval allows one call',

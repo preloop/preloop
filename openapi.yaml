@@ -61372,10 +61372,6 @@ components:
           description: 'Account default runner pool: a runner id, name, or label;
             the literal ''server'' for Preloop hosted; null for any online private
             runner.'
-        agent_webhooks:
-          type: boolean
-          title: Agent Webhooks
-          default: true
         approval_email_held_content:
           type: boolean
           title: Approval Email Held Content
@@ -61416,10 +61412,6 @@ components:
           description: 'Account default runner pool: a runner id, name, or label;
             the literal ''server'' for Preloop hosted; null for any online private
             runner.'
-        agent_webhooks:
-          type: boolean
-          title: Agent Webhooks
-          default: true
         approval_email_held_content:
           anyOf:
           - type: boolean
@@ -61639,6 +61631,10 @@ components:
           anyOf:
           - $ref: '#/components/schemas/NotificationPolicy'
           - type: 'null'
+        wake_after_approval:
+          type: boolean
+          title: Wake After Approval
+          default: true
         question_defaults_on_timeout:
           anyOf:
           - type: boolean
@@ -64092,6 +64088,12 @@ components:
       description: Extracted agent name.
     AgentPermissionCheckRequest:
       properties:
+        mcp_tool_use_id:
+          anyOf:
+          - type: string
+            maxLength: 200
+          - type: 'null'
+          title: Mcp Tool Use Id
         hook_wait_seconds:
           anyOf:
           - type: integer
@@ -68230,6 +68232,10 @@ components:
           anyOf:
           - $ref: '#/components/schemas/NotificationPolicy'
           - type: 'null'
+        wake_after_approval:
+          type: boolean
+          title: Wake After Approval
+          default: true
         question_defaults_on_timeout:
           anyOf:
           - type: boolean
@@ -68252,10 +68258,6 @@ components:
           title: Require Reason
           description: Whether approver must provide a reason
           default: false
-        agent_webhooks:
-          type: boolean
-          title: Agent Webhooks
-          default: true
         blocking_wait_seconds:
           type: integer
           minimum: 1.0
@@ -68469,6 +68471,10 @@ components:
           anyOf:
           - $ref: '#/components/schemas/NotificationPolicy'
           - type: 'null'
+        wake_after_approval:
+          type: boolean
+          title: Wake After Approval
+          default: true
         question_defaults_on_timeout:
           anyOf:
           - type: boolean
@@ -68490,10 +68496,6 @@ components:
           title: Require Reason
           description: Whether approver must provide a reason
           default: false
-        agent_webhooks:
-          type: boolean
-          title: Agent Webhooks
-          default: true
         blocking_wait_seconds:
           type: integer
           minimum: 1.0
@@ -68741,6 +68743,10 @@ components:
           anyOf:
           - $ref: '#/components/schemas/NotificationPolicy'
           - type: 'null'
+        wake_after_approval:
+          type: boolean
+          title: Wake After Approval
+          default: true
         question_defaults_on_timeout:
           anyOf:
           - type: boolean
@@ -68764,10 +68770,6 @@ components:
           title: Require Reason
           description: Whether approver must provide a reason
           default: false
-        agent_webhooks:
-          type: boolean
-          title: Agent Webhooks
-          default: true
         blocking_wait_seconds:
           type: integer
           minimum: 1.0
@@ -78220,6 +78222,7 @@ components:
           type: string
           enum:
           - reply
+          - prompt
           - prompt_parent
           - resume
           - start
@@ -78262,6 +78265,7 @@ components:
             type: string
             enum:
             - reply
+            - prompt
             - prompt_parent
             - resume
             - start
@@ -78295,6 +78299,7 @@ components:
           type: string
           enum:
           - reply
+          - prompt
           - prompt_parent
           - resume
           - start
@@ -93694,6 +93699,7 @@ components:
           type: string
           enum:
           - reply
+          - prompt
           - prompt_parent
           - resume
           - start
@@ -93748,6 +93754,7 @@ components:
           type: string
           enum:
           - reply
+          - prompt
           - prompt_parent
           - resume
           - start

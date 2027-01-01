@@ -22,13 +22,6 @@ INDEXES = (
 
 def upgrade() -> None:
     """Index only outstanding subscriptions, including after interrupted builds."""
-    op.add_column(
-        "approval_workflow",
-        sa.Column(
-            "agent_webhooks", sa.Boolean(), nullable=False, server_default=sa.true()
-        ),
-        if_not_exists=True,
-    )
     for name, kind in (
         ("wake_state", sa.String(16)),
         ("wake_url_encrypted", sa.Text()),
@@ -61,4 +54,3 @@ def downgrade() -> None:
     """Drop the subscription and its dependent indexes."""
     for column in ("wake_state", "wake_url_encrypted", "wake_attempts", "wake_next_at"):
         op.drop_column("approval_request", column)
-    op.drop_column("approval_workflow", "agent_webhooks")

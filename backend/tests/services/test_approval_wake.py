@@ -15,11 +15,15 @@ from sqlalchemy.orm import Session
 
 from preloop.models import models
 from preloop.models.crud import approval_wake as outbox
+from preloop.models.crud import crud_approval_request
 from preloop.models.crud.approval_request import get_replay_request_async
 from preloop.models.crud.approval_workflow import member_route
 from preloop.models.db.session import get_async_db_session
 from preloop.services import approval_wake as wake
+from preloop.services.approval_service import ApprovalService
 from preloop.services.event_webhooks.transport import WebhookTransport
+from preloop.services import continuation
+from preloop.services.subject_governance import set_account_governance_defaults
 from tests.corrected_calls import Shop, shop_fixture  # noqa: F401
 
 URL = "https://example.com/wake/private-path?watch=example"
@@ -53,7 +57,11 @@ async def test_register_and_collect(
         return httpx.Response(204)
 
     monkeypatch.setattr(WebhookTransport, "handle_async_request", post)
+    broadcast = AsyncMock()
+    monkeypatch.setattr(ApprovalService, "_broadcast_approval_update", broadcast)
     result = await register(shop, request_id)
+    assert broadcast.await_args.args[2] == {"wake_state": "registered"}
+    assert not broadcast.await_args.kwargs["webhook"]
     assert "registered" in result and URL not in result
     stored = activity.call_args.kwargs
     assert stored["arguments"] == {"request_id": str(request_id)}
@@ -64,6 +72,8 @@ async def test_register_and_collect(
     assert await wake.deliver() == 1
     assert await wake.deliver() == 0
     assert len(calls) == 1
+    assert broadcast.await_args.args[2] == {"wake_state": "delivered"}
+    assert not broadcast.await_args.kwargs["webhook"]
     assert json.loads(calls[0].content) == {
         "request_id": str(request_id),
         "status": "decided",
@@ -174,13 +184,15 @@ async def test_refusals_and_opt_out(
     shop.caller = shop.context(uuid4())
     assert "denied" in await register(shop, key)
     shop.caller = original
-    shop.workflow(agent_webhooks=False)
+    shop.workflow(wake_after_approval=False)
     assert "unavailable" in await register(shop, key)
-    shop.workflow(agent_webhooks=True)
+    shop.workflow(wake_after_approval=True)
     with Session(shop.engine) as db:
         account = db.get(models.Account, shop.account_id)
         assert account
-        account.meta_data = {"agent_webhooks": False}
+        account.meta_data = set_account_governance_defaults(
+            {}, defaults={"wake_after_approval": False}
+        )
         db.commit()
         assert "unavailable" in await register(shop, key)
         account.meta_data = {}
@@ -199,7 +211,7 @@ async def test_refusals_and_opt_out(
                 db, request_id=key, account_id=str(shop.account_id)
             )
             assert row and not await outbox.allowed(db, row)
-    shop.workflow(agent_webhooks=False)
+    shop.workflow(wake_after_approval=False)
     terminal(shop, key, "cancelled")
     assert await wake.deliver() == 0
     assert shop.row(key).wake_state == "failed"
@@ -277,7 +289,7 @@ async def test_member_ask_honours_original_route(
 ) -> None:
     """A shared member destination cannot override the original route's opt-out."""
     shop.workflow(
-        async_approval_enabled=True, blocking_wait_seconds=1, agent_webhooks=False
+        async_approval_enabled=True, blocking_wait_seconds=1, wake_after_approval=False
     )
     waiting, key = await shop.held()
     await waiting
@@ -298,9 +310,9 @@ async def test_member_ask_honours_original_route(
     monkeypatch.setattr(wake, "checked_target_addresses", resolve)
     assert "unavailable" in await register(shop, key)
     resolve.assert_not_called()
-    shop.workflow(agent_webhooks=True)
+    shop.workflow(wake_after_approval=True)
     assert "registered" in await register(shop, key)
-    shop.workflow(agent_webhooks=False)
+    shop.workflow(wake_after_approval=False)
     terminal(shop, key, "approved")
     send = AsyncMock()
     monkeypatch.setattr(wake, "send", send)
@@ -334,3 +346,43 @@ async def test_slow_registration_dns_is_isolated(
         assert started.is_set() and names[0].startswith("approval-resolve")
     finally:
         release.set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("webhook_first", [True, False])
+async def test_exclusive_delivery(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch, webhook_first: bool
+) -> None:
+    """A managed session claim and a webhook cannot both win the same decision."""
+    shop.workflow(async_approval_enabled=True, blocking_wait_seconds=1)
+    waiting, key = await shop.held()
+    await waiting
+    monkeypatch.setattr(wake, "checked_target_addresses", lambda host: ["8.8.8.8"])
+    if webhook_first:
+        assert continuation.continues(shop.row(key))
+        assert "registered" in await register(shop, key)
+        assert not continuation.continues(shop.row(key))
+    terminal(shop, key, "approved")
+    with Session(shop.engine) as db:
+        claimed = crud_approval_request.claim_continuation(
+            db,
+            request_id=key,
+            account_id=shop.account_id,
+            key=continuation.RECEIPT_KEY,
+            claim={"state": "sending"},
+        )
+    assert claimed is not webhook_first
+    if not webhook_first:
+        assert "unavailable" in await register(shop, key)
+        with Session(shop.engine) as db:
+            row = db.get(models.ApprovalRequest, key)
+            assert row and row.wake_url_encrypted is None
+            # A completed hold has sent no prompt, so a late webhook is safe.
+            crud_approval_request.store_continuation(
+                db,
+                request_id=key,
+                account_id=shop.account_id,
+                key=continuation.RECEIPT_KEY,
+                receipt={"action": continuation.HOLD, "state": continuation.QUEUED},
+            )
+        assert "registered" in await register(shop, key)

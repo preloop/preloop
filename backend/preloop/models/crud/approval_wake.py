@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from typing import Any
 from uuid import UUID
 
 from sqlalchemy import select, text, update
@@ -24,6 +25,13 @@ class Attempt:
     encrypted: str = field(repr=False)
 
 
+def _account_allows(meta: dict[str, Any] | None) -> bool:
+    """Apply the same account veto as managed session wake."""
+    from preloop.services.subject_governance import get_account_governance_defaults
+
+    return get_account_governance_defaults(meta).get("wake_after_approval") is not False
+
+
 async def _original_allows(
     db: AsyncSession, account_id: UUID, workflow_type: str, marker: object
 ) -> bool:
@@ -37,14 +45,14 @@ async def _original_allows(
     except ValueError:
         return False
     route = models.ApprovalWorkflow
-    enabled = await db.scalar(
-        select(route.agent_webhooks).where(
+    source = await db.scalar(
+        select(route).where(
             route.id == workflow_id,
             route.account_id == account_id,
             route.workflow_type != MEMBER_RULE,
         )
     )
-    return enabled is True
+    return source is not None and source.wake_after_approval
 
 
 async def allowed(db: AsyncSession, row: Request) -> bool:
@@ -52,9 +60,9 @@ async def allowed(db: AsyncSession, row: Request) -> bool:
     meta = await db.scalar(
         select(models.Account.meta_data).where(models.Account.id == row.account_id)
     )
-    if not row.approval_workflow.agent_webhooks:
+    if not row.approval_workflow.wake_after_approval:
         return False
-    if (meta or {}).get("agent_webhooks", True) is not True:
+    if not _account_allows(meta):
         return False
     if not await _original_allows(
         db,
@@ -91,7 +99,7 @@ async def claim(db: AsyncSession, limit: int) -> list[Attempt]:
             Request.id,
             Request.wake_url_encrypted,
             Request.wake_attempts,
-            route.agent_webhooks,
+            route.workflow_config,
             account.meta_data,
             Request.account_id,
             route.workflow_type,
@@ -107,11 +115,11 @@ async def claim(db: AsyncSession, limit: int) -> list[Attempt]:
         .with_for_update(of=Request, skip_locked=True)
     )
     attempts = []
-    for key, encrypted, count, enabled, meta, account_id, kind, marker in rows:
+    for key, encrypted, count, config, meta, account_id, kind, marker in rows:
         stmt = update(Request).where(Request.id == key)
         if (
-            not enabled
-            or (meta or {}).get("agent_webhooks", True) is not True
+            (config or {}).get("wake_after_approval") is False
+            or not _account_allows(meta)
             or count >= MAX_ATTEMPTS
             or not await _original_allows(db, account_id, kind, marker)
         ):

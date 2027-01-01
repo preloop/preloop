@@ -56,6 +56,7 @@ def polling_fields(
     fallback_seconds: int | None = None,
     open_question: bool = False,
     decision_only: bool = False,
+    managed: bool = False,
 ) -> dict[str, Any]:
     """Describe the next check and the remaining time to collect a decision.
 
@@ -65,6 +66,7 @@ def polling_fields(
         expires_at: Persisted answer deadline.
         fallback_seconds: Resolved window if no timestamp is available.
         decision_only: The native client owns execution after approval.
+        managed: A linked session may receive a prompt after its turn ends.
         open_question: An answer can arrive on a later turn via a continuation.
 
     Returns:
@@ -84,7 +86,12 @@ def polling_fields(
         f"wake_url='<your HTTPS webhook>') once and {action} with "
         "get_approval_status when notified, or use a timer with get_approval_status. "
     )
-    if open_question:
+    if managed and not open_question:
+        instruction = (
+            f"Keep checking {check}. Polling runs the approved call. Do not resubmit it. "
+            "Without a webhook, if your turn ends, a human decision may prompt this session through remote control. "
+        )
+    elif open_question:
         instruction = (
             f"Still waiting for a person. Keep checking {check} while the request is open. "
             "Poll every 15 seconds for the first 5 minutes after the request, "

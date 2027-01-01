@@ -304,6 +304,7 @@ class ApprovalWorkflowDefinition(RouteFields):
     timeout_decision: Literal["decline", "approve"] = Field(
         "decline", description="Decision when the approval window closes unanswered"
     )
+    wake_after_approval: bool = Field(default=True, strict=True)
     question_defaults_on_timeout: Optional[bool] = Field(
         None,
         description="Let an unanswered ask_user question end with its default option",
@@ -369,7 +370,6 @@ class ApprovalWorkflowDefinition(RouteFields):
         None,
         description="Name of policy to escalate to when AI is uncertain (for fallback_behavior='escalate')",
     )
-    agent_webhooks: bool = True
     blocking_wait_seconds: int = Field(100, ge=1)
     async_approval: bool = Field(
         False,

@@ -1328,7 +1328,6 @@ class AccountDetailsResponse(BaseModel):
             "online private runner."
         ),
     )
-    agent_webhooks: bool = True
     approval_email_held_content: bool = False
     hosted_minutes_remaining: Optional[int] = Field(
         default=None,
@@ -1416,7 +1415,6 @@ class AccountDetailsUpdate(BaseModel):
         ),
     )
 
-    agent_webhooks: bool = True
     approval_email_held_content: Optional[bool] = Field(
         default=None,
         description="Include hold excerpts in approval emails to eligible approvers.",
@@ -1507,7 +1505,6 @@ async def get_account_details(
     return AccountDetailsResponse(
         id=str(account.id),
         organization_name=account.organization_name,
-        agent_webhooks=(account.meta_data or {}).get("agent_webhooks", True),
         approval_email_held_content=(account.meta_data or {}).get(EMAIL_CONTENT_SETTING)
         is True,
         default_runner_pool=getattr(account, "default_runner_pool", None),
@@ -1684,16 +1681,12 @@ async def update_account_details(
     )
     # Update account
     update_dict = update_data.model_dump(exclude_unset=True)
-    switches = {
-        key: update_dict.pop(key)
-        for key in (EMAIL_CONTENT_SETTING, "agent_webhooks")
-        if key in update_dict
-    }
-    if switches:
+    include_content = update_dict.pop(EMAIL_CONTENT_SETTING, None)
+    if include_content is not None:
         account = crud_account.lock_for_update(db, account_id=account.id)
         update_dict["meta_data"] = {
             **(account.meta_data or {}),
-            **{key: value for key, value in switches.items() if value is not None},
+            EMAIL_CONTENT_SETTING: include_content,
         }
     updated_account = crud_account.update(db=db, db_obj=account, obj_in=update_dict)
     db.commit()
@@ -1702,7 +1695,6 @@ async def update_account_details(
     return AccountDetailsResponse(
         id=str(updated_account.id),
         organization_name=updated_account.organization_name,
-        agent_webhooks=(updated_account.meta_data or {}).get("agent_webhooks", True),
         approval_email_held_content=(updated_account.meta_data or {}).get(
             EMAIL_CONTENT_SETTING
         )

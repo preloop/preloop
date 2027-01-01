@@ -42,18 +42,13 @@ def test_route_operations(
     )
     assert creation.status_code == 201, creation.text
     row = creation.json()
-    assert row["agent_webhooks"] is True
     assert row["workflow_type"] == row["route_type"] == "simple"
     assert row["escalation_route_id"] == row["escalation_workflow_id"] is None
     item = root + "/" + row["id"]
     assert client.get(item).json()["id"] == row["id"]
     assert any(r["id"] == row["id"] for r in client.get(root).json())
-    update = client.put(
-        item,
-        json={key: "simple", "description": "Review changes", "agent_webhooks": False},
-    )
+    update = client.put(item, json={key: "simple", "description": "Review changes"})
     assert update.status_code == 200, update.text
-    assert client.get(item).json()["agent_webhooks"] is False
     assert update.json()["description"] == "Review changes"
     conflict = client.put(
         item, json={"workflow_type": "simple", "route_type": "consensus"}

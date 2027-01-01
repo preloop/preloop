@@ -352,19 +352,29 @@ return HTTP 422 with `error_code` set to `approval_route_conflict`. Use
 For example, `approval_route_missing` means no route is configured.
 
 **What a decision does next.** `services/continuation.py` holds one plan for
-native tool approvals of a session, `ask_user` questions and worker questions:
-`reply`, `prompt_parent`, `resume`, `start`, then `hold`. `decide(facts)` is
+MCP and native tool approvals, `ask_user` questions and worker questions.
+Its actions are `reply`, `prompt`, `prompt_parent`, `resume`, `start`, then `hold`. `decide(facts)` is
 pure, and the facts are read once per item. The Inbox and the single-request
 read return the plan as `if_decided`. `approve_request` and `decline_request`
 run it after the decision is committed, only inside a person's decision
 (`PersonDecides`), never for an automatic decision, an expiry or a
-cancellation, which is what Dismiss records. Only a decision that arrived on an
-authenticated route carries a person who may resume or start a session; chat
-buttons, one-time links and the batch route leave the plan at `reply` or
-`hold`. The continuation is claimed with one conditional update on
+cancellation, which is what Dismiss records. For a Slack or Mattermost button the broker binds the
+connection, external identity and request to the signed decision route.
+The server resolves the link again and checks the person's prompt permission,
+visibility and owner consent. Only the original session can be prompted or
+resumed. One-time links and batch decisions cannot wake a session. The continuation is claimed with one conditional update on
 `rule_context.continuation` before anything is sent, and the receipt replaces
 the claim, so a repeat reads the first receipt. Flow runs are left out: a
 request with an `execution_id` has no plan.
+
+For MCP, `services/mcp_approval_session.py` resolves Codex's `_meta.threadId`
+under the enrolled principal. Claude Code supplies `_meta["claudecode/toolUseId"]`
+and its PreToolUse hook reports that same ID, the tool and a digest of the
+arguments. Missing or ambiguous evidence cannot select a session. A terminal
+poll records pickup under the replay row lock, sharing the continuation claim
+with prompt delivery. An active poll or working turn needs no prompt. A
+prompt to an idle session or a resume tells it to collect the approved call
+through the status tool. Only polling executes that call.
 
 A hook-recorded approval of a session's native call stores the fingerprint of
 the call under a reserved argument. When such a request is approved and no

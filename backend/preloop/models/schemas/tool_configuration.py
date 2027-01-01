@@ -141,6 +141,7 @@ class ApprovalWorkflowBase(RouteFields):
         "decline", description="Decision when the approval window closes unanswered"
     )
     notification_policy: NotificationPolicy | None = None
+    wake_after_approval: bool = Field(default=True, strict=True)
     question_defaults_on_timeout: Optional[bool] = Field(
         None,
         description=(
@@ -155,7 +156,6 @@ class ApprovalWorkflowBase(RouteFields):
     require_reason: Optional[bool] = Field(
         False, description="Whether approver must provide a reason"
     )
-    agent_webhooks: bool = True
     blocking_wait_seconds: int = Field(
         100,
         ge=1,

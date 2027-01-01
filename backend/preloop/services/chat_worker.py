@@ -238,6 +238,11 @@ async def _personal_approval_due(
             and request.execution_notice
         ):
             final += ". " + request.execution_notice.rstrip(".")
+        if connection.provider == "mattermost" and status in {"approved", "declined"}:
+            from preloop.services.continuation import chat_result
+
+            if delivery := chat_result(request):
+                final += ". " + delivery.rstrip(".")
         text = (
             f"Preloop approval {request_id}: {final}."
             if status != "pending"

@@ -59,7 +59,8 @@ approval_routes:
   - name: "deploy-review"
     timeout_seconds: 600
     approvals_required: 1
-    async_approval: true          # ← enables async mode
+    async_approval: true
+    wake_after_approval: true
 
 tools:
   - name: "bash"
@@ -75,6 +76,28 @@ tools:
 1. Open **Inbox → Approval routes** (Classic: **Audit → Approvals → Approval routes**) and edit a route or choose **Create route** (Classic: **New route**)
 2. Turn on **Enable Async Approvals**
 3. Choose **Review routing**, then **Save route**. In Classic, choose **Create route** or **Save Changes**.
+
+In either console, **Wake the asking session on this route** controls one
+route. **Allow session wake across the account** saves immediately and can
+disable waking for every route. Both switches default to on. The server
+checks both settings again when a person decides. Turning either off keeps
+polling available.
+
+An MCP endpoint alone cannot wake a client. To add the Preloop MCP entry,
+approval hooks and remote control, run the command for your client, then
+restart it.
+
+```bash
+preloop agents onboard codex-cli --level native --agent-control
+preloop agents onboard claude-code --level native --agent-control
+```
+
+In Codex, review and trust the Preloop hooks in `/hooks`. For Claude Code,
+use an up-to-date Preloop CLI so its permission hook reports the tool use ID.
+Keep Claude Code running or enable `preloop claude sidecar enable`. See
+[Remote control sidecars](../cli.md#remote-control-sidecars). Older clients
+can keep polling. A missing or ambiguous session identity leaves the request
+unlinked.
 
 ---
 
@@ -156,11 +179,14 @@ and only a public HTTPS destination can receive this minimal message. Preloop
 checks DNS at registration and on every attempt, pins the checked address,
 ignores redirects and response bodies, and erases the encrypted URL after
 delivery or final failure. Each account can start 10 registrations per minute
-and have 50 outstanding. To disable them, set `agent_webhooks` to `false` on
-the account (`PATCH /api/v1/account/details`) or the approval route
-(`PUT /api/v1/approval-routes/{id}` or the route in policy YAML). Either switch
+and have 50 outstanding. The same account and route switches described above
+control both webhooks and session wake (`wake_after_approval`). Either switch
 blocks registration and queued deliveries. For requests routed to the member
 who asked, the original approval route’s setting still applies.
+
+A registered webhook takes the place of a remote session prompt. If the
+session has already claimed delivery, registration is unavailable. Use
+`get_approval_status` without `wake_url` to check the decision.
 
 **Without a webhook**, or if registration fails, use a timer and call
 `get_approval_status(request_id)` with the original credential and session.
@@ -275,11 +301,11 @@ Approver comments appear as `comment` entries in the event log. If declined, `st
 
 A decision is worth taking only when something can use it. When a person
 approves, declines or answers, Preloop continues the work that was waiting.
-This applies to native tool approvals of a session, to `ask_user` questions and
-to the questions of supervised workers. The Inbox item says what will happen
+This applies to MCP calls handed off for polling, native tool approvals,
+`ask_user` questions and questions from supervised workers. The Inbox item says what will happen
 before the person decides.
 
-### The five actions
+### Continuation actions
 
 The first action that applies is the default. The others are offered as
 alternatives.
@@ -287,10 +313,19 @@ alternatives.
 | Order | `action` | When it applies |
 |---|---|---|
 | 1 | `reply` | The session that asked is still waiting or running. It reads the decision itself. |
-| 2 | `prompt_parent` | A worker asked, and the session that started it can take a prompt now without anybody typing. |
-| 3 | `resume` | The session that asked has ended, has its own harness session id and a recorded start directory, and its agent's Agent Control plugin runs on the same machine. |
-| 4 | `start` | The session cannot be resumed, but its agent can start a new session in the same directory. The first prompt holds the task, the question or call, and the decision. |
-| 5 | `hold` | Nothing can start now. The decision is kept, and the item says for whom and until when. |
+| 2 | `prompt` | An MCP call returned polling instructions and the turn ended. Remote control can prompt the idle session that asked. |
+| 3 | `prompt_parent` | A worker asked, and the session that started it can take a prompt now without anybody typing. |
+| 4 | `resume` | The session that asked has ended, has its own harness session id and a recorded start directory, and its agent's Agent Control plugin runs on the same machine. |
+| 5 | `start` | The session cannot be resumed, but its agent can start a new session in the same directory. The first prompt holds the task, the question or call, and the decision. |
+| 6 | `hold` | Nothing can start now. The decision is kept, and the item says for whom and until when. |
+
+For a managed MCP call, a working or polling session receives no extra
+prompt. A prompt or resume after approval tells the same session to call
+`get_approval_status(request_id=...)` to run the approved call and collect
+its result. Never resubmit the tool call. A decline tells the session to
+continue without the call and includes the reason when the route allows it.
+If the client has only an MCP endpoint, the request explains how to set up
+remote control and the client must keep polling.
 
 Approve and decline both continue the work, with or without a comment. A
 declined call is not run: the session is told so and goes on without it. Only
@@ -344,15 +379,16 @@ later read of the request:
 
 | Field | Meaning |
 |---|---|
-| `action` | What was done: one of the five actions |
+| `action` | The action Preloop took |
 | `session_id`, `name`, `host` | The session and machine it was done for, when there is one |
 | `state` | `sent`, `queued` (it waits for a machine, a turn or a later session), `started` or `failed` |
 | `reason` | Why, in words a person can read |
 | `fallback_from` | The actions that were tried first and failed |
 | `until` | For `hold`: when the kept decision stops waiting |
 
-A resume that fails, for example because the harness no longer knows the
-session, is replaced once by `start`. If no session can start either, the
+A resume that fails can fall back to `start` once if the plan offers it.
+A handed-off MCP call belongs to the original session, so it never starts a
+replacement. The same restriction applies to chat buttons. If no session can start either, the
 receipt becomes `hold` and names both failed actions in `fallback_from`. The
 decision itself stays as the person took it.
 
@@ -396,9 +432,13 @@ owner allows others to start its sessions (`others_may_start_sessions`).
 Resuming goes through the same check. When the person may not, their decision is
 still recorded, `if_decided` is `hold`, and its `reason` says why.
 
-Decisions taken with a chat button or chat command, a one-time link or a batch
-decision never resume or start a session. Neither does a decision made with an
-agent's own key or a flow run's credential. A caller that is still waiting reads
+A Slack or Mattermost button can prompt or resume only the session that
+asked. Preloop rechecks the linked member, active account, visibility,
+permission to prompt and owner consent when the deciding vote arrives.
+The updated message reports delivery or why the decision was kept.
+
+Chat commands, one-time links, batch decisions, agent keys and flow credentials
+never prompt, resume or start a session. A caller that is still waiting reads
 such a decision as before. Otherwise it is kept, and a late approval of a native
 call still allows that exact call once in its own session.
 
