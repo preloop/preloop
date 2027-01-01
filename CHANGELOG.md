@@ -19,6 +19,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reachable. Off by default; turn it on if people you do not know can sign up.
   See [Keep Preloop away from internal addresses](docs/operations/outbound-addresses.md).
 
+- **Private MCP servers.** When you add a server URL or a REST API, choose
+  **Only me** to keep it out of the team's list. Only you, and agents
+  that sign in as you, can use it until you share it. Administrators see the name, host, owner and
+  last use, and can remove it or turn private servers off for members. See
+  [Adding external MCP servers](docs/guide/tools/external-mcp.md).
+- **Risk check for the whole inventory.** Classic and the new console can check
+  every installed skill, plugin and hook whose text was collected, also those
+  that need no decision. The scanner now reads skills linked from
+  `.agents/skills`. Update the CLI on each computer to collect them.
+- **A webhook when an approval closes.** An agent that gives `wake_url` to
+  `get_approval_status` gets one call with the request id and status after the decision, so
+  it does not have to keep checking.
+- `preloop runner mcp update NAME` changes a local MCP server in place, and
+  `--ask-token` adds or replaces its token. A failed tool scan says why.
+
 ### Changed
 
 - After an MCP approval or decline, Preloop can prompt the idle Codex or
@@ -53,6 +68,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Find, the delivery choices on Home, agent details and GitHub installation
   details no longer fail with a server error on a malformed id or a NUL
   character. They answer 404 or 422.
+- The first scan of a computer no longer asks for a decision on everything it
+  already had. Only new or changed items ask, unless a rule says otherwise.
+- A suspended account's keys, flows, runners and webhooks stop working.
 - The classic Agents canvas now offers **Load more agents** beside the count.
   Loading another page keeps manually placed nodes in position (#3751).
 
