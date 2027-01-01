@@ -621,6 +621,42 @@ async def test_the_shared_setting_covers_webhooks(
     assert listener.connections == 0
 
 
+@pytest.mark.parametrize("client", CLIENTS)
+def test_an_environment_proxy_is_not_asked(
+    guarded: None,
+    listener: Listener,
+    monkeypatch: pytest.MonkeyPatch,
+    client: Callable[[str], None],
+) -> None:
+    """A proxy would resolve the name itself, past every check.
+
+    The proxy address passes the policy here, as a public proxy would.
+    """
+    monkeypatch.setattr(settings, "outbound_allowed_cidrs", "127.0.0.0/8")
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+        monkeypatch.setenv(name, f"http://127.0.0.1:{listener.port}")
+        monkeypatch.setenv(name.lower(), f"http://127.0.0.1:{listener.port}")
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    monkeypatch.delenv("no_proxy", raising=False)
+    with pytest.raises(Exception):  # noqa: B017 - each library has its own error
+        client("http://10.0.0.5:9/")
+    assert listener.connections == 0
+
+
+def test_a_client_built_earlier_cannot_use_its_proxy(
+    guarded: None, listener: Listener, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Libraries keep clients, so the proxy may be set before the guarded call."""
+    monkeypatch.setattr(settings, "outbound_allowed_cidrs", "127.0.0.0/8")
+    monkeypatch.setenv("HTTP_PROXY", f"http://127.0.0.1:{listener.port}")
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    monkeypatch.delenv("no_proxy", raising=False)
+    with httpx.Client(timeout=5) as client:
+        with pytest.raises(httpx.ConnectError):
+            outbound.guarded_call(client.get, "http://10.0.0.5:9/")
+    assert listener.connections == 0
+
+
 @pytest.mark.asyncio
 async def test_a_public_only_delivery_ignores_every_exception(
     listener: Listener, monkeypatch: pytest.MonkeyPatch

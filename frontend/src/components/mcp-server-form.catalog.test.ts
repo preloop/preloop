@@ -101,7 +101,10 @@ describe('MCPServerForm catalog', () => {
             ...body,
             connection_state: 'connected',
           });
-        if (url.endsWith('/mcp-servers') && method === 'POST') {
+        if (
+          url.endsWith('/mcp-servers?refuse_internal=true') &&
+          method === 'POST'
+        ) {
           return new Response(
             JSON.stringify({ id: 'srv-new', grant_revision: 'saved', ...body }),
             {
@@ -399,7 +402,7 @@ describe('MCPServerForm catalog', () => {
     await el.handleSave();
     expect(
       requests.find(
-        (r) => r.method === 'POST' && r.url.endsWith('/mcp-servers')
+        (r) => r.method === 'POST' && r.url.includes('/mcp-servers?')
       )?.body.agent_key_header
     ).to.equal('X-API-Key');
   });
@@ -1046,7 +1049,7 @@ describe('MCPServerForm catalog', () => {
     (el as any).bearerToken = 'fixture';
     await el.handleSave();
     const saved = requests.find(
-      (req) => req.method === 'POST' && req.url.endsWith('/mcp-servers')
+      (req) => req.method === 'POST' && req.url.includes('/mcp-servers?')
     );
     expect(saved?.body.url).to.equal(
       TOKEN_SERVER.endpoint_options['Separate tools']
@@ -1229,7 +1232,7 @@ describe('MCPServerForm catalog', () => {
 
     await el.handleSave();
     const create = requests.find(
-      (r) => r.url.endsWith('/mcp-servers') && r.method === 'POST'
+      (r) => r.url.includes('/mcp-servers?') && r.method === 'POST'
     )!;
     expect(create.body.tool_prefix).to.equal('stripe');
   });

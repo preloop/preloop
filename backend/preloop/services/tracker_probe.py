@@ -42,6 +42,7 @@ import contextvars
 import ipaddress
 import socket
 import threading
+import urllib.request
 from collections.abc import Iterator, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
@@ -49,6 +50,8 @@ from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple, TypeVar
 from urllib.parse import urlsplit
 
+import httpx
+import requests
 from preloop.config import settings  # noqa: F401 - tests patch it here
 from preloop.services.event_webhooks.targets import (
     IPNetwork,
@@ -232,6 +235,7 @@ _guard: contextvars.ContextVar[Optional[ProbePolicy]] = contextvars.ContextVar(
     "address_guard", default=None
 )
 _SYSTEM_GETADDRINFO = socket.getaddrinfo
+_environment_proxies = urllib.request.getproxies
 
 
 def current_policy() -> Optional[ProbePolicy]:
@@ -278,6 +282,10 @@ def _guarded_getaddrinfo(
     if policy is None or host is None:
         return _SYSTEM_GETADDRINFO(host, port, family, type, proto, flags)
     name = host.decode("idna") if isinstance(host, bytes) else str(host)
+    if _guard.get() is not None and name.lower() in _proxy_hosts():
+        # A client built before this call kept its proxy, which would resolve
+        # the real target out of sight.
+        raise TrackerTargetRefusedError("HTTP proxies are not used here")
     results: List[Any] = []
     for address in policy.addresses_for(name):
         try:
@@ -293,6 +301,21 @@ def _guarded_getaddrinfo(
     return results
 
 
+def _proxy_hosts() -> set[str]:
+    """Hosts of the HTTP proxies that the environment configures."""
+    hosts = set()
+    for scheme, value in _environment_proxies().items():
+        if scheme != "no" and value:
+            url = value if "://" in value else f"http://{value}"
+            hosts.add((urlsplit(url).hostname or "").lower())
+    return hosts - {""}
+
+
+def _guarded_getproxies() -> dict[str, str]:
+    """Environment proxies, or none inside :func:`address_guard`."""
+    return {} if _guard.get() is not None else _environment_proxies()
+
+
 def install_resolution_guard() -> None:
     """Route ``socket.getaddrinfo`` through the probe guard (idempotent).
 
@@ -301,11 +324,18 @@ def install_resolution_guard() -> None:
     """
     if socket.getaddrinfo is not _guarded_getaddrinfo:
         socket.getaddrinfo = _guarded_getaddrinfo  # type: ignore[assignment]
+    # Both libraries copied the function at import. A rename there is not a hole:
+    # the lookup of the proxy is refused as well.
+    for library in (httpx._utils, requests.utils):
+        if hasattr(library, "getproxies"):
+            setattr(library, "getproxies", _guarded_getproxies)  # noqa: B010
 
 
 @contextmanager
 def address_guard(allowed: Sequence[IPNetwork]) -> Iterator[None]:
     """Check and pin what blocking calls in this block connect to.
+
+    Proxies from the environment are not used: they would resolve the name.
 
     Covers libraries that connect through ``socket.create_connection``, which
     passes address literals through ``getaddrinfo`` too. It does not cover

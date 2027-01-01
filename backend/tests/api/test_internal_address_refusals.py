@@ -6,11 +6,14 @@ import socket
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
+from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
+from preloop.api.endpoints import mcp_servers
 from preloop.config import settings
 from preloop.models import models
 from preloop.services.event_webhooks.targets import (
@@ -128,6 +131,47 @@ def test_moving_a_server_to_an_internal_address_is_refused(
     assert response.json()["detail"] == REFUSAL
     renamed = client.put(path, json={"name": "Old docs", "url": server.url})
     assert renamed.status_code == 200, renamed.text
+
+
+def test_a_create_asks_for_the_address_once(
+    guarded: None, client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two lookups could disagree, and save what should have been refused."""
+    answers = iter([False, True])
+    monkeypatch.setattr(mcp_servers, "is_internal_target", lambda url: next(answers))
+    monkeypatch.setattr(
+        mcp_servers, "_validate_server_connection", AsyncMock(return_value=None)
+    )
+    response = client.post(
+        "/api/v1/mcp-servers?refuse_internal=true",
+        json=_server("https://changing.example/mcp"),
+    )
+    assert response.status_code == 201, response.text
+    assert response.json()["last_error"] != REFUSAL["message"]
+    assert next(answers) is True, "the address was asked for twice"
+
+
+def test_an_update_resolves_before_it_locks(
+    guarded: None, client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A slow name must not hold the row for everyone else."""
+    order: list[str] = []
+    lock = mcp_servers._lock_server_for_edit
+
+    def locked(*args: Any, **kwargs: Any) -> Any:
+        order.append("lock")
+        return lock(*args, **kwargs)
+
+    def internal(url: str) -> bool:
+        order.append("resolve")
+        return False
+
+    monkeypatch.setattr(mcp_servers, "_lock_server_for_edit", locked)
+    monkeypatch.setattr(mcp_servers, "is_internal_target", internal)
+    client.put(
+        f"/api/v1/mcp-servers/{uuid4()}", json={"url": "https://slow.example/mcp"}
+    )
+    assert order == ["resolve", "lock"]
 
 
 def test_an_approval_route_says_its_webhook_is_internal(

@@ -223,16 +223,11 @@ def create_mcp_server(
     )
 
 
-def _refuse_internal_address(url: str) -> None:
-    """Refuse an address the operator blocks, before anything is sent or saved.
-
-    Raises:
-        HTTPException: 422 with a code, so a console can add the guide link.
-    """
-    if is_internal_target(url):
-        raise HTTPException(
-            422, {"code": "internal_address", "message": INTERNAL_ADDRESS_MESSAGE}
-        )
+def _internal_address_refusal() -> HTTPException:
+    """The answer for a blocked address; the code lets a console add the link."""
+    return HTTPException(
+        422, {"code": "internal_address", "message": INTERNAL_ADDRESS_MESSAGE}
+    )
 
 
 def _create_mcp_server(
@@ -280,14 +275,16 @@ def _create_mcp_server(
             detail=f"MCP server with name '{server_data.name}' already exists",
         )
 
-    if reviewed or refuse_internal:
-        _refuse_internal_address(server_data.url)
+    # Resolved once: two answers could disagree.
+    internal = is_internal_target(server_data.url)
+    if internal and (reviewed or refuse_internal):
+        raise _internal_address_refusal()
 
     # Redaction markers carry no secret on create; drop them.
     auth_config = merge_auth_config(server_data.auth_config, None)
 
     validation_error = None
-    if is_internal_target(server_data.url):
+    if internal:
         # A client that imports a list of servers goes on with the next one.
         validation_error = INTERNAL_ADDRESS_MESSAGE
     elif server_data.auth_type == "oauth":
@@ -1278,7 +1275,8 @@ def check_server(
 
 async def _check_sign_in(url: str, impact: dict[str, Any]) -> dict[str, Any]:
     """Use the same address validation and sign-in discovery on create and edit."""
-    await to_thread.run_sync(_refuse_internal_address, url)
+    if await to_thread.run_sync(is_internal_target, url):
+        raise _internal_address_refusal()
     http = OAuthHTTP()
     try:
         response = await http.get(url, probe=True)
@@ -1739,6 +1737,9 @@ def update_mcp_server(
         from .upstream_connections import interactive
 
         interactive(current_user)
+    # A slow name must not hold the row, so it is resolved before the lock.
+    new_url = server_update.url
+    internal = is_internal_target(new_url) if new_url else False
     server = _lock_server_for_edit(
         db, current_user, server_id, impact_revision=impact_revision
     )
@@ -1769,8 +1770,8 @@ def update_mcp_server(
             raise HTTPException(
                 409, "Server settings or assignments changed. Check the server again."
             )
-    if update_data.get("url") and update_data["url"] != server.url:
-        _refuse_internal_address(update_data["url"])
+    if internal and update_data["url"] != server.url:
+        raise _internal_address_refusal()
     revision = update_data.pop("expected_grant_revision", None)
     # Older forms echo the header even on a rename. Without a revision,
     # a changed echo is ambiguous. Keep targeted header-only edits available.

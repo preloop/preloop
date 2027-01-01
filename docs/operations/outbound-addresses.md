@@ -77,6 +77,9 @@ addresses that only an operator can set.
   and `HTTPS_PROXY` for these requests, because a proxy would resolve the name
   again. If your installation can only reach the internet through a proxy, keep
   the block off and restrict the proxy instead.
+- **Git remotes must use HTTP or HTTPS.** Branch lookups and backports that the
+  backend makes over `ssh://` or `git://` are refused. Flow containers are not
+  affected.
 - **Private identity providers need a named network.**
   `GATEWAY_IDP_ALLOW_PRIVATE_ISSUERS` alone is no longer enough.
 
