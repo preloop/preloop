@@ -67581,6 +67581,18 @@ components:
           - type: string
           - type: 'null'
           title: Approval Scope
+        scope_limit:
+          anyOf:
+          - type: string
+            enum:
+            - once
+            - session
+            - always
+          - type: 'null'
+          title: Scope Limit
+          description: The widest scope that the approvals so far allow while the
+            request waits for more approvers. A wider choice counts as this one. Null
+            until somebody approves.
         auto_approval_bypass_id:
           anyOf:
           - type: string

@@ -57,7 +57,10 @@ from preloop.models.crud.approval_request import (
     get_approval_request_async,
     get_approval_request_for_update_async,
 )
-from preloop.models.crud.approval_scope_grant import find_scope_grant_async
+from preloop.models.crud.approval_scope_grant import (
+    agreed_scope,
+    find_scope_grant_async,
+)
 from preloop.services.approval_attribution import (
     notification_caller,
     notification_callers,
@@ -2644,8 +2647,12 @@ class ApprovalService:
                 "decision": "approved",
                 "comment": comment,
                 "timestamp": accepted_at.replace(tzinfo=None).isoformat(),
+                **({"scope": scope} if scope != "once" else {}),
             }
         )
+        # One voter must not widen what the others approved. The same rule as
+        # in _resolve_bypass: it stands only when everybody chose it.
+        scope = agreed_scope(responses) or "once"
 
         # Count approvals
         approval_count = sum(1 for r in responses if r.get("decision") == "approved")
@@ -3370,6 +3377,7 @@ class ApprovalService:
         managed_agent_id: Optional[uuid.UUID],
         runtime_session_id: Optional[uuid.UUID],
         tool_name: str,
+        approvals_required: int = 1,
     ) -> Optional[ApprovalRequest]:
         """Approve a request an earlier ``session``/``always`` approval covers.
 
@@ -3380,6 +3388,7 @@ class ApprovalService:
             managed_agent_id: Agent raising it.
             runtime_session_id: Session it came from.
             tool_name: Tool it is for.
+            approvals_required: How many people its route asks.
 
         Returns:
             The approved request, or None when no grant covers it.
@@ -3401,6 +3410,7 @@ class ApprovalService:
                 managed_agent_id=managed_agent_id,
                 runtime_session_id=runtime_session_id,
                 tool_name=tool_name,
+                approvals_required=approvals_required,
             )
         except Exception as grant_error:  # pragma: no cover - defensive
             logger.error(
@@ -4334,6 +4344,7 @@ class ApprovalService:
             managed_agent_id=managed_agent_id,
             runtime_session_id=runtime_session_id,
             tool_name=tool_name,
+            approvals_required=approval_workflow.approvals_required or 1,
         )
         if remembered is not None:
             return remembered

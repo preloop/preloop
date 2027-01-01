@@ -1,7 +1,7 @@
 """CRUD operations for ApprovalScopeGrant (remembered approval decisions)."""
 
 from datetime import datetime
-from typing import List, Optional
+from typing import Any, List, Optional
 from uuid import UUID
 
 from sqlalchemy import Select, or_
@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy.orm import Session
 
+from ..models.approval_request import ApprovalRequest
 from ..models.approval_scope_grant import ApprovalScope, ApprovalScopeGrant
 from .base import CRUDBase
 
@@ -17,6 +18,32 @@ from .base import CRUDBase
 UNSCOPABLE_TOOLS = frozenset(
     {"ask_user", "send_note", "desktop_control", "security_maintenance"}
 )
+
+
+#: From the narrowest to the widest. ``always`` includes this session.
+_SCOPES = ("once", ApprovalScope.SESSION, ApprovalScope.ALWAYS)
+
+
+def _vote_scopes(responses: Any) -> list[int]:
+    """How far each approval vote reaches; a vote without a scope is ``once``."""
+    return [
+        _SCOPES.index(vote["scope"]) if vote.get("scope") in _SCOPES else 0
+        for vote in responses or []
+        if isinstance(vote, dict) and vote.get("decision") == "approved"
+    ]
+
+
+def agreed_scope(responses: Any) -> Optional[str]:
+    """Widest scope that every approval vote so far agreed to.
+
+    Args:
+        responses: ``ApprovalRequest.responses``.
+
+    Returns:
+        The scope, or None while nobody approved.
+    """
+    reached = _vote_scopes(responses)
+    return str(_SCOPES[min(reached)]) if reached else None
 
 
 class CRUDApprovalScopeGrant(CRUDBase[ApprovalScopeGrant]):
@@ -72,6 +99,12 @@ class CRUDApprovalScopeGrant(CRUDBase[ApprovalScopeGrant]):
             .first()
         )
         if existing is not None:
+            if source_approval_request_id is not None:
+                # The latest approval may carry the consent of more people.
+                existing.source_approval_request_id = source_approval_request_id
+                existing.created_by_user_id = created_by_user_id
+                db.commit()
+                db.refresh(existing)
             return existing
         grant = ApprovalScopeGrant(
             account_id=account_id,
@@ -155,6 +188,7 @@ async def find_scope_grant_async(
     managed_agent_id: Optional[UUID],
     runtime_session_id: Optional[UUID],
     tool_name: str,
+    approvals_required: int = 1,
 ) -> Optional[ApprovalScopeGrant]:
     """Active grant that covers a new request, or None.
 
@@ -164,6 +198,8 @@ async def find_scope_grant_async(
         managed_agent_id: Agent raising the request.
         runtime_session_id: Session the request came from, if known.
         tool_name: Tool the request is for.
+        approvals_required: How many people the request's route asks. With
+            several, a grant counts only when that many people chose it.
 
     Returns:
         A matching ``always`` grant, or a ``session`` grant for this session.
@@ -176,8 +212,22 @@ async def find_scope_grant_async(
     )
     if query is None:
         return None
-    result = await db.execute(query)
-    return result.scalars().first()
+    if approvals_required <= 1:
+        result = await db.execute(query.limit(1))
+        return result.scalars().first()
+    rows = await db.execute(
+        query.add_columns(ApprovalRequest.responses).join(
+            ApprovalRequest,
+            ApprovalRequest.id == ApprovalScopeGrant.source_approval_request_id,
+        )
+    )
+    for grant, responses in rows:
+        needed = _SCOPES.index(grant.scope)
+        if sum(reach >= needed for reach in _vote_scopes(responses)) >= (
+            approvals_required
+        ):
+            return grant
+    return None
 
 
 def scope_grant_query(
@@ -187,7 +237,7 @@ def scope_grant_query(
     runtime_session_id: Optional[UUID],
     tool_name: str,
 ) -> Optional[Select[ApprovalScopeGrant]]:
-    """Select the active grant covering a request, or None if none can.
+    """Select the active grants covering a request, or None if none can.
 
     Args:
         account_id: Owning account.
@@ -208,16 +258,12 @@ def scope_grant_query(
             ApprovalScopeGrant.runtime_session_id == runtime_session_id,
         )
     )
-    return (
-        select(ApprovalScopeGrant)
-        .where(
-            ApprovalScopeGrant.account_id == account_id,
-            ApprovalScopeGrant.managed_agent_id == managed_agent_id,
-            ApprovalScopeGrant.tool_name == tool_name,
-            ApprovalScopeGrant.revoked_at.is_(None),
-            session_match,
-        )
-        .limit(1)
+    return select(ApprovalScopeGrant).where(
+        ApprovalScopeGrant.account_id == account_id,
+        ApprovalScopeGrant.managed_agent_id == managed_agent_id,
+        ApprovalScopeGrant.tool_name == tool_name,
+        ApprovalScopeGrant.revoked_at.is_(None),
+        session_match,
     )
 
 

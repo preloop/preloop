@@ -561,6 +561,8 @@ describe('inline session decisions', () => {
       request({ managed_agent_id: 'agent-example', tool_name: 'ask_user' }),
       request({ managed_agent_id: 'agent-example', is_question: true }),
       request({ managed_agent_id: null }),
+      // Another approver already approved this call only.
+      request({ managed_agent_id: 'agent-example', scope_limit: 'once' }),
     ]) {
       const el = await fixture<SessionApprovalCard>(
         html`<session-approval-card

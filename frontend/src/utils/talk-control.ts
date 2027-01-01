@@ -384,7 +384,8 @@ const UNSCOPABLE_TOOLS = new Set([
  * Mirrors the server's refusal rules so a card never offers a choice that
  * would be refused: questions and unscopable tools take no scope, a scope
  * needs a managed agent, `session` needs a session, and a request raised by
- * an argument rule is never widened to the whole tool.
+ * an argument rule is never widened to the whole tool. With several approvers,
+ * a scope needs every one of them, so an earlier vote can rule it out.
  */
 export function scopesForRequest(
   request: {
@@ -393,6 +394,7 @@ export function scopesForRequest(
     is_question?: boolean;
     managed_agent_id?: string | null;
     runtime_session_id?: string | null;
+    scope_limit?: 'once' | 'session' | 'always' | null;
     rule_context?: {
       expression?: string;
       approval_behavior?: string;
@@ -406,8 +408,12 @@ export function scopesForRequest(
     return [];
   if (!request.managed_agent_id) return [];
   if (askedByArgumentRule(request)) return [];
+  const limit = request.scope_limit ?? 'always';
+  if (limit === 'once') return [];
   return supported.filter(
-    (scope) => scope !== 'session' || Boolean(request.runtime_session_id)
+    (scope) =>
+      (scope !== 'session' || Boolean(request.runtime_session_id)) &&
+      (scope !== 'always' || limit === 'always')
   );
 }
 

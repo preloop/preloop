@@ -116,6 +116,14 @@ request raised by a rule on the call's arguments; such a rule is also never
 satisfied by an existing grant. Clients offer the buttons only where they
 apply.
 
+On a route that needs several approvers, each vote carries its own scope and
+the narrowest one counts. The approval stands for later calls only when every
+required approver chose it; otherwise the call is approved once, and
+`approval_scope` in the answer says so. While the request waits for more
+votes, `scope_limit` names the widest scope still possible, so a client can
+hide the rest. A grant that fewer people chose than the route now requires
+does not apply, and the next call asks.
+
 `deny` is unchanged. A client offers `session`/`always` only when the agent
 has `approval_scope_session`/`approval_scope_always`.
 

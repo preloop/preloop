@@ -169,6 +169,7 @@ That means:
 - quorum is defined on the route
 - quorum is counted across the route's approver pool
 - the team itself does not carry its own quorum rule
+- **Allow for this session** and **Always allow** need everyone who was required: if one approver allowed the call once, it is approved once, and the later approvers are not offered the wider choices. If the route later requires more approvers, an earlier standing approval no longer covers it
 
 For example:
 
