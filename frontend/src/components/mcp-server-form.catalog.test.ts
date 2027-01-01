@@ -294,6 +294,39 @@ describe('MCPServerForm catalog', () => {
     ).click();
   }
 
+  it('uses local decorative marks for catalog IDs and exact connected hosts', async () => {
+    const el = await form();
+    const root = el.shadowRoot!;
+    const image = root.querySelector<HTMLImageElement>(
+      '[data-catalog-id=stripe] img'
+    )!;
+    expect(image.getAttribute('src')).to.equal('/images/servers/stripe.svg');
+    expect(image.getAttribute('alt')).to.equal('');
+    expect(image.width).to.equal(image.height);
+    expect(
+      root.querySelector('[data-catalog-id=example] .initial')?.textContent
+    ).to.equal('E');
+    el.existingServers = [
+      { name: 'Payments', url: 'https://MCP.STRIPE.COM:443/other?read' },
+      { name: 'Stripe', url: 'https://mcp.stripe.com.example.com' },
+      { name: 'Stripe', url: 'https://mcp.stripe.com@example.com' },
+      { name: 'Stripe', url: 'invalid' },
+    ].map((item, index) => ({
+      ...item,
+      id: String(index),
+      status: 'active',
+      auth_type: 'none',
+      transport: 'http-streaming',
+      created_at: '',
+      updated_at: '',
+    }));
+    await el.updateComplete;
+    const cards = root.querySelectorAll('a.catalog-card');
+    expect(cards[0].querySelector('img')?.src).to.equal(image.src);
+    expect(root.querySelectorAll('a.catalog-card img')).to.have.length(1);
+    expect(cards[1].querySelector('.initial')?.textContent).to.equal('S');
+  });
+
   it('searches names and descriptions and keeps a custom URL within reach', async () => {
     const el = await form();
     const root = el.shadowRoot!;
