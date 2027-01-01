@@ -274,7 +274,7 @@ async def _create_review_client(source: _ProviderRead) -> Any:
     )
     # Construction is local only; skip gl.auth() and bound the sole network read.
     client.gl = gitlab.Gitlab(client.url, private_token=source.tracker_key, timeout=20)
-    guard_session(client.gl.session)
+    guard_session(client.gl)
     return client
 
 

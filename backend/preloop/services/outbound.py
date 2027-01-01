@@ -136,10 +136,18 @@ class GuardedAdapter(HTTPAdapter):
             return super().send(request, *args, **kwargs)
 
 
-def guard_session(session: requests.Session) -> None:
-    """Apply the outbound policy to a session that a library created."""
+def guard_session(client: Any, attribute: str = "session") -> None:
+    """Apply the outbound policy to the session that a library client created.
+
+    The client is not touched while the setting is off.
+
+    Args:
+        client: The library's client.
+        attribute: Where it keeps its ``requests.Session``.
+    """
     if not outbound_targets_guarded():
         return
+    session: requests.Session = getattr(client, attribute)
     for prefix in ("https://", "http://"):
         retries = getattr(session.adapters.get(prefix), "max_retries", 0)
         session.mount(prefix, GuardedAdapter(max_retries=retries))

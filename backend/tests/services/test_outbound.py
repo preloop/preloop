@@ -12,6 +12,7 @@ import subprocess
 import threading
 from collections.abc import Callable, Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
 from typing import Any
 
 import gitlab
@@ -181,7 +182,7 @@ def _sync(url: str) -> None:
 
 def _requests(url: str) -> None:
     with requests.Session() as session:
-        outbound.guard_session(session)
+        outbound.guard_session(SimpleNamespace(session=session))
         session.get(url, timeout=5)
 
 
@@ -213,7 +214,7 @@ def _litellm_stream(url: str) -> None:
 
 def _gitlab(url: str) -> None:
     client = gitlab.Gitlab(url.rstrip("/"), private_token="synthetic", timeout=5)
-    outbound.guard_session(client.session)
+    outbound.guard_session(client)
     client.http_get("/projects")
 
 

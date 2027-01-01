@@ -383,7 +383,7 @@ class JiraTracker(BaseTracker):
                     timeout=request_timeout or probe_timeout() or 20,
                     max_retries=0 if request_timeout or probe_timeout() else 3,
                 )
-                guard_session(self.jira_client._session)
+                guard_session(self.jira_client, "_session")
             except JIRAError as e:
                 # A scoped token is rejected by the site during the library
                 # client's serverInfo call. Leave the client unset so
