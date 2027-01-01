@@ -119,11 +119,13 @@ reason. **Review and approve** shows the full permitted values when the
 message shortens or omits arguments. Use **Open case** to decide when the
 full request cannot fit in Slack. The message updates when another approver acts.
 
-Messages, file bodies and code are hidden by default. In **Settings → Chat**
-(**Chat connections** in Classic), an owner or admin can enable **Direct
-messages** or **Channels** under **Request text in chat approvals**.
-Slack stores the text. Everyone in a channel can read it. The switches
-do not reveal secrets or expand policy holds and reference-only requests.
+Direct messages show messages, file bodies and code by default. Channels
+hide them until an owner or admin turns on **Channels** under **Request text
+in chat approvals** in **Settings → Chat** (**Chat connections** in Classic).
+**Direct messages** can be turned off there too. Slack stores the text, and
+everyone in a channel can read it. The switches do not reveal secrets or
+expand reference-only requests. A policy hold keeps its bounded excerpt in
+direct messages whichever way the switch is set.
 
 Turning off private alerts stops direct messages even if the route requests
 them. Shared channel posts are separate. If both the route and your personal
