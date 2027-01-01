@@ -1,5 +1,6 @@
 """Bind a call and its status checks to a conversation of the enrolled agent."""
 
+import logging
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
@@ -16,6 +17,8 @@ from preloop.services.agent_session_headers import normalize_session_id
 from preloop.services.agent_session_lineage import session_source_id_for
 from preloop.services.approval_attribution import call_digest
 from preloop.services.builtin_tool_optimizer import expand_tool_name_match_keys
+
+logger = logging.getLogger(__name__)
 
 
 def resolve_session(
@@ -104,14 +107,24 @@ async def asking_session(
     fields = meta if isinstance(meta, dict) else getattr(meta, "model_extra", None)
     if not isinstance(fields, dict) or not fields:
         return None
-    return await db.run_sync(
-        lambda session: resolve_session(
-            session,
-            account_id=account_id,
-            managed_agent_id=managed_agent_id,
-            meta=fields,
-            tool_name=tool_name,
-            arguments=arguments,
-            justification=justification,
-        )
-    )
+
+    def lookup(session: Session) -> UUID | None:
+        """Keep an attribution error from aborting the enclosing approval."""
+        with session.begin_nested():
+            return resolve_session(
+                session,
+                account_id=account_id,
+                managed_agent_id=managed_agent_id,
+                meta=fields,
+                tool_name=tool_name,
+                arguments=arguments,
+                justification=justification,
+            )
+
+    try:
+        return await db.run_sync(lookup)
+    except Exception as error:  # noqa: BLE001 - optional identity evidence
+        # An unknown session can still ask for approval, but cannot collect
+        # a result bound to another session. Never log the arguments.
+        logger.warning("Approval session lookup failed: %s", type(error).__name__)
+        return None

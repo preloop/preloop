@@ -278,6 +278,24 @@ async def test_same_arguments_without_call_identity_are_unlinked(
     assert [row.runtime_session_id for row in world.approvals()] == [None]
 
 
+async def test_failed_identity_lookup_preserves_the_approval(
+    world: FirewallWorld,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Even a database error inside attribution leaves the outer transaction usable."""
+    from sqlalchemy import text
+
+    def broken_lookup(db: Session, **kwargs: Any) -> None:
+        """Abort the lookup transaction as a PostgreSQL statement error would."""
+        db.execute(text("SELECT 1 / 0"))
+
+    monkeypatch.setattr(
+        "preloop.services.mcp_approval_session.resolve_session", broken_lookup
+    )
+    await _ask(world)
+    assert [row.runtime_session_id for row in world.approvals()] == [None]
+
+
 async def test_justification_does_not_break_the_match(world: FirewallWorld) -> None:
     """The hook sees the justification that the firewall takes out."""
     sent = {**ARGUMENTS, "justification": "Release day"}
