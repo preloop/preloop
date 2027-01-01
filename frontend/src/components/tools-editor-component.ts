@@ -1,3 +1,8 @@
+import {
+  catalogIdForUrl,
+  serverLogo,
+  serverLogoStyles,
+} from '../utils/server-logos';
 import { observeToolLabels } from '../utils/tool-label';
 import {
   canManageServer,
@@ -314,6 +319,7 @@ export class ToolsEditorComponent extends LitElement {
   }
 
   static styles = css`
+    ${serverLogoStyles}
     .server-access {
       display: flex;
       align-items: center;
@@ -1835,9 +1841,7 @@ export class ToolsEditorComponent extends LitElement {
         : server
           ? this._connectionStatus(server)
           : '';
-    const name = html`<span class="initial" aria-hidden="true"
-        >${group.name.charAt(0).toUpperCase()}</span
-      >
+    const name = html`${serverLogo(catalogIdForUrl(server?.url), group.name.charAt(0).toUpperCase())}
       <span class="section-title" title=${group.name}>${group.name}</span>`;
     const placement = styleMap({ '--index': String(index) });
     const panelId = `tools-${encodeURIComponent(group.id)}`;

@@ -1,3 +1,4 @@
+import { serverLogoStyles } from '../utils/server-logos';
 import { pageFrameStyles } from '../styles/page-frame';
 import { motionSettled } from '../console-motion';
 import { css, html, nothing, unsafeCSS, type LitElement } from 'lit';
@@ -58,6 +59,7 @@ export interface ToolRoute {
 }
 import type { RunnerSummary } from './runner-server';
 export interface ServerSummary extends RunnerSummary {
+  catalog_id?: string | null;
   transport?: string;
   rest_source?: 'manual' | 'url' | 'upload' | null;
   id: string;
@@ -508,8 +510,20 @@ export class ToolDirectoryList extends ConsoleWindowedList {
   }
   static styles = [
     ...ConsoleWindowedList.styles,
+    serverLogoStyles,
     choiceStyles,
     css`
+      .name a:has(.server-logo) {
+        display: flex;
+        align-items: center;
+        gap: var(--sl-spacing-x-small);
+        min-height: var(--hit);
+        padding-block: 0;
+      }
+      .server-logo {
+        width: 1.5rem;
+        height: 1.5rem;
+      }
       /* Compound rows render in the list's shadow root. */
       .extension-report {
         padding-block: var(--sl-spacing-small);

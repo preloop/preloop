@@ -205,6 +205,18 @@ describe('Provider sign-in in the server inventory', () => {
     personal_state: 'disconnected',
   };
 
+  it('shows only catalog marks identified by the inventory', async () => {
+    servers = [
+      { ...healthy, catalog_id: 'github' },
+      { ...healthy, id: 'other', name: 'GitHub', catalog_id: '../other' },
+    ];
+    await open();
+    await waitUntil(() => list().querySelector('tr[data-id] .name a'));
+    const marks = list().querySelectorAll('.name a img');
+    expect(marks).to.have.length(1);
+    expect(marks[0].getAttribute('src')).to.equal('/images/servers/github.svg');
+  });
+
   for (const mode of ['shared', 'per_member']) {
     it(`reviews the current ${mode} server before disabling and stops on an older writer`, async () => {
       servers = [

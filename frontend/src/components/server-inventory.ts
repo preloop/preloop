@@ -1,3 +1,4 @@
+import { serverLogo } from '../utils/server-logos';
 import { presetStyles } from './read-only-preset';
 import { unreachableSentence } from '../utils/server-contact';
 import type { ConsoleColumn } from './console-windowed-list';
@@ -1359,6 +1360,7 @@ export class ServerInventory extends LitElement {
     return {
       id: row.id,
       name: row.name,
+      icon: serverLogo(row.catalog_id),
       href,
       warm,
       activate,

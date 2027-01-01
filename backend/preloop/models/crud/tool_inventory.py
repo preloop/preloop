@@ -173,6 +173,7 @@ def _routes(
             (s.account_id != user.account_id).label("shared"),
             (s.owner_user_id == user.id).label("_owned"),
             s.last_error.label("_last_error"),
+            s.url.label("_url"),
         )
         .outerjoin(
             discovery,
@@ -537,6 +538,7 @@ def inventory(
             user.id is not None and getattr(user, "_auth_api_key", None) is None
         )
         from preloop.models.crud import crud_mcp_server
+        from preloop.services.mcp_catalog import match_catalog_server
         from preloop.services.runner_mcp import online
 
         machines = crud_mcp_server.runner_machines(
@@ -548,6 +550,14 @@ def inventory(
         )
         manage_own: bool | None = None
         for row in result["items"]:
+            # Match only the host. Never expose an endpoint or infer a logo
+            # from a user-controlled server name or advertised tool list.
+            url = row.pop("_url")
+            try:
+                entry = match_catalog_server(url, ()) if not row["shared"] else None
+            except ValueError:  # An invalid legacy URL has no usable host.
+                entry = None
+            row["catalog_id"] = entry.id if entry else None
             # The recorded reason may name addresses. Only the fact and its
             # time are for everybody who may see the server.
             away, since = unreachable_since(row.pop("_last_error"))
