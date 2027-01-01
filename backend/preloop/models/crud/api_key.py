@@ -12,6 +12,7 @@ from sqlalchemy.orm import Query, Session, SessionTransaction, attributes
 
 from preloop.models import models
 
+from .account import active_account
 from .base import CRUDBase
 from .upstream_connections import clear_keys
 
@@ -318,7 +319,9 @@ class CRUDApiKey(CRUDBase[ApiKey]):
         key_prefix = self.build_key_prefix(key)
 
         query = db.query(ApiKey).filter(
-            ApiKey.key_prefix == key_prefix, ApiKey.key_hash == key_hash
+            active_account(ApiKey.account_id),
+            ApiKey.key_prefix == key_prefix,
+            ApiKey.key_hash == key_hash,
         )
         if account_id:
             query = query.filter(ApiKey.account_id == account_id)
