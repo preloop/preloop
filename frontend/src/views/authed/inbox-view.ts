@@ -422,10 +422,10 @@ function callReview(rows: readonly InboxRow[]): unknown {
   });
 }
 
-/** A held call this person may decide now. Questions need an answer instead. */
 /** After A opened a request, a second A sooner than this is not an answer. */
 const KEY_REVIEW_MS = 600;
 
+/** A held call this person may decide now. Questions need an answer instead. */
 function canDecideByKey(row: InboxRow): boolean {
   return (
     row.kind === 'approvals' &&
@@ -4235,7 +4235,6 @@ export class InboxView extends LitElement {
       : undefined;
   }
 
-  /** Open a row from its button and go to the first thing to read or do. */
   /** Open a request that A may not approve unread. The next A decides it. */
   private async reviewByKey(row: InboxRow): Promise<void> {
     this.keyReview = undefined;
@@ -4247,6 +4246,7 @@ export class InboxView extends LitElement {
     if (button?.matches(':focus')) this.decisionKeys.choose(button, row.id);
   }
 
+  /** Open a row from its button and go to the first thing to read or do. */
   private async openRow(row: InboxRow, reason = false): Promise<void> {
     if (!this.expanded.has(row.id)) this.toggle(row);
     await this.updateComplete;
