@@ -86,6 +86,7 @@ export interface Scope {
 }
 
 export interface ReferenceOnlyForm {
+  scopeMode?: ScopeMode;
   id: string;
   scope: Scope;
   keepFields: string[];
@@ -660,6 +661,19 @@ export function isValidJsonPath(path: string): boolean {
  */
 const TYPE_NAME_RE = /^[a-z][a-z0-9_]{0,63}$/;
 
+function incompleteSelection(
+  scope: Scope,
+  mode?: ScopeMode
+): string | undefined {
+  if (mode === 'except' && !hasExceptions(scope))
+    return 'Choose a tool or server to exclude.';
+  if (mode === 'targets' && !scope.tools.length && !scope.servers.length)
+    return 'Pick at least one tool or server.';
+  if (mode === 'agents' && !scope.agents.length)
+    return 'Pick at least one agent.';
+  return undefined;
+}
+
 /** Problems the user must fix before Save, keyed for inline display. */
 export function formErrors(
   form: SensitiveDataForm,
@@ -685,7 +699,10 @@ export function formErrors(
     if (!entry.id.trim()) {
       errors[`ref-${index}-id`] = 'Give this entry a name.';
     }
-    if (
+    const problem = incompleteSelection(entry.scope, entry.scopeMode);
+    if (problem) {
+      errors[`ref-${index}-scope`] = problem;
+    } else if (
       !entry.scope.tools.length &&
       !entry.scope.servers.length &&
       !entry.scope.agents.length &&
@@ -795,18 +812,8 @@ export function formErrors(
   if (Object.keys(form.types).length && !form.on.length) {
     errors.on = 'Pick at least one place to check.';
   }
-  if (form.scopeMode === 'except' && !hasExceptions(form.scope))
-    errors.scope = 'Choose a tool or server to exclude.';
-  if (form.scopeMode === 'agents' && !form.scope.agents.length) {
-    errors.scope = 'Pick at least one agent.';
-  }
-  if (
-    form.scopeMode === 'targets' &&
-    !form.scope.tools.length &&
-    !form.scope.servers.length
-  ) {
-    errors.scope = 'Pick at least one tool or server.';
-  }
+  const problem = incompleteSelection(form.scope, form.scopeMode);
+  if (problem) errors.scope = problem;
   return errors;
 }
 

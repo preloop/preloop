@@ -473,6 +473,20 @@ describe('scannedTypes', () => {
 });
 
 describe('Exact tool exceptions', () => {
+  it('rejects unfinished tool selections even with an agent selected', () => {
+    const form = blockToForm({
+      reference_only: [{ id: 'r', scope: { agents: ['agent'] } }],
+    });
+    const entry = form.referenceOnly[0];
+    expect(formErrors(form)['ref-0-scope']).not.to.exist;
+    for (const mode of ['targets', 'except'] as const) {
+      entry.scopeMode = mode;
+      expect(formErrors(form)['ref-0-scope']).to.exist;
+    }
+    entry.scope.exclude_servers = ['Mail'];
+    expect(formErrors(form)['ref-0-scope']).not.to.exist;
+  });
+
   it('keeps distinct scopes on unrelated edits', () => {
     const original = {
       rules: [

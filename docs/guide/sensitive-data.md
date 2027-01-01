@@ -325,8 +325,9 @@ keeps or expires the remaining records; it cannot recover omitted payloads.
 
 ## Reference-only records and verification
 
-`sensitive_data.reference_only` must name a tool, server or agent; an empty
-scope is refused. `keep_fields` names the minimum metadata to retain:
+Each `sensitive_data.reference_only` entry must select a tool, server or agent
+or specify at least one exception. An empty scope is refused. Use
+`keep_fields` to choose the minimum metadata to retain.
 
 - `$.consent_id` reads an argument; `$result.consent_id` reads a structured
   result or its first JSON text block.

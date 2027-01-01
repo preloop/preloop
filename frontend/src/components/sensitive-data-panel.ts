@@ -44,6 +44,7 @@ import {
   segments,
   effectiveTypes,
   scannedTypes,
+  scopeMode,
   storedForm,
   summarize,
   withSensitiveData,
@@ -943,12 +944,14 @@ export class SensitiveDataPanel extends LitElement {
 
   private _scopePicker(
     scope: Scope,
-    mode: ScopeMode | undefined,
-    update: (scope: Scope, mode: ScopeMode) => void
+    mode: ScopeMode,
+    update: (scope: Scope, mode: ScopeMode) => void,
+    referenceOnly = false
   ) {
     return html`<sensitive-scope
       .scope=${scope}
       .mode=${mode}
+      .referenceOnly=${referenceOnly}
       .agents=${this.agents}
       .routes=${this.routes}
       .tools=${this.tools}
@@ -1017,6 +1020,7 @@ export class SensitiveDataPanel extends LitElement {
             form.referenceOnly.push({
               id: '',
               scope: { agents: [], tools: [], servers: [] },
+              scopeMode: 'targets',
               keepFields: [''],
               approverView: 'redacted',
             });
@@ -1064,10 +1068,15 @@ export class SensitiveDataPanel extends LitElement {
           ? html`<span class="error">${errors[`ref-${index}-id`]}</span>`
           : nothing
       }
-      ${this._scopePicker(entry.scope, undefined, (scope) =>
-        set((item) => {
-          item.scope = scope;
-        })
+      ${this._scopePicker(
+        entry.scope,
+        entry.scopeMode ?? scopeMode(entry.scope),
+        (scope, mode) =>
+          set((item) => {
+            item.scope = scope;
+            item.scopeMode = mode;
+          }),
+        true
       )}
       ${
         errors[`ref-${index}-scope`]

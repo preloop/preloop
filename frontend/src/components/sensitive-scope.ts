@@ -5,7 +5,6 @@ import type { ToolRuleIndexRow } from '../api';
 import {
   hasExceptions,
   readScope,
-  scopeMode,
   type Scope,
   type ScopeMode,
 } from '../utils/sensitive-data-policy';
@@ -26,7 +25,8 @@ const modes: [ScopeMode, string][] = [
 @customElement('sensitive-scope')
 export class SensitiveScope extends LitElement {
   @property({ attribute: false }) scope: Scope = readScope({});
-  @property({ attribute: false }) mode?: ScopeMode;
+  @property({ attribute: false }) mode: ScopeMode = 'all';
+  @property({ attribute: false }) referenceOnly = false;
   @property({ attribute: false }) routes: ScopeRoute[] = [];
   @property({ attribute: false }) tools: string[] = [];
   @property({ attribute: false }) servers: string[] = [];
@@ -35,7 +35,6 @@ export class SensitiveScope extends LitElement {
     scope: Scope,
     mode: ScopeMode
   ) => void;
-  @state() private referenceMode?: ScopeMode;
   @state() private queries: Record<string, string> = {};
   @state() private limits: Record<string, number> = {};
 
@@ -230,13 +229,7 @@ export class SensitiveScope extends LitElement {
 
   render() {
     const scope = this.scope;
-    const current =
-      this.mode ??
-      this.referenceMode ??
-      (hasExceptions(scope) || scope.tools.length || scope.servers.length
-        ? scopeMode(scope)
-        : 'targets');
-    const mode = current === 'agents' ? 'all' : current;
+    const mode = this.mode === 'agents' ? 'all' : this.mode;
     const set = (patch: Partial<Scope>) =>
       this.changeScope({ ...scope, ...patch }, mode);
     const seen = new Set<string>();
@@ -314,7 +307,6 @@ export class SensitiveScope extends LitElement {
                   .value=${value}
                   .checked=${mode === value}
                   @change=${() => {
-                    this.referenceMode = value;
                     this.changeScope(
                       { agents: scope.agents, tools: [], servers: [] },
                       value
@@ -325,7 +317,7 @@ export class SensitiveScope extends LitElement {
           )}
         </div>
       </fieldset>
-      ${this.mode !== undefined ? html`<p>Tool and server choices only affect tool inputs and results. Model prompts and replies use the agent selection alone.</p>` : nothing}
+      ${!this.referenceOnly ? html`<p>Tool and server choices only affect tool inputs and results. Model prompts and replies use the agent selection alone.</p>` : nothing}
       ${mode === 'all' ? nothing : choices(mode === 'except')}
       ${
         mode === 'targets'

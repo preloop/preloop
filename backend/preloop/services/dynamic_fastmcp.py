@@ -6576,6 +6576,7 @@ async def proxied_tool_wrapper({params_str}):
                     _short_reason(reason) if error_code else None,
                     upstream_identity,
                     tool_source=tool_source,
+                    server_name=server_name,
                 ),
             )
             if not outbox_enabled():
