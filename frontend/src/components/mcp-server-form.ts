@@ -1,3 +1,8 @@
+import {
+  catalogIdForUrl,
+  serverLogo,
+  serverLogoStyles,
+} from '../utils/server-logos';
 import { currentConsoleSession } from '../console-session';
 import { getConsoleAuthIdentity } from '../utils/console-auth-identity';
 import { REST_API_PREFIX } from '../api-path';
@@ -319,6 +324,7 @@ export class MCPServerForm extends LitElement {
 
   static styles = [
     consoleDialogStyles,
+    serverLogoStyles,
     css`
       .error {
         color: var(--sl-color-danger-700);
@@ -474,8 +480,11 @@ export class MCPServerForm extends LitElement {
           min-height: 44px;
         }
       }
+      .catalog-choices:not(.compact) .server-logo,
       .initial {
         grid-row: 1 / span 6;
+      }
+      .initial {
         font-weight: 600;
         text-align: center;
       }
@@ -1215,8 +1224,8 @@ export class MCPServerForm extends LitElement {
                   data-catalog-id=${item.id}
                   @click=${() => this._pickCatalog(item)}
                 >
-                  <span class="initial" aria-hidden="true">${item.name[0]}</span
-                  ><strong
+                  ${serverLogo(item.id, item.name[0])}
+                  <strong
                     >${item.name}${item.sample ? html` <sl-badge class="sample" pill variant="neutral">Sample</sl-badge>` : ''}</strong
                   >
                 </button>`
@@ -1242,9 +1251,7 @@ export class MCPServerForm extends LitElement {
                             this.closeModal();
                         }}
                       >
-                        <span class="initial" aria-hidden="true"
-                          >${server.name.charAt(0).toUpperCase()}</span
-                        >
+                        ${serverLogo(catalogIdForUrl(server.url), server.name.charAt(0).toUpperCase())}
                         <strong>${server.name}</strong>
                         <small
                           >${server.connection_mode === 'per_member' ? 'Connected' : 'Active'}${server.tool_count == null ? '' : ` · ${server.tool_count} ${server.tool_count === 1 ? 'tool' : 'tools'}`}</small

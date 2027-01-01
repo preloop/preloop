@@ -1,3 +1,4 @@
+import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
 import { LitElement, css, html, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { fetchWithAuth, updateMCPServer } from '../api';
@@ -9,6 +10,7 @@ import '@shoelace-style/shoelace/dist/components/input/input.js';
 export interface RunnerSummary {
   only_me?: boolean;
   hidden?: boolean;
+  runner_local_name?: string | null;
   runner_name?: string;
   runner_owner?: boolean;
   runner_online?: boolean;
@@ -21,6 +23,41 @@ export const runnerSetup = html`On the machine, run
 
 export function runnerLabel(row: RunnerSummary): string {
   return `Runner · ${row.runner_name || 'Unavailable'} · ${row.runner_online ? 'Online' : 'Offline'} · ${row.runner_shared ? 'Whole account' : 'Private'}`;
+}
+
+/** Only runner listing diagnostics are suitable for the scan notice. */
+export function runnerScanMessage(
+  transport: string | undefined,
+  error: unknown
+): string | undefined {
+  if (transport !== 'runner' || !(error instanceof Error)) return;
+  const message = error.message.replace(
+    /^Scan failed\. Cached tools were retained\. /,
+    ''
+  );
+  return message.startsWith('Cannot list tools on ') ? message : undefined;
+}
+
+export function runnerEditor(
+  server: RunnerServer['server'],
+  manage: boolean,
+  close: () => void,
+  saved: () => void
+) {
+  return html`<sl-dialog
+    open
+    label="Edit local server"
+    @sl-request-close=${(event: Event) => {
+      if (event.target === event.currentTarget) close();
+    }}
+  >
+    <runner-server
+      .server=${server}
+      edit
+      .manage=${manage}
+      @runner-changed=${saved}
+    ></runner-server>
+  </sl-dialog>`;
 }
 
 @customElement('runner-server')
@@ -129,9 +166,12 @@ export class RunnerServer extends LitElement {
         );
         if (!response.ok) throw new Error();
       } else {
-        const input = this.renderRoot.querySelector('sl-input')!;
-        if (!input.reportValidity()) return;
-        await updateMCPServer(server.id, { tool_prefix: input.value || null });
+        const [name, prefix] = this.renderRoot.querySelectorAll('sl-input');
+        if (!name.reportValidity() || !prefix.reportValidity()) return;
+        await updateMCPServer(server.id, {
+          name: name.value.trim(),
+          tool_prefix: prefix.value || null,
+        });
       }
       this.dispatchEvent(
         new CustomEvent('runner-changed', { bubbles: true, composed: true })
@@ -146,12 +186,39 @@ export class RunnerServer extends LitElement {
 
   render() {
     const row = this.server;
+    const localName = row.runner_local_name ?? row.name;
+    const valid = /^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,62}$/.test(localName);
+    const argument = localName.startsWith('-') ? '-- ' + localName : localName;
+    const command = 'preloop runner mcp update';
     return html`<strong>${runnerLabel(row)}</strong>
-      <div>${runnerSetup}</div>
+      <div>
+        ${
+          row.runner_owner && valid
+            ? html`<div>
+                  After editing your local configuration, run
+                  <code>${command} ${argument}</code> on the runner.
+                </div>
+                <div>
+                  To replace just the HTTP token, run
+                  <code>${command} --ask-token ${argument}</code>.
+                </div>
+                Scan tools again after either change.`
+            : html`Ask the runner owner to update local connection settings and
+              scan tools again.`
+        }
+      </div>
       <div class="controls">
         ${
           this.edit
             ? html`<sl-input
+                  size="small"
+                  label="Server name"
+                  maxlength="255"
+                  required
+                  pattern=".*\\S.*"
+                  .value=${row.name}
+                ></sl-input>
+                <sl-input
                   size="small"
                   label="Tool prefix"
                   maxlength="32"
@@ -162,7 +229,7 @@ export class RunnerServer extends LitElement {
                   size="small"
                   ?disabled=${this.saving}
                   @click=${() => this.save(false)}
-                  >Save prefix</sl-button
+                  >Save changes</sl-button
                 >`
             : nothing
         }

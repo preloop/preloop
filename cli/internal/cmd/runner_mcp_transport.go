@@ -5,14 +5,17 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -28,14 +31,26 @@ type mcpReply struct {
 	Result json.RawMessage `json:"result"`
 	Error  json.RawMessage `json:"error"`
 }
-type mcpTransport func(context.Context, mcpRPC) json.RawMessage
 
-func initializeMCP(ctx context.Context, send mcpTransport) bool {
+// Errors on this lane are fixed codes. Never serialize an upstream error.
+type mcpTransport func(context.Context, mcpRPC) (json.RawMessage, string)
+
+func mcpFailure(ctx context.Context, fallback string) string {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return "timeout"
+	}
+	return fallback
+}
+
+func initializeMCP(ctx context.Context, send mcpTransport) string {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	result := send(ctx, mcpRPC{"2.0", 1, "initialize", map[string]any{
+	result, code := send(ctx, mcpRPC{"2.0", 1, "initialize", map[string]any{
 		"protocolVersion": "2025-06-18", "capabilities": map[string]any{}, "clientInfo": map[string]string{"name": "preloop", "version": "1"},
 	}})
+	if code != "" {
+		return code
+	}
 	var handshake struct {
 		Protocol     string `json:"protocolVersion"`
 		Capabilities struct {
@@ -43,25 +58,26 @@ func initializeMCP(ctx context.Context, send mcpTransport) bool {
 		}
 	}
 	if json.Unmarshal(result, &handshake) != nil || handshake.Capabilities.Tools == nil || (handshake.Protocol != "2025-06-18" && handshake.Protocol != "2025-11-25" && handshake.Protocol != "2025-03-26") {
-		return false
+		return "protocol"
 	}
-	return send(ctx, mcpRPC{"2.0", 0, "notifications/initialized", nil}) != nil
+	_, code = send(ctx, mcpRPC{"2.0", 0, "notifications/initialized", nil})
+	return code
 }
 
 // A fresh HTTP session per operation. Never follow a server-supplied URL.
-func (e localMCP) httpRPC(ctx context.Context, q mcpRPC, allowed func() bool) json.RawMessage {
+func (e localMCP) httpRPC(ctx context.Context, q mcpRPC, allowed func() bool) (json.RawMessage, string) {
 	client := runnerLocalHTTPClient(0)
 	defer client.CloseIdleConnections()
 	var session string
 	protocol := "2025-06-18"
-	send := func(ctx context.Context, msg mcpRPC) json.RawMessage {
+	send := func(ctx context.Context, msg mcpRPC) (json.RawMessage, string) {
 		b, err := json.Marshal(msg)
 		if err != nil {
-			return nil
+			return nil, mcpFailure(ctx, "protocol")
 		}
 		req, err := http.NewRequestWithContext(ctx, "POST", e.URL, bytes.NewReader(b))
 		if err != nil {
-			return nil
+			return nil, mcpFailure(ctx, "protocol")
 		}
 		for k, v := range e.Headers {
 			req.Header.Set(k, v)
@@ -74,50 +90,76 @@ func (e localMCP) httpRPC(ctx context.Context, q mcpRPC, allowed func() bool) js
 		}
 		resp, err := client.Do(req)
 		if err != nil {
-			return nil
+			if errors.Is(err, syscall.ECONNREFUSED) {
+				return nil, "refused_connection"
+			}
+			if errors.Is(err, os.ErrDeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) {
+				return nil, "timeout"
+			}
+			return nil, mcpFailure(ctx, "protocol")
 		}
 		defer resp.Body.Close()
+		switch resp.StatusCode {
+		case 401, 403:
+			return nil, "auth"
+		case 408, 504:
+			return nil, "timeout"
+		case 413:
+			return nil, "too_large"
+		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return nil
+			return nil, mcpFailure(ctx, "protocol")
 		}
 		if msg.Method == "initialize" {
 			session = resp.Header.Get("Mcp-Session-Id")
 		}
 		if msg.ID == 0 {
-			return json.RawMessage("{}")
+			return json.RawMessage("{}"), ""
 		}
-		input := io.LimitReader(resp.Body, mcpLimit+1)
+		input := &io.LimitedReader{R: resp.Body, N: mcpLimit + 1}
 		var reply mcpReply
 		if strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
 			s := bufio.NewScanner(input)
-			s.Buffer(nil, mcpLimit)
+			s.Buffer(nil, mcpLimit+2)
 			for s.Scan() {
+				if input.N == 0 {
+					return nil, "too_large"
+				}
 				if data, ok := strings.CutPrefix(s.Text(), "data:"); ok {
 					reply = mcpReply{}
 					if json.Unmarshal([]byte(data), &reply) != nil {
-						return nil
+						return nil, mcpFailure(ctx, "protocol")
 					}
 					if len(reply.ID) != 0 {
 						break
 					}
 				}
 			}
-		} else if json.NewDecoder(input).Decode(&reply) != nil {
-			return nil
+		} else {
+			data, err := io.ReadAll(input)
+			if input.N == 0 {
+				return nil, "too_large"
+			}
+			if err != nil || json.Unmarshal(data, &reply) != nil {
+				return nil, mcpFailure(ctx, "protocol")
+			}
+		}
+		if input.N == 0 {
+			return nil, "too_large"
 		}
 		if string(reply.ID) != fmt.Sprint(msg.ID) || reply.Method != "" || reply.Error != nil {
-			return nil
+			return nil, mcpFailure(ctx, "protocol")
 		}
 		if msg.Method == "initialize" {
 			var v struct {
 				Version string `json:"protocolVersion"`
 			}
 			if json.Unmarshal(reply.Result, &v) != nil {
-				return nil
+				return nil, mcpFailure(ctx, "protocol")
 			}
 			protocol = v.Version
 		}
-		return reply.Result
+		return reply.Result, ""
 	}
 	defer func() {
 		if session == "" {
@@ -138,23 +180,30 @@ func (e localMCP) httpRPC(ctx context.Context, q mcpRPC, allowed func() bool) js
 			response.Body.Close()
 		}
 	}()
-	if !initializeMCP(ctx, send) || !allowed() {
-		return nil
+	if code := initializeMCP(ctx, send); code != "" {
+		return nil, code
+	}
+	if !allowed() {
+		return nil, mcpFailure(ctx, "refused")
 	}
 	return send(ctx, q)
 }
 
 type mcpProcess struct {
-	cmd     *exec.Cmd
-	input   io.WriteCloser
-	writes  sync.Mutex
-	pending sync.Map
-	stopped chan struct{}
-	reaped  chan struct{}
-	once    sync.Once
+	cmd       *exec.Cmd
+	input     io.WriteCloser
+	writes    sync.Mutex
+	pending   sync.Map
+	stopped   chan struct{}
+	reaped    chan struct{}
+	once      sync.Once
+	oversized atomic.Bool
 }
 
 func startMCP(e localMCP) (*mcpProcess, error) {
+	if !filepath.IsAbs(e.Command) {
+		return nil, exec.ErrNotFound
+	}
 	cmd := exec.Command(e.Command, e.Args...) // #nosec G204 -- owner-selected local file only
 	cmd.SysProcAttr = hostExecSysProcAttr()
 	cmd.Env = []string{"PRELOOP_DISABLE_TELEMETRY=true"}
@@ -175,10 +224,10 @@ func startMCP(e localMCP) (*mcpProcess, error) {
 		input.Close()
 		return nil, errLocalMCP
 	}
-	if cmd.Start() != nil {
+	if err := cmd.Start(); err != nil {
 		input.Close()
 		output.Close()
-		return nil, errLocalMCP
+		return nil, err
 	}
 	p := &mcpProcess{cmd: cmd, input: input, stopped: make(chan struct{}), reaped: make(chan struct{})}
 	go p.read(output)
@@ -200,8 +249,12 @@ func (p *mcpProcess) read(output io.Reader) {
 	defer p.cmd.Wait()
 	defer p.stop()
 	s := bufio.NewScanner(output)
-	s.Buffer(nil, mcpLimit)
+	s.Buffer(nil, mcpLimit+1)
 	for junk := 0; junk < 32 && s.Scan(); {
+		if len(s.Bytes()) > mcpLimit {
+			p.oversized.Store(true)
+			return
+		}
 		var r mcpReply
 		if json.Unmarshal(s.Bytes(), &r) != nil || r.ID == nil {
 			junk++
@@ -223,9 +276,12 @@ func (p *mcpProcess) read(output io.Reader) {
 			junk++
 		}
 	}
+	if errors.Is(s.Err(), bufio.ErrTooLong) {
+		p.oversized.Store(true)
+	}
 }
 
-func (p *mcpProcess) send(ctx context.Context, q mcpRPC) json.RawMessage {
+func (p *mcpProcess) send(ctx context.Context, q mcpRPC) (json.RawMessage, string) {
 	response := make(chan json.RawMessage, 1)
 	key := fmt.Sprint(q.ID)
 	p.pending.Store(key, response)
@@ -233,28 +289,36 @@ func (p *mcpProcess) send(ctx context.Context, q mcpRPC) json.RawMessage {
 	stop := context.AfterFunc(ctx, p.stop)
 	defer stop()
 	if ctx.Err() != nil || p.write(q) != nil {
-		return nil
+		return nil, mcpFailure(ctx, "exited")
 	}
 	if q.ID == 0 {
-		return json.RawMessage("{}")
+		return json.RawMessage("{}"), ""
 	}
 	select {
 	case r := <-response:
-		return r
+		if r == nil {
+			return nil, "protocol"
+		}
+		return r, ""
 	case <-p.stopped:
-		return nil
+		if p.oversized.Load() {
+			return nil, "too_large"
+		}
+		return nil, mcpFailure(ctx, "exited")
 	case <-ctx.Done():
-		return nil
+		return nil, mcpFailure(ctx, "exited")
 	}
 }
 
 type mcpSlot struct {
-	ctx     context.Context
-	cancel  context.CancelFunc
-	mu      sync.Mutex
-	proc    *mcpProcess
-	retry   time.Time
-	backoff time.Duration
+	ctx      context.Context
+	cancel   context.CancelFunc
+	mu       sync.Mutex
+	proc     *mcpProcess
+	retry    time.Time
+	backoff  time.Duration
+	failure  string
+	revision string
 }
 
 func (s *mcpSlot) shutdown() {
@@ -268,45 +332,56 @@ func (s *mcpSlot) shutdown() {
 	}
 }
 
-func (s *mcpSlot) call(ctx context.Context, e localMCP, q mcpRPC, allowed func() bool) json.RawMessage {
+func (s *mcpSlot) call(ctx context.Context, e localMCP, q mcpRPC, allowed func() bool) (json.RawMessage, string) {
 	s.mu.Lock()
-	if ctx.Err() != nil || !allowed() || time.Now().Before(s.retry) {
+	if ctx.Err() != nil || !allowed() {
 		s.mu.Unlock()
-		return nil
+		return nil, mcpFailure(ctx, "refused")
+	}
+	if time.Now().Before(s.retry) {
+		defer s.mu.Unlock()
+		return nil, s.failure
 	}
 	if s.proc == nil {
 		p, err := startMCP(e)
-		if err != nil || !initializeMCP(ctx, p.send) {
+		code := "exited"
+		if err == nil {
+			code = initializeMCP(ctx, p.send)
+		} else if errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
+			code = "missing"
+		}
+		if code != "" {
 			if p != nil {
 				p.stop()
 				<-p.reaped
 			}
-			s.fail()
+			s.fail(code)
 			s.mu.Unlock()
-			return nil
+			return nil, code
 		}
 		s.proc = p
 	}
 	proc := s.proc
 	s.mu.Unlock()
 	if !allowed() {
-		return nil
+		return nil, mcpFailure(ctx, "refused")
 	}
-	result := proc.send(ctx, q)
+	result, code := proc.send(ctx, q)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if proc == s.proc {
 		if result == nil {
 			proc.stop()
 			<-proc.reaped
-			s.fail()
+			s.fail(code)
 		} else {
 			s.backoff = 0
 		}
 	}
-	return result
+	return result, code
 }
-func (s *mcpSlot) fail() {
+func (s *mcpSlot) fail(code string) {
+	s.failure = code
 	s.proc = nil
 	s.backoff = min(30*time.Second, max(time.Second, 2*s.backoff))
 	s.retry = time.Now().Add(s.backoff)
@@ -338,7 +413,7 @@ func newMCPProxy() *mcpProxy {
 				if len(p.servers) > 0 {
 					entries := approvedMCP()
 					for id, s := range p.servers {
-						if _, ok := entries[id]; !ok {
+						if e, ok := entries[id]; !ok || e.Revision != s.revision {
 							delete(p.servers, id)
 							s.shutdown()
 						}
@@ -386,17 +461,17 @@ func (p *mcpProxy) handle(id string, raw json.RawMessage) {
 		}
 		select {
 		case p.frames <- reply:
-		case <-ctx.Done():
+		case <-p.ctx.Done():
 		}
 	})
 }
 
 func (p *mcpProxy) forward(ctx context.Context, raw json.RawMessage) (json.RawMessage, string) {
 	var req struct {
-		Version                     int
-		Entry, Method, Name, Cursor string
-		Arguments                   map[string]json.RawMessage
-		Expires                     int64
+		Version                               int
+		Entry, Method, Name, Cursor, Revision string
+		Arguments                             map[string]json.RawMessage
+		Expires                               int64
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
@@ -421,13 +496,17 @@ func (p *mcpProxy) forward(ctx context.Context, raw json.RawMessage) (json.RawMe
 	p.mu.Lock()
 	entries := approvedMCP()
 	e, ok := entries[req.Entry]
-	if !ok || !e.valid() {
+	if !ok || !e.valid() || e.Revision != req.Revision {
 		p.mu.Unlock()
 		return nil, "refused"
 	}
 	slot := p.servers[e.ID]
+	if slot != nil && slot.revision != e.Revision {
+		slot.shutdown()
+		slot = nil
+	}
 	if slot == nil {
-		slot = &mcpSlot{}
+		slot = &mcpSlot{revision: e.Revision}
 		slot.ctx, slot.cancel = context.WithCancel(p.ctx)
 		p.servers[e.ID] = slot
 	}
@@ -443,26 +522,57 @@ func (p *mcpProxy) forward(ctx context.Context, raw json.RawMessage) (json.RawMe
 	// Initialization may outlive permission or the dispatch deadline.
 	allowed := func() bool {
 		current, ok := approvedMCP()[e.ID]
-		return ok && current.Proof == e.Proof && time.Now().Unix() <= req.Expires && slot.ctx.Err() == nil && ctx.Err() == nil
+		return ok && current.Proof == e.Proof && current.Revision == e.Revision && time.Now().Unix() <= req.Expires && slot.ctx.Err() == nil && ctx.Err() == nil
 	}
+	return slot.invoke(ctx, e, q, allowed)
+}
+
+func (slot *mcpSlot) invoke(ctx context.Context, e localMCP, q mcpRPC, allowed func() bool) (json.RawMessage, string) {
 	var result json.RawMessage
+	var code string
 	if e.URL != "" {
-		result = e.httpRPC(ctx, q, allowed)
+		result, code = e.httpRPC(ctx, q, allowed)
 	} else {
-		result = slot.call(ctx, e, q, allowed)
+		result, code = slot.call(ctx, e, q, allowed)
 	}
-	if len(result) == 0 || len(result) > mcpLimit || slot.ctx.Err() != nil {
-		return nil, "upstream"
+	if code != "" {
+		return nil, code
+	}
+	if slot.ctx.Err() != nil {
+		return nil, "refused"
+	}
+	if len(result) > mcpLimit {
+		return nil, "too_large"
 	}
 	var value map[string]any
 	decoder := json.NewDecoder(bytes.NewReader(result))
 	decoder.UseNumber()
-	if decoder.Decode(&value) != nil || value == nil || e.hasSecret(value) {
+	if decoder.Decode(&value) != nil || value == nil {
+		return nil, "protocol"
+	}
+	if q.Method == "tools/list" {
+		tools, ok := value["tools"].([]any)
+		if !ok {
+			return nil, "protocol"
+		}
+		for _, tool := range tools {
+			item, _ := tool.(map[string]any)
+			name, _ := item["name"].(string)
+			schema, _ := item["inputSchema"].(map[string]any)
+			if name == "" || schema == nil {
+				return nil, "protocol"
+			}
+		}
+	}
+	if e.hasSecret(value) {
 		return nil, "upstream"
 	}
 	// Normalize duplicate keys and escaped strings before crossing the socket.
 	clean, err := json.Marshal(value)
-	if err != nil || len(clean) > mcpLimit {
+	if len(clean) > mcpLimit {
+		return nil, "too_large"
+	}
+	if err != nil {
 		return nil, "upstream"
 	}
 	return clean, ""

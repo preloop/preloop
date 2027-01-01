@@ -29,7 +29,17 @@ tool surface. Private calls require the owner's personal identity. Shared
 calls still require the same account. Dispatch uses a per-invocation client
 with the selected identity and current connection. Rules, grant checks,
 approvals, placeholders, read eligibility, response filters and audit execute
-in the existing pipeline. An approval pins the connection generation.
+in the existing pipeline. An approval pins the connection generation and the local settings revision.
+
+`PUT /runners/{runner_id}/mcp` requires the owner's edit permission and
+a separate proof bound to the local name, ID, runner and replacement action.
+The API returns a new opaque revision and clears the successful scan time.
+The CLI signs the revised entry and replaces it atomically. A lost response
+leaves mismatched revisions, so dispatch fails closed until an update succeeds.
+The bridge checks the revision before dispatch and on receipt. The runner
+retires the old process and rejects stale requests. Publication checks the
+revision under the server lock, so an earlier scan cannot enable a replacement.
+Only updated entries include a revision on the wire.
 
 ## Protocol version 1
 
@@ -48,7 +58,9 @@ The socket request has type `mcp_request`, a fresh `request_id` and an `mcp`
 object with `version`, `entry`, an expiry in Unix seconds and either
 `tools/list` with an optional cursor or `tools/call` with a name and arguments.
 The CLI checks the allowlist and expiry again after initialization. It originates the local MCP handshake.
-Only a result or fixed error code returns in `mcp_response`. Clients cannot
+Only a result or fixed error code returns in `mcp_response`. The bridge
+allowlists scan reasons. Unknown errors retain the generic warning.
+A tool call with an uncertain result is never retried. Clients cannot
 request launch options or a network destination. The runner refuses
 server-to-client requests. Sampling, elicitation, roots, resources and prompts
 are out of scope.

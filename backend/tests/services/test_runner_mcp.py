@@ -148,6 +148,23 @@ def test_registration_and_rotation(
     ).is_success
     db_session.refresh(server)
     assert server.runner_shared
+    previous = server.grant_revision
+    assert client.put(
+        path, json={"name": "Documents", "tool_prefix": "docs"}
+    ).is_success
+    assert client.put(url, json=body).status_code == 403
+    body["proof"] = hmac.new(
+        key.encode(), f"mcp-v1/{runner.id}/{entry}/demo/replace".encode(), "sha256"
+    ).hexdigest()
+    updated = client.put(url, json=body)
+    assert updated.is_success
+    db_session.refresh(server)
+    assert updated.json() == {"id": str(entry), "revision": str(server.runner_revision)}
+    assert server.grant_revision != previous
+    assert server.runner_shared and server.name == "Documents"
+    assert server.tool_prefix == "docs" and server.runner_local_name == "demo"
+    assert server.last_scan_at is None and server.status == "error"
+    assert client.get(path).json()["runner_local_name"] == "demo"
     runner.token_hash = hashlib.sha256(uuid4().bytes).hexdigest()
     db_session.flush()
     assert not binding(db_session, server, test_user.account_id, test_user.id)
@@ -442,3 +459,121 @@ def test_private_runner_management(
     assert {name: r.status_code for name, r in responses.items()} == dict.fromkeys(
         responses, 404
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "code",
+    [
+        "auth",
+        "refused_connection",
+        "missing",
+        "exited",
+        "timeout",
+        "protocol",
+        "too_large",
+        "synthetic-private",
+        "upstream",
+    ],
+)
+async def test_fixed_scan_diagnostics(
+    code: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only listed scan reasons may cross the socket or reach a caller."""
+    import asyncio
+    import json
+    from unittest.mock import AsyncMock
+
+    from preloop.services.runner_mcp import RunnerMCPBridge
+
+    bridge = RunnerMCPBridge(AsyncMock(), uuid4(), uuid4(), "socket", "hash")
+    future = bridge.pending["scan"] = asyncio.get_running_loop().create_future()
+    bridge.response(
+        {
+            "type": "mcp_response",
+            "request_id": "scan",
+            "error": code,
+            "detail": "synthetic-private",
+        }
+    )
+    expected = "upstream" if code == "synthetic-private" else code
+    assert future.result() == {"error": expected}
+    nc = AsyncMock()
+    nc.request.return_value = SimpleNamespace(data=json.dumps(future.result()).encode())
+    monkeypatch.setattr(
+        "preloop.services.runner_mcp._connect", AsyncMock(return_value=nc)
+    )
+    target = RunnerTarget(uuid4(), uuid4(), uuid4(), uuid4(), "Laptop", "current")
+    with pytest.raises(MCPDiscoveryUnavailableError) as failure:
+        await target.request("tools/list")
+    assert "synthetic-private" not in str(failure.value)
+    assert ("rescan" in str(failure.value).lower()) == (expected != "upstream")
+    with pytest.raises(MCPDiscoveryUnavailableError, match="may have run"):
+        await target.request("tools/call")
+
+
+@pytest.mark.asyncio
+async def test_cached_scan_and_replacement_race(
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A late listing cannot re-enable a replacement or mask its next error."""
+    from unittest.mock import AsyncMock
+
+    from preloop.services import mcp_tool_discovery, runner_mcp
+
+    key = hashlib.sha256(uuid4().bytes).hexdigest()
+    runner = crud_flow_runner.create(
+        db_session,
+        obj_in=dict(
+            account_id=test_user.account_id,
+            registered_by_user_id=test_user.id,
+            name="Laptop",
+            token_hash=key,
+        ),
+    )
+    server = crud_mcp_server.create(
+        db_session,
+        obj_in=dict(
+            name="documents",
+            account_id=test_user.account_id,
+            owner_user_id=test_user.id,
+            runner_id=runner.id,
+            runner_generation=runner_mcp.generation(key),
+            transport="runner",
+            url="",
+            last_scan_at="2026-01-01T00:00:00",
+        ),
+    )
+    client = AsyncMock()
+    pool = AsyncMock()
+    pool.get_client.return_value = client
+    monkeypatch.setattr(mcp_tool_discovery, "get_mcp_client_pool", lambda: pool)
+    for code in ("auth", "missing"):
+        client.list_tools.side_effect = MCPDiscoveryUnavailableError(
+            runner_mcp.SCAN_ADVICE[code]
+        )
+        with pytest.raises(MCPDiscoveryUnavailableError) as caught:
+            await mcp_tool_discovery.scan_mcp_server_tools(
+                server.id, db_session, user=test_user
+            )
+        assert str(caught.value) == runner_mcp.SCAN_ADVICE[code]
+        assert server.status == "active" and server.last_scan_at
+
+    async def replace_before_return() -> list[Any]:
+        """Simulate an update after the websocket reply but before publication."""
+        locked = crud_mcp_server.get(db_session, id=server.id, for_update=True)
+        assert locked
+        crud_mcp_server.replace_runner_settings(
+            db_session, locked, runner_mcp.generation(key), "documents"
+        )
+        return []
+
+    client.list_tools.side_effect = replace_before_return
+    with pytest.raises(MCPDiscoveryUnavailableError, match="settings changed"):
+        await mcp_tool_discovery.scan_mcp_server_tools(
+            server.id, db_session, user=test_user
+        )
+    db_session.refresh(server)
+    assert server.last_scan_at is None and server.status == "error"

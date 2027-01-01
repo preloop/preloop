@@ -33,7 +33,7 @@ from preloop.services.operation_classifier import CORE_ROUTES
 from preloop.services.policy_evaluator import evaluate_policy
 from preloop.services.tool_set_access import builtin_enabled_for_replay
 from preloop.tools.builtin_defs import CALL_OPERATION
-from preloop.utils.permissions import current_mutation
+from preloop.utils import permissions
 
 INVITE = CORE_ROUTES["POST", "/api/v1/invitations"][0]
 PAUSE = CORE_ROUTES["PUT", "/api/v1/flows/{flow_id}"][0]
@@ -185,7 +185,7 @@ def review(
                     is_enabled=flow.is_enabled,
                 )
             )
-        elif current_mutation.get(None) is not None:
+        elif permissions.current_mutation.get() is not None:
             # Inside the handler that applies the change. The broker has just
             # read the object again and checked it against the frozen digest.
             projection = None

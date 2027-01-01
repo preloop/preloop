@@ -47,7 +47,7 @@ import {
   consoleSessionResolving,
   type ConsoleSession,
 } from '../../console-session';
-import { runnerSetup } from '../../components/runner-server';
+import { runnerEditor, runnerSetup } from '../../components/runner-server';
 import '../../components/server-inventory';
 import '../../components/code-read-settings';
 import './connections-view';
@@ -5892,13 +5892,25 @@ export class ToolsView extends LitElement {
               this.editingMCPServer,
               'edit_mcp_servers'
             )
-              ? html`<mcp-server-form
-                  .canManageDiscovery=${this.memberAccess?.can_manage === true}
-                  .server=${this.editingMCPServer}
-                  .useApiKey=${this.editingWithKey}
-                  @server-updated=${this._handleServerUpdated}
-                  @close-modal=${this._closeServerForm}
-                ></mcp-server-form>`
+              ? this.editingMCPServer.transport === 'runner'
+                ? runnerEditor(
+                    this.editingMCPServer,
+                    this.can('manage_mcp_servers'),
+                    () => {
+                      this.editingMCPServer = null;
+                    },
+                    () => {
+                      this.editingMCPServer = null;
+                      void this.loadData();
+                    }
+                  )
+                : html`<mcp-server-form
+                    .canManageDiscovery=${this.memberAccess?.can_manage === true}
+                    .server=${this.editingMCPServer}
+                    .useApiKey=${this.editingWithKey}
+                    @server-updated=${this._handleServerUpdated}
+                    @close-modal=${this._closeServerForm}
+                  ></mcp-server-form>`
               : ''
           }
           ${

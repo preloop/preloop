@@ -1,6 +1,7 @@
 """Authenticated eligibility and human-only management of the Preloop agent."""
 
 import hmac
+import logging
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, Literal
@@ -28,8 +29,10 @@ from preloop.services import agent_holds
 from preloop.services import builtin_conversation as agent
 from preloop.services.builtin_management import release
 from preloop.services.model_gateway_budget_enforcer import pays_for_own_model
+from preloop.utils.exception_frames import exception_frames
 from preloop.utils.permissions import _check_authorizer, require_permission
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/agent", tags=["Preloop agent"])
 UNVERIFIED = "Could not verify yet. Check again."
 
@@ -379,6 +382,12 @@ def decide_agent_hold(
     except (ToolError, LookupError) as exc:
         if applied_meanwhile():
             return applied()
+        logger.warning(
+            "Agent hold %s release failed with %s at %s",
+            request_id,
+            type(exc).__name__,
+            exception_frames(exc),
+        )
         raise HTTPException(
             409, "Access or the request changed. Review it again."
         ) from exc

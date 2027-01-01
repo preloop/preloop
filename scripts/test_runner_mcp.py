@@ -128,8 +128,19 @@ def rpc(req: dict[str, Any]) -> dict[str, Any]:
 class LocalHandler(BaseHTTPRequestHandler):
     """Serve Streamable HTTP over a test-only loopback socket."""
 
+    rejected: str | None = None
+
+    def log_message(self, format: str, *args: Any) -> None:
+        """Keep local request paths out of test output."""
+
     def do_POST(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler API
         """Respond to a POST with an MCP message or notification acknowledgement."""
+        if self.rejected:
+            self.send_response(401)
+            self.send_header("X-Private", self.rejected)
+            self.end_headers()
+            self.wfile.write(self.rejected.encode())
+            return
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         if request["method"] == "tools/call":
             value = request["params"]["arguments"]["text"]
@@ -344,6 +355,12 @@ def main(directory: Path, stack: ExitStack) -> None:
         assert proc.wait(8) == 0
 
     proc = connect(workers[0])
+    LocalHandler.rejected = secret
+    try:
+        assert not asyncio.run(scan_mcp_server_tools(servers[1].id, db, user=owner))
+        assert "--ask-token" in (servers[1].last_error or "")
+    finally:
+        LocalHandler.rejected = None
     for s in servers:
         tools = asyncio.run(scan_mcp_server_tools(s.id, db, user=owner))
         assert [t.name for t in tools] == ["echo"], s.last_error
@@ -469,10 +486,39 @@ def main(directory: Path, stack: ExitStack) -> None:
                 request_id, channel="console"
             )
 
+    # A new endpoint on the very same socket invalidates a held approval,
+    # including after a successful scan with the same tool names.
     with ThreadPoolExecutor(1) as pool:
         held = pool.submit(invoke, "loop_echo", "held")
         wait_for(lambda: pending() or held.done())
-        assert pending(), held.result()[:300]
+        request_id = pending()[0].id
+        server = crud_mcp_server.get(db, id=servers[1].id, for_update=True)
+        assert server
+        revision = crud_mcp_server.replace_runner_settings(
+            db, server, generation(key), "loop"
+        )
+        allowlist = directory / "runner.json.mcp"
+        saved = json.loads(allowlist.read_text())
+        entry = saved[str(server.id)]
+        entry["url"] += "/updated"
+        entry["revision"] = str(revision)
+        entry["proof"] = hmac.new(
+            key.encode(),
+            f"mcp-v1/{runner.id}/{server.id}/loop/{revision}".encode(),
+            "sha256",
+        ).hexdigest()
+        allowlist.write_text(json.dumps(saved))
+        assert "received-demo" not in invoke("loop_echo")
+        assert asyncio.run(scan_mcp_server_tools(server.id, db, user=owner))
+        asyncio.run(approve(request_id))
+        assert "received-held" not in held.result()
+        assert "received-blocked" not in invoke("loop_echo", "blocked")
+        assert calls == ["demo", "shared"]
+
+    with ThreadPoolExecutor(1) as pool:
+        held = pool.submit(invoke, "loop_echo", "held")
+        wait_for(lambda: pending()[0].id != request_id or held.done())
+        assert pending()[0].id != request_id
         request = pending()[0]
         disconnect(proc)
         asyncio.run(approve(request.id))

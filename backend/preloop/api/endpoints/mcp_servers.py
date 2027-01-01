@@ -136,6 +136,7 @@ from preloop.services.mcp_tool_collisions import (
 )
 from preloop.utils.audit import log_config_change
 from preloop.services import runner_mcp
+from preloop.services.mcp_client_pool import MCPDiscoveryUnavailableError
 from preloop.utils.mcp_oauth_privacy import install_mcp_oauth_privacy
 from preloop.services.member_scope import ensure_rules_preserved
 from preloop.utils.permissions import (
@@ -2226,6 +2227,8 @@ async def scan_mcp_server(
 
     except HTTPException:
         raise
+    except MCPDiscoveryUnavailableError as error:
+        raise HTTPException(502, detail=str(error)) from None
     except RestApiError as error:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,

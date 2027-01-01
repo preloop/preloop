@@ -421,6 +421,7 @@ class MCPServerResponse(MCPServerBase):
     grant_revision: UUID | None = None
     owner_user_id: UUID | None = None
     runner_id: UUID | None = None
+    runner_local_name: str | None = None
     runner_name: str | None = None
     runner_owner: bool | None = None
     runner_online: bool | None = None

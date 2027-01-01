@@ -1,3 +1,4 @@
+import { runnerScanMessage } from './runner-server';
 import { pageCrumb } from './page-crumb';
 import { css, html, LitElement, nothing, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
@@ -456,8 +457,12 @@ export class ConnectionSetupPage extends LitElement {
     try {
       await scanMCPServer(id);
       result = 'Scan finished.';
-    } catch {
-      result = 'Scan failed. Check the connection and try again.';
+    } catch (error) {
+      result =
+        runnerScanMessage(
+          this.servers.find((s) => s.id === id)?.transport,
+          error
+        ) ?? 'Scan failed. Check the connection and try again.';
     }
     if (
       session !== this.session ||
