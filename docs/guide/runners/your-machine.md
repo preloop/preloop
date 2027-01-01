@@ -21,7 +21,8 @@ on this machine. The default answer is no. If you answer yes:
   for inbound connections.
 - It registers as the machine hostname with the labels `personal`,
   `os:<os>` and `arch:<arch>`.
-- It can run flow executions on this machine (see
+- It connects [local MCP servers](../tools/runner-mcp.md) and models.
+  It can also run flows (see
   [Flows on your machine](#flows-on-your-machine)).
 - It reports which agent harnesses are installed (see
   [Inventory](#inventory-what-is-reported-and-what-is-not)).
@@ -34,7 +35,7 @@ stored as the runner's flow execution consent:
 |---|---|
 | `ask_me` (default) | Each flow execution that would run here first sends you an approval request. It runs only after you approve. |
 | `always` | Flows that may use this runner run without asking. |
-| `never` | This runner takes no flows. Remote sessions are unaffected. |
+| `never` | This runner takes no flows. Local MCP servers, models and remote sessions are unaffected. |
 
 With `ask_me`, you can also allow one flow on this runner for good: when you
 approve the request in the console, tick **Always allow <flow> on <runner>

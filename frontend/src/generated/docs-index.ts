@@ -813,7 +813,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       '4. Agent Receives Result',
       'State Transitions',
       'What a decision does next',
-      'The five actions',
+      'Continuation actions',
       'See and choose what happens',
       'The receipt',
       'A late approval allows one call',
@@ -1012,8 +1012,10 @@ export const DOCS_PAGES: readonly DocsPage[] = [
     url: 'https://docs.preloop.ai/guide/tools/runner-mcp/',
     headings: [
       'Choose a server',
+      'Connect Beeper Desktop or Spark',
       'Scan and choose who can call',
       'When the computer sleeps',
+      'Change a connection',
       'Stop sharing',
     ],
     excerpt:

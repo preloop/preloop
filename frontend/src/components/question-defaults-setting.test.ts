@@ -110,6 +110,16 @@ describe('question defaults', () => {
     expect(saves().map(({ body }) => body)).to.deep.equal([{ [NAME]: true }]);
   });
 
+  it('saves only the account wake switch', async () => {
+    const { el } = await setting();
+    const wake = el.shadowRoot!.querySelector<HTMLInputElement>('[data-wake]')!;
+    expect(wake.checked).to.equal(true);
+    wake.checked = false;
+    wake.dispatchEvent(new Event('sl-change'));
+    await waitUntil(() => saves().length === 1);
+    expect(saves()[0].body).to.deep.equal({ wake_after_approval: false });
+  });
+
   it('goes back when the server refuses', async () => {
     refuse = true;
     const { el, field } = await setting();
@@ -145,7 +155,11 @@ describe('question defaults', () => {
       expect(select.value).to.equal(shown);
       expect(
         !!el.shadowRoot!.querySelector('question-defaults-setting')
-      ).to.equal(shown === 'account');
+      ).to.equal(true);
+      const wake = el.shadowRoot!.querySelector('sl-switch[data-wake]');
+      expect(wake.checked).to.equal(true);
+      wake.checked = false;
+      wake.dispatchEvent(new Event('sl-change'));
       select.value = next;
       select.dispatchEvent(new Event('sl-change'));
       await el.updateComplete;
@@ -153,6 +167,7 @@ describe('question defaults', () => {
       const call = calls.find(
         ({ url, method }) => method === 'PUT' && url.includes('route-1')
       );
+      expect(call!.body.wake_after_approval).to.equal(false);
       expect(call!.body[NAME]).to.equal(sent);
       expect(call!.body.timeout_decision).to.equal('decline');
     });

@@ -3,7 +3,7 @@ import { visibleLine } from './visible-text';
 
 /** What a decision does next, in the order the server tries them. */
 export type ContinuationAction =
-  'reply' | 'prompt_parent' | 'resume' | 'start' | 'hold';
+  'reply' | 'prompt' | 'prompt_parent' | 'resume' | 'start' | 'hold';
 
 /** One other way of continuing that the item offers. */
 export interface ContinuationAlternative {
@@ -50,6 +50,7 @@ export interface Way extends ContinuationAlternative {
 
 const ACTIONS: readonly string[] = [
   'reply',
+  'prompt',
   'prompt_parent',
   'resume',
   'start',
@@ -182,6 +183,8 @@ export function wayLabel(way: Way): string {
   if (way.recordOnly) return 'Record only';
   const name = way.name ? visibleLine(way.name) : '';
   switch (way.action) {
+    case 'prompt':
+      return name ? `Wake ${name}` : 'Wake the asking session';
     case 'reply':
       return name ? `Reply to ${name}` : 'Reply to the session that asked';
     case 'prompt_parent':
@@ -220,6 +223,8 @@ export function effectLabel(
         ? 'Record approval'
         : 'Record denial';
   switch (way.action) {
+    case 'prompt':
+      return `${verb} and wake`;
     case 'reply':
       return plain;
     case 'prompt_parent':
@@ -283,6 +288,8 @@ export function planSummary(
   what: 'decision' | 'answer'
 ): string {
   switch (plan.action) {
+    case 'prompt':
+      return `Your ${what} wakes ${who(plan.name, plan.host, 'the asking session')}`;
     case 'reply':
       return '';
     case 'prompt_parent':
@@ -300,6 +307,7 @@ const TRIED: Record<string, string> = {
   resume: 'resume',
   start: 'start a new session',
   reply: 'reach the session',
+  prompt: 'wake the session',
   prompt_parent: 'reach the session that started it',
 };
 
@@ -329,6 +337,19 @@ export function receiptLine(receipt: ContinuationReceipt): string {
   const until = untilWords(receipt.until);
   let did: string;
   switch (action) {
+    case 'prompt':
+      did =
+        state === 'queued'
+          ? 'Prompt queued for the asking session'
+          : 'The session was told';
+      break;
+    case 'reply':
+      if (reason && !receipt.command_id) return reason;
+      did =
+        state === 'queued'
+          ? `Queued for ${target || 'the session'}`
+          : `Sent to ${target || 'the session'}`;
+      break;
     case 'resume':
       did =
         state === 'queued'

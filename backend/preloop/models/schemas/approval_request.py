@@ -371,7 +371,9 @@ def approval_question_context(
 
 
 #: What a decision can do next (services/continuation).
-ContinuationAction = Literal["reply", "prompt_parent", "resume", "start", "hold"]
+ContinuationAction = Literal[
+    "reply", "prompt", "prompt_parent", "resume", "start", "hold"
+]
 
 
 class IfDecidedAlternative(BaseModel):

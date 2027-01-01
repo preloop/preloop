@@ -441,7 +441,9 @@ async def decide(
     receipt_id = UUID(row.payload["receipt_id"])
     crud_chat.transition(db, row, "acting")
     try:
-        await ChatBroker(db, connection, row.external_user_id, app).request(
+        broker = ChatBroker(db, connection, row.external_user_id, app)
+        broker.approval_button = (request_id, actor.id)
+        await broker.request(
             "POST",
             f"/api/v1/approval-requests/{request_id}/decide",
             "decide_approvals",

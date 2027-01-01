@@ -4,7 +4,7 @@ The first refresh of a sign-in writes its row, including for refresh tokens
 issued before this revision. Nothing is backfilled.
 
 Revision ID: 20270323_console_session
-Revises: 20270322_velocity
+Revises: 20270323_runner_settings
 """
 
 from typing import Sequence, Union
@@ -14,7 +14,7 @@ from alembic import op
 from sqlalchemy.dialects.postgresql import UUID
 
 revision: str = "20270323_console_session"
-down_revision: Union[str, None] = "20270322_velocity"
+down_revision: Union[str, None] = "20270323_runner_settings"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

@@ -75,6 +75,18 @@ describe('Shared discovery sign-in for a server owner', () => {
     sinon.stub(window, 'fetch').callsFake(async (input, init) => {
       const url = new URL(String(input), location.origin);
       const path = url.pathname.replace(/^\/api\/v1/, '');
+      if (
+        row.transport === 'runner' &&
+        path === '/mcp-servers/documents/scan' &&
+        init?.method === 'POST'
+      )
+        return Response.json(
+          {
+            detail:
+              'Cannot list tools on Laptop. Sign in to the local app or set an access token with --ask-token, then rescan.',
+          },
+          { status: 502 }
+        );
       if ((init?.method ?? 'GET') !== 'GET') {
         unexpected = true;
         throw new Error('Unexpected write');
@@ -128,6 +140,26 @@ describe('Shared discovery sign-in for a server owner', () => {
     );
     return page;
   }
+
+  it('keeps the local diagnostic when checking a cached inventory again', async () => {
+    session.permissions = [...views, 'manage_mcp_servers'];
+    row = {
+      ...summary,
+      transport: 'runner',
+      runner_owner: true,
+      runner_name: 'Laptop',
+      unreachable: true,
+      sign_in_issue: null,
+      status: 'active',
+      auth_type: 'none',
+      tools: 1,
+    };
+    const page = await detail();
+    const root = page.shadowRoot!;
+    root.querySelector<HTMLElement>('[data-unreachable] sl-button')!.click();
+    await waitUntil(() => !!root.textContent?.includes('--ask-token'));
+    expect(root.textContent).to.contain('Sign in to the local app');
+  });
 
   it('links the failed server to setup without offering server changes', async () => {
     const page = await detail();

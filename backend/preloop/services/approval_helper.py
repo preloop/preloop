@@ -29,7 +29,7 @@ from preloop.services.approval_polling import (
     polling_fields,
     wait_tick,
 )
-from preloop.services.approval_attribution import CallerAttribution, call_digest
+from preloop.services.approval_attribution import CallerAttribution
 from preloop.services.approval_outcome import (
     ApprovalOutcome,
     PendingApproval,
@@ -147,62 +147,6 @@ async def _flow_for_execution(
     except ValueError:
         return None
     return await flow_for_window(db, execution, uuid.UUID(str(account_id)))
-
-
-#: How long after its permission hook a call is still matched to that hook. The
-#: hook answers and the client calls at once, so this only covers slow clients.
-HOOKED_CALL_WINDOW = timedelta(seconds=60)
-
-
-async def _hooked_call_session(
-    db: AsyncSession,
-    *,
-    account_id: str,
-    managed_agent_id: uuid.UUID,
-    tool_name: str,
-    arguments: Any,
-    justification: Optional[str],
-) -> Optional[uuid.UUID]:
-    """Find the session of a call whose credential names only the agent.
-
-    The agent's permission hook reported the same call, with its session, just
-    before. Attribution also selects "allow for this session" grants, so an
-    uncertain match leaves the request without a session.
-
-    Args:
-        db: Session of the approval being created.
-        account_id: Account that owns the agent.
-        managed_agent_id: Authenticated agent that made the call.
-        tool_name: Tool name as Preloop serves it.
-        arguments: Call arguments without the justification.
-        justification: Justification that was taken out of the arguments.
-
-    Returns:
-        The one session that reported this call, otherwise None.
-    """
-    from preloop.models.crud import crud_runtime_session_activity
-    from preloop.services.builtin_tool_optimizer import expand_tool_name_match_keys
-
-    if not isinstance(arguments, dict):
-        return None
-    sent = [arguments]
-    if justification:
-        sent.append({**arguments, "justification": justification})
-    try:
-        async with db.begin_nested():
-            return await db.run_sync(
-                lambda sync_db: crud_runtime_session_activity.session_of_hooked_call(
-                    sync_db,
-                    account_id=account_id,
-                    managed_agent_id=managed_agent_id,
-                    tool_names=sorted(expand_tool_name_match_keys(tool_name)),
-                    call_digests=[call_digest(account_id, value) for value in sent],
-                    since=datetime.now(timezone.utc) - HOOKED_CALL_WINDOW,
-                )
-            )
-    except Exception as error:
-        logger.warning("Session lookup for approval failed: %s", type(error).__name__)
-        return None
 
 
 async def _park_execution(
@@ -1048,12 +992,15 @@ async def require_approval(
                 and caller.managed_agent_id is not None
                 and caller.execution_id is None
             ):
+                from preloop.services.mcp_approval_session import asking_session
+
                 caller = replace(
                     caller,
-                    runtime_session_id=await _hooked_call_session(
+                    runtime_session_id=await asking_session(
                         db,
                         account_id=account_id,
                         managed_agent_id=caller.managed_agent_id,
+                        ctx=ctx,
                         tool_name=tool_name,
                         arguments=arguments,
                         justification=justification,
@@ -1596,6 +1543,11 @@ async def require_approval(
                         expires_at=approval_request_expires_at,
                         fallback_seconds=workflow_timeout_seconds,
                         open_question=question_outlives,
+                        managed=bool(
+                            caller.managed_agent_id
+                            and caller.runtime_session_id
+                            and not caller.execution_id
+                        ),
                     )
 
                     from preloop.services.ask_user_inband import (

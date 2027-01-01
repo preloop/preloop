@@ -1103,6 +1103,7 @@ def get_current_user(
                 request.state.impersonated_by = token_data.claims["impersonated_by"]
             if channel_action:
                 request.state.paired_channel_action = True
+                request.state.approval_button = token_data.claims.get("approval_button")
                 request.state.channel_provider = token_data.claims.get(
                     "channel_provider"
                 )

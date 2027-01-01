@@ -304,6 +304,7 @@ class ApprovalWorkflowDefinition(RouteFields):
     timeout_decision: Literal["decline", "approve"] = Field(
         "decline", description="Decision when the approval window closes unanswered"
     )
+    wake_after_approval: bool = Field(default=True, strict=True)
     question_defaults_on_timeout: Optional[bool] = Field(
         None,
         description="Let an unanswered ask_user question end with its default option",
