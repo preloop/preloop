@@ -635,7 +635,7 @@ def test_helper_and_upload_uncertainty(body: str) -> None:
     )
 
 
-@pytest.mark.parametrize("quote", ["'", "`"])
+@pytest.mark.parametrize("quote", ["'", '"', "`"])
 def test_large_multipart_upload(quote: str) -> None:
     """Read past a large string and inspect the whole multipart construction."""
     from preloop.services.code_call_inspection import code_binding
@@ -730,4 +730,23 @@ def test_forwarded_optional_query_and_blob_body() -> None:
         PROFILE,
     )
     assert result["complete"], result
+    assert [r["method"] for r in result["requests"]] == ["GET", "PUT"]
+
+
+@pytest.mark.parametrize(
+    "literal",
+    [
+        "`PAD${client.put('/nested')}`",
+        "'PAD\\'still inside' + client.put('/nested')",
+        '"PAD" + client.put("/nested")',
+        "`PAD\n${client.put('/nested')}`",
+    ],
+)
+def test_large_literal_boundaries_preserve_writes(literal: str) -> None:
+    """No bulk scan may skip interpolations, escaped quotes or adjacent calls."""
+    from preloop.services.code_call_inspection import code_binding
+
+    source = "client.get('/first'); const text = " + literal.replace("PAD", "x" * 4096)
+    result = code_binding(source, PROFILE)
+    assert result["writes"] and not result["read_only"]
     assert [r["method"] for r in result["requests"]] == ["GET", "PUT"]

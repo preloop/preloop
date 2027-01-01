@@ -10,7 +10,8 @@ from urllib.parse import urlsplit
 
 from esprima.error_handler import Error
 from esprima.parser import Parser
-from esprima.scanner import Scanner
+from esprima.scanner import RawToken, Scanner
+from esprima.token import Token
 
 MAX_SOURCE = 256 * 1024
 MAX_STEPS = 4096
@@ -189,6 +190,34 @@ class BoundedScanner(Scanner):
         super().__init__(source, handler)
         self.budget = budget
         self.remaining = 256
+
+    def lex(self) -> Any:
+        """Slice plain payloads in bulk. Leave all JS escapes and substitutions to Esprima."""
+        start = self.index
+        quote = self.source[start]
+        if self.length - start > MAX_PATH and quote in ("'", '"', "`"):
+            end = self.source.find(quote, start + 1)
+            if end - start > MAX_PATH:
+                value = self.source[start + 1 : end]
+                template = quote == "`"
+                if not any(
+                    c in value for c in ("\\", "\n", "\r", "\u2028", "\u2029")
+                ) and (not template or "${" not in value):
+                    self.budget.check()
+                    self.index = end + 1
+                    return RawToken(
+                        type=Token.Template if template else Token.StringLiteral,
+                        value=value,
+                        cooked=value if template else None,
+                        head=template,
+                        tail=template,
+                        octal=False,
+                        lineNumber=self.lineNumber,
+                        lineStart=self.lineStart,
+                        start=start,
+                        end=self.index,
+                    )
+        return super().lex()
 
     def scanUnicodeCodePointEscape(self) -> str:  # noqa: N802
         # Esprima accumulates an unbounded integer before checking 0x10ffff.
