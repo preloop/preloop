@@ -13,6 +13,7 @@ from collections.abc import Collection
 from fastapi import HTTPException, WebSocket, WebSocketDisconnect
 from nats.aio.client import Client
 from nats.aio.msg import Msg
+from nats.errors import Error as NATSError
 from sqlalchemy.exc import (
     IntegrityError,
     OperationalError,
@@ -388,12 +389,39 @@ class _Pending:
     stream: SessionStreamFilter | None
 
 
+class _AccountInterest:
+    """Coordinate socket registration with the single NATS subscription owner."""
+
+    def __init__(self) -> None:
+        self.changed = asyncio.Event()
+        self.ready = asyncio.Event()
+        self.joining = 0
+
+    async def activate(self) -> None:
+        """Wait for subscription before making the first socket routable."""
+        if self.ready.is_set():
+            return
+        self.joining += 1
+        self.changed.set()
+        try:
+            # Keep unrelated WebSocket features available during broker outages.
+            async with asyncio.timeout(2):
+                await self.ready.wait()
+        except TimeoutError:
+            pass
+        finally:
+            # Recheck demand if a handshake was cancelled during subscribe.
+            self.joining -= 1
+            self.changed.set()
+
+
 class WebSocketManager:
     """
     Manages WebSocket connections for real-time updates with account-based filtering.
     """
 
     def __init__(self) -> None:
+        self._account_interest: _AccountInterest | None = None
         self.active_connections: Dict[str, WebSocket] = {}
         self.connection_accounts: Dict[str, str] = {}  # connection_id -> account_id
         self.approval_visibility: Dict[str, bool] = {}
@@ -543,6 +571,8 @@ class WebSocketManager:
         Returns:
             connection_id: Unique identifier for this connection
         """
+        if self._account_interest is not None:
+            await self._account_interest.activate()
         connection_id = str(uuid.uuid4())
         self.active_connections[connection_id] = websocket
         self.connection_accounts[connection_id] = account_id
@@ -659,6 +689,8 @@ class WebSocketManager:
 
         if connection_id in self.connection_accounts:
             del self.connection_accounts[connection_id]
+            if not self.connection_accounts and self._account_interest is not None:
+                self._account_interest.changed.set()
         self.approval_visibility.pop(connection_id, None)
         self.approval_recipients.pop(connection_id, None)
         self.presence_visibility.pop(connection_id, None)
@@ -765,7 +797,7 @@ class WebSocketManager:
                 logger.debug("No active realtime connections")
             return
         msg_type = data.get("type", "unknown")
-        # Every replica hears every account. Freeze only local listeners
+        # Interested replicas hear every account. Freeze only local listeners
         # before the first await so an unrelated connection cannot trigger
         # event-history queries, or a late subscription join this broadcast.
         if any(
@@ -1057,6 +1089,9 @@ async def nats_consumer(manager: "WebSocketManager"):
         await manager.recheck_user_connections(targets)
 
     subscriptions = []
+    interest = _AccountInterest()
+    account_subscription = None
+    manager._account_interest = interest
     log_worker_task = asyncio.create_task(_log_writer_worker())
     try:
         # Every process broadcasts locally. A queue group assigns each log to
@@ -1064,7 +1099,6 @@ async def nats_consumer(manager: "WebSocketManager"):
         for subject, queue_group, handler in (
             ("flow-updates.*", "", message_handler),
             ("flow-updates.*", "log-persisters", persistence_handler),
-            ("account-updates.*", "", message_handler),
             ("approval-updates", "", message_handler),
             ("admin.activity", "", message_handler),
             ("auth.revoked", "", revocation_handler),
@@ -1073,11 +1107,36 @@ async def nats_consumer(manager: "WebSocketManager"):
                 await nats_client.subscribe(subject, queue=queue_group, cb=handler)
             )
             logger.info("Subscribed to NATS subject %s queue=%s", subject, queue_group)
+        # Core NATS allocates a pending queue before calling message_handler.
+        # Withdraw only the live account feed when no local socket can use it.
+        # One owner serializes reconnects with an in-flight unsubscribe.
         while True:
-            await asyncio.sleep(1)
+            interest.changed.clear()
+            try:
+                if manager.connection_accounts or interest.joining:
+                    if account_subscription is None:
+                        account_subscription = await nats_client.subscribe(
+                            "account-updates.*", queue="", cb=message_handler
+                        )
+                        interest.ready.set()
+                elif account_subscription is not None:
+                    interest.ready.clear()
+                    retiring, account_subscription = account_subscription, None
+                    await retiring.unsubscribe()
+            except (NATSError, OSError) as exc:
+                # A transient account feed failure must never tear down the
+                # log persister or revocation subscriptions.
+                logger.warning("Account feed transition failed: %s", type(exc).__name__)
+                await asyncio.sleep(1)
+                continue
+            await interest.changed.wait()
     except Exception as exc:
         logger.error("NATS consumer failed: %s", type(exc).__name__)
     finally:
+        manager._account_interest = None
+        interest.ready.set()
+        if account_subscription is not None:
+            subscriptions.append(account_subscription)
         # Stop accepting messages before draining already accepted logs.
         for subscription in subscriptions:
             if subscription is not None:

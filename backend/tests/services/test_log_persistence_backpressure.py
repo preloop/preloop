@@ -330,6 +330,7 @@ async def test_blocked_persister_does_not_stall_other_nats_subscriptions(
 
     monkeypatch.setattr(logs, "persist_execution_log", observe_persistence)
     manager = logs.WebSocketManager()
+    await manager.connect_with_account(AsyncMock(), "account")
     monkeypatch.setattr(manager, "broadcast_json", AsyncMock())
     consumer = asyncio.create_task(logs.nats_consumer(manager))
 
@@ -347,7 +348,7 @@ async def test_blocked_persister_does_not_stall_other_nats_subscriptions(
 
     try:
         async with asyncio.timeout(2):
-            while len(subscriptions) < 5:
+            while ("account-updates.*", "") not in subscriptions:
                 await asyncio.sleep(0)
         persister = subscriptions[("flow-updates.*", "log-persisters")]
         await dispatch(persister, "agent_log_line")
@@ -408,3 +409,109 @@ async def test_blocked_persister_does_not_stall_other_nats_subscriptions(
             return_exceptions=True,
         )
         logs._log_writers.pop(asyncio.get_running_loop(), None)
+
+
+@pytest.mark.asyncio
+async def test_idle_replica_withdraws_only_account_interest(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A replica without account sockets must not buffer account updates."""
+    client = Client()
+    client._status = Client.CONNECTED
+    client._error_cb = AsyncMock()
+    monkeypatch.setattr(client, "_send_subscribe", AsyncMock())
+    monkeypatch.setattr(client, "_send_unsubscribe", AsyncMock())
+    monkeypatch.setattr(
+        logs, "get_task_publisher", AsyncMock(return_value=SimpleNamespace(nc=client))
+    )
+    manager = logs.WebSocketManager()
+    consumer = asyncio.create_task(logs.nats_consumer(manager))
+
+    def interests() -> list[tuple[str, str]]:
+        return [(sub.subject, sub.queue) for sub in client._subs.values()]
+
+    account = ("account-updates.*", "")
+    try:
+        async with asyncio.timeout(3):
+            while ("auth.revoked", "") not in interests():
+                await asyncio.sleep(0)
+            assert account not in interests()
+            fixed = interests()
+            assert ("flow-updates.*", "log-persisters") in fixed
+            first, second = await asyncio.gather(
+                manager.connect_with_account(AsyncMock(), "first"),
+                manager.connect_with_account(AsyncMock(), "second"),
+            )
+            assert interests().count(account) == 1
+            manager.disconnect(first)
+            await asyncio.sleep(0)
+            assert interests().count(account) == 1
+            manager.disconnect(second)
+            while account in interests():
+                await asyncio.sleep(0)
+            assert interests() == fixed
+            await manager.connect_with_account(AsyncMock(), "third")
+            assert interests().count(account) == 1
+    finally:
+        consumer.cancel()
+        await asyncio.gather(consumer, return_exceptions=True)
+    assert not client._subs
+
+
+@pytest.mark.asyncio
+async def test_account_handshake_cancellation_and_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A cancelled first connection must not leak interest or stop log writes."""
+    manager = logs.WebSocketManager()
+    started = asyncio.Event()
+    release = asyncio.Event()
+    retired = asyncio.Event()
+    fixed = AsyncMock()
+    first = AsyncMock()
+    first.unsubscribe.side_effect = retired.set
+    replacement = AsyncMock()
+    attempts = 0
+
+    async def subscribe(
+        subject: str, *, queue: str, cb: Callable[[Msg], Awaitable[None]]
+    ) -> AsyncMock:
+        nonlocal attempts
+        if subject != "account-updates.*":
+            return fixed
+        attempts += 1
+        if attempts == 1:
+            started.set()
+            await release.wait()
+            return first
+        if attempts == 2:
+            raise OSError("transient subscription failure")
+        return replacement
+
+    bus = SimpleNamespace(is_connected=True, subscribe=subscribe)
+    monkeypatch.setattr(
+        logs, "get_task_publisher", AsyncMock(return_value=SimpleNamespace(nc=bus))
+    )
+    consumer = asyncio.create_task(logs.nats_consumer(manager))
+    try:
+        async with asyncio.timeout(5):
+            while manager._account_interest is None:
+                await asyncio.sleep(0)
+            joining = asyncio.create_task(
+                manager.connect_with_account(AsyncMock(), "cancelled")
+            )
+            await started.wait()
+            joining.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await joining
+            release.set()
+            await retired.wait()
+            assert not manager.active_connections
+            await manager.connect_with_account(AsyncMock(), "retry")
+            assert attempts == 3
+            fixed.unsubscribe.assert_not_awaited()
+            replacement.unsubscribe.assert_not_awaited()
+    finally:
+        consumer.cancel()
+        await asyncio.gather(consumer, return_exceptions=True)
+    replacement.unsubscribe.assert_awaited_once()

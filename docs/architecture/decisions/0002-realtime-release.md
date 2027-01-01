@@ -17,8 +17,10 @@ tenant-scoped Python interface that uses the caller's database transaction.
 The deployment already separates the API, gateway, sync workers and chat
 worker. They use the same backend image. Start with the existing roles when
 a workload needs more capacity. Check the database connection budget and
-broadcast fan-out first. Each additional API replica receives another copy
-of live account events, even when it has no local listeners.
+broadcast fan-out first. Each API replica subscribes to `account-updates.*`
+when its first account socket connects and withdraws that subscription
+after its last account socket disconnects. While active, a replica receives
+events for all accounts and filters them locally.
 
 ## Ownership and failure behavior
 
