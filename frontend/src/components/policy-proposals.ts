@@ -110,6 +110,12 @@ export interface ProposalMatches {
 }
 
 /** Policy reviews never participate in tool-call bulk actions. */
+function comparison(before: string, after: string): string {
+  if (before === 'Allowed by default' && after.startsWith('Ask '))
+    return 'Currently allowed by default → will ask ' + after.slice(4);
+  return before + ' → ' + after;
+}
+
 @customElement('policy-proposals')
 export class PolicyProposals extends LitElement {
   /** The attention inbox supplies one review and owns its refresh cycle. */
@@ -1064,7 +1070,7 @@ export class PolicyProposals extends LitElement {
           (group) =>
             html`<div class="comparison">
               <strong
-                >${group.server} · ${group.before} → ${group.after} ·
+                >${group.server} · ${comparison(group.before, group.after)} ·
                 ${group.tools.length}</strong
               >
               ${group.tools.slice(0, 3).join(', ')}${group.tools.length > 3 ? ' …' : ''}
@@ -1078,7 +1084,7 @@ export class PolicyProposals extends LitElement {
                 row.current_effect?.groups.map(
                   (g) =>
                     html`<p>
-                      ${g.server} · ${g.before} → ${g.after} ·
+                      ${g.server} · ${comparison(g.before, g.after)} ·
                       ${g.tools.join(', ')}
                     </p>`
                 ) ??
