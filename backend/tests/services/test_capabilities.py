@@ -53,6 +53,12 @@ def test_every_shipped_item_has_one_home() -> None:
     assert problems(shipped.catalogue(), _shipped()) == []
 
 
+def test_member_server_routes_belong_to_mcp_servers() -> None:
+    """Keep the member inventory and private server routes under MCP servers."""
+    for path in ("/api/v1/mcp-server-view", "/api/v1/private-mcp-servers"):
+        assert shipped.by_area()[shipped.area(path)] == "mcp-servers"
+
+
 def test_mcp_execution_routes_belong_to_mcp_servers() -> None:
     """Group Code Mode availability, receipts and cancellations with MCP tools."""
     paths = [
