@@ -40,6 +40,7 @@ from preloop.services.litellm_routing import (
     is_openrouter_model,
     model_api_base,
 )
+from preloop.services.outbound import sdk_client_options
 from preloop.services.secret_service import get_secret_service
 
 logger = logging.getLogger(__name__)
@@ -452,7 +453,7 @@ def build_aux_openai_client(
         _apply_openai_client_limits(
             client_kwargs, timeout=timeout, max_retries=max_retries
         )
-        return openai_module.AzureOpenAI(**client_kwargs)
+        return openai_module.AzureOpenAI(**client_kwargs, **sdk_client_options())
 
     api_key = creds.get("api_key") or static_key_fallback
     if require_api_key and not creds.get("api_key") and static_key_fallback:
@@ -468,7 +469,7 @@ def build_aux_openai_client(
     if include_api_base:
         client_kwargs["base_url"] = creds.get("api_base")
     _apply_openai_client_limits(client_kwargs, timeout=timeout, max_retries=max_retries)
-    return openai_module.OpenAI(**client_kwargs)
+    return openai_module.OpenAI(**client_kwargs, **sdk_client_options())
 
 
 def _apply_openai_client_limits(

@@ -59,8 +59,10 @@ The connection test must finish within 8 seconds (3 seconds to connect, 5
 seconds per read). An instance that answers more slowly fails the test with
 "did not respond"; check the URL and the network path from the API. A private
 instance URL works unless the operator set `TRACKER_BLOCK_PRIVATE_TARGETS`
-(Helm `trackers.blockPrivateTargets`), which multi-tenant instances use to
-refuse private and cluster-internal addresses. Link-local and cloud metadata
+(Helm `trackers.blockPrivateTargets`) or the wider
+[outbound block](../operations/outbound-addresses.md), which multi-tenant instances use to
+refuse private and cluster-internal addresses. The outbound block also applies to
+trackers that are already saved. Link-local and cloud metadata
 addresses are always refused.
 
 Preloop's general URL classifier recognizes GitLab.com and hostnames with a

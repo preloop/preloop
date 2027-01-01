@@ -45,6 +45,10 @@ While it is on:
   focus to **Sign in with passkey**. A wrong password still gets the ordinary
   error.
 - You cannot remove your last passkey.
+- SSO counts when it is this account's own or that of an account above it.
+  After you sign in with the SSO of another account, switching to this one
+  answers "This account signs in with a passkey". Sign in here with your
+  passkey instead. Sessions that were already open continue.
 - A password reset still changes your password, but does not sign you in and
   does not turn the setting off.
 - API keys and runner tokens keep working. The CLI signs in through the

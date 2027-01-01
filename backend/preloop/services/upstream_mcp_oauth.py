@@ -23,6 +23,13 @@ from urllib.request import parse_http_list
 
 import httpx
 
+from preloop.services.event_webhooks.targets import (
+    blocked_reason_for_address,
+    is_internal_host_name,
+    outbound_targets_guarded,
+    resolver_name,
+)
+
 
 _DECODED_BODY_HEADERS = ("content-encoding", "content-length", "transfer-encoding")
 
@@ -185,14 +192,28 @@ class OAuthHTTP:
             ):
                 raise ValueError
             port = parsed.port or (443 if parsed.scheme == "https" else 80)
-            answers = await self.resolver(parsed.hostname, port)
             networks = [
                 ipaddress.ip_network(part.strip())
                 for part in os.getenv("MCP_OAUTH_ALLOWED_CIDRS", "").split(",")
                 if part.strip()
             ]
+            guarded = outbound_targets_guarded()
+            if guarded and not networks and is_internal_host_name(parsed.hostname):
+                # Before the lookup, so the answer does not tell which names exist.
+                raise OAuthPrivateAddressError(
+                    "OAuth URL is invalid or targets a blocked network."
+                )
+            answers = await self.resolver(
+                resolver_name(parsed.hostname, networks), port
+            )
             if not answers:
                 raise ValueError
+            if guarded and any(
+                blocked_reason_for_address(answer, networks) for answer in answers
+            ):
+                raise OAuthPrivateAddressError(
+                    "OAuth URL is invalid or targets a blocked network."
+                )
             private = False
             for answer in answers:
                 address = ipaddress.ip_address(answer)

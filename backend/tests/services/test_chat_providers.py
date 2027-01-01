@@ -336,3 +336,30 @@ async def test_edit_existing_private_message(
     assert text in body.values()
     if provider == "discord":
         assert body["allowed_mentions"] == {"parse": []}
+
+
+@pytest.mark.asyncio
+async def test_slack_review_button() -> None:
+    """Named review links leave the discovery text in plain-text mode."""
+    url = "https://example.com/console/inbox?kind=discoveries"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        assert payload["mrkdwn"] is False
+        assert payload["blocks"][0]["text"]["type"] == "plain_text"
+        button = payload["blocks"][1]["elements"][0]
+        assert button["url"] == url
+        assert button["text"]["text"] == "Review in Preloop"
+        return httpx.Response(200, json={"ok": True, "ts": "123.46"})
+
+    config = ChatProviderConfig("slack", "workspace", "synthetic", "example")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        await send_private_reply(
+            config,
+            "recipient",
+            "We found two skills.",
+            delivery_id="example",
+            client=client,
+            channel_id="direct",
+            link=("Review in Preloop", url),
+        )

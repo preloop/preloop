@@ -243,6 +243,21 @@ class CRUDMCPServer(CRUDBase[models.MCPServer]):
             db.refresh(server)
         return server
 
+    def replace_runner_settings(
+        self, db: Session, server: models.MCPServer, generation: str, local_name: str
+    ) -> UUID:
+        """Invalidate prior approvals and require a scan on the locked binding."""
+        revision = uuid4()
+        server.runner_generation = generation
+        server.runner_local_name = local_name
+        server.runner_revision = server.grant_revision = revision
+        server.last_scan_at = None
+        server.last_error = "Local settings changed. Scan tools to resume calls."
+        if server.status != "disabled":
+            server.status = "error"
+        db.commit()
+        return revision
+
     def update(
         self,
         db: Session,
@@ -281,6 +296,19 @@ class CRUDMCPServer(CRUDBase[models.MCPServer]):
         )
         changes = dict(obj_in)
         if server.transport == "runner":
+            if "name" in changes:
+                if (
+                    not changes["name"]
+                    or not changes["name"].strip()
+                    or len(changes["name"]) > 255
+                ):
+                    raise MCPServerAuthConfigError(
+                        "Enter a server name of up to 255 characters."
+                    )
+                if not server.runner_local_name and re.fullmatch(
+                    r"[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,62}", server.name
+                ):
+                    server.runner_local_name = server.name
             immutable = {
                 "transport",
                 "url",
@@ -290,6 +318,8 @@ class CRUDMCPServer(CRUDBase[models.MCPServer]):
                 "runner_id",
                 "owner_user_id",
                 "runner_generation",
+                "runner_local_name",
+                "runner_revision",
             }
             if any(
                 changes[k] != getattr(server, k) for k in changes.keys() & immutable
@@ -559,7 +589,7 @@ class CRUDMCPServer(CRUDBase[models.MCPServer]):
         return query.first()
 
     def get_by_name(
-        self, db: Session, account_id: str, name: str
+        self, db: Session, account_id: str, name: str, *, owner_id: Any = None
     ) -> Optional[models.MCPServer]:
         """Retrieve an MCP server by name and account.
 
@@ -571,12 +601,19 @@ class CRUDMCPServer(CRUDBase[models.MCPServer]):
         Returns:
             The MCP server object if found, otherwise None.
         """
+        from .server_access import private_sql
+
+        permitted = ~private_sql(self.model)
+        if owner_id:
+            permitted = permitted | (self.model.owner_user_id == owner_id)
         return (
             db.query(self.model)
             .filter(
+                permitted,
                 self.model.account_id == account_id,
                 self.model.name == name,
             )
+            .order_by(private_sql(self.model), self.model.id)
             .first()
         )
 
@@ -726,6 +763,7 @@ class CRUDMCPServer(CRUDBase[models.MCPServer]):
             self.model.account_id,
             self.model.owner_user_id,
             self.model.runner_shared,
+            self.model.only_me,
         ).where(self.model.status == "active")
         order = (self.model.created_at, self.model.id)
         own = db.execute(

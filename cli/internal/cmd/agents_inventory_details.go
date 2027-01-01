@@ -18,6 +18,8 @@ import (
 // inventoryExtensionDetails is the extensible, bounded metadata wire contract.
 // Local content is held separately and can never be marshaled into a report.
 type inventoryExtensionDetails struct {
+	SkillOrigin         string                 `json:"skill_origin,omitempty"`
+	ReadProblem         string                 `json:"read_problem,omitempty"`
 	Name                string                 `json:"name,omitempty"`
 	Description         string                 `json:"description,omitempty"`
 	DescriptionWithheld bool                   `json:"description_withheld,omitempty"`

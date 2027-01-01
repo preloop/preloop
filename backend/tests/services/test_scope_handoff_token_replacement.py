@@ -294,7 +294,7 @@ async def _run_handoff(
         ),
     )
 
-    def resolve(db: Any, account: str, tool_name: str) -> Any:
+    def resolve(db: Any, account: str, tool_name: str, caller: UserContext) -> Any:
         return crud_mcp_server.get(db_session, id=server_id, account_id=account)
 
     pool = MCPClientPool()

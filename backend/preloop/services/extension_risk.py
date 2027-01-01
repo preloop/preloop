@@ -698,6 +698,7 @@ def coverage_of(item: Material, skipped: list[dict[str, str]]) -> Coverage:
 
 _REASONS = {
     calls.REASON_NO_DEFAULT_MODEL: "the account has no model for this",
+    "model_changed": "the model changed. Review the estimate and try again",
     "bad_answer": "the model did not answer in the required form",
     "interrupted": "the check was interrupted",
     "text_gone": "the text is not stored any more",

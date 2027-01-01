@@ -136,6 +136,9 @@ class ChatBroker:
             external_user_id,
             app,
         )
+        # Only the verified interactive handlers set this. Commands and model
+        # tools share this broker but do not carry a button identity.
+        self.approval_button: tuple[UUID, UUID] | None = None
         self.read_proofs: dict[str, str] = {}
         self.read_windows: dict[str, dict[str, str]] = {}
 
@@ -323,8 +326,25 @@ class ChatBroker:
             purpose="exchange",
             channel_action=True,
         )
+        button = {}
+        if self.approval_button and method == "POST":
+            approval_id, actor_id = self.approval_button
+            if (
+                actor_id != user.id
+                or route != f"/api/v1/approval-requests/{approval_id}/decide"
+                or self.connection.provider not in {"slack", "mattermost"}
+            ):
+                raise HTTPException(403, "Linked identity changed")
+            button = {
+                "approval_button": {
+                    "connection": str(self.connection.id),
+                    "external": self.external_user_id,
+                    "request": str(approval_id),
+                }
+            }
         token = create_access_token(
             {
+                **button,
                 "sub": str(user.id),
                 "purpose": "channel_action",
                 "channel_method": method,

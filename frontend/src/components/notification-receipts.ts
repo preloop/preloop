@@ -1,6 +1,7 @@
 import { html, nothing } from 'lit';
 
 export interface PersonalDelivery {
+  wake_state?: string | null;
   delivery?: { channel: string; state: string; reason: string | null }[];
   unreachable?: boolean;
 }
@@ -46,8 +47,17 @@ export function notificationReceipts(row: PersonalDelivery) {
     if (reason === 'summary' && summary[state]) return summary[state];
     return labels[state] ?? reasons[reason ?? ''] ?? 'skipped';
   };
-  if (!row.delivery?.length && !row.unreachable) return nothing;
+  const agentStatus: Record<string, string> = {
+    registered: 'The agent will be notified',
+    sending: 'Notifying the agent…',
+    retrying: 'Agent notification failed. Retrying…',
+    delivered: 'Agent notification delivered',
+    failed: 'Agent notification not delivered',
+  };
+  if (!row.delivery?.length && !row.unreachable && !row.wake_state)
+    return nothing;
   return html`<div class="delivery" role="status">
+    ${row.wake_state ? html`<p><strong>${agentStatus[row.wake_state]}</strong></p>` : nothing}
     ${row.unreachable ? html`<strong>No reviewer was reached. Check the route and personal channels.</strong>` : nothing}
     ${
       row.delivery?.length

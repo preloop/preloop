@@ -1,5 +1,6 @@
 """Compatibility of machine assignment writes from older console versions."""
 
+import time
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 from uuid import UUID, uuid4
@@ -642,8 +643,10 @@ def test_reviewed_start_preserves_challenge_and_public_document(
         "client_id_metadata_document_supported": True,
         "registration_endpoint": "https://example.com/register",
     }
+    # Encoding the link adds its expiry.
+    claims = {**mint.call_args.args[0], "exp": int(time.time()) + 300}
     with (
-        patch("jwt.decode", return_value=mint.call_args.args[0]),
+        patch("jwt.decode", return_value=claims),
         patch("preloop.services.authentication_policy.authorize_authentication"),
         patch.object(mcp_servers.crud_upstream_mcp_oauth, "_connection"),
         patch.object(

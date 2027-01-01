@@ -514,6 +514,23 @@ sso:
   # discovery, token and JWKS requests it makes at sign-in time.
   allowPrivateIssuers: false
 
+# Addresses that account members choose: tool servers, model endpoints, trackers,
+# identity provider documents, git remotes and webhooks. One setting for every
+# backend process.
+outbound:
+  # Refuse such an address when it is loopback, private, link-local, reserved or
+  # cluster-internal (OUTBOUND_BLOCK_PRIVATE_TARGETS). The check runs when the
+  # connection is made, so a changed DNS answer or a redirect cannot get around
+  # it. Includes trackers.blockPrivateTargets and the webhook setting.
+  # Set true on any instance that lets people you do not know sign up. Keep
+  # false when members connect servers on your own private network, or name
+  # those networks below.
+  blockPrivateTargets: false
+  # Comma-separated networks that stay reachable, for example
+  # "10.20.0.0/16,192.168.5.10/32" (OUTBOUND_ALLOWED_CIDRS). Link-local and
+  # cloud metadata addresses are refused even inside them.
+  allowedCidrs: ""
+
 # Tracker connection tests: the console's test connection, organization and
 # project listing, and tracker registration build a client for a URL the user
 # types. Each test runs in a bounded slot (3 s connect, 5 s read, 8 s overall,
@@ -524,7 +541,8 @@ trackers:
   # (TRACKER_BLOCK_PRIVATE_TARGETS). Link-local and cloud metadata addresses
   # are refused either way. Keep false on a self-hosted install whose GitLab or
   # Jira is on a private network; set true on any multi-tenant instance.
-  # Trackers that are already saved are not affected.
+  # Trackers that are already saved are not affected; outbound.blockPrivateTargets
+  # covers those too.
   blockPrivateTargets: false
 
 environment:

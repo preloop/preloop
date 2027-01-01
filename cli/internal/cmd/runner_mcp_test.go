@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -21,6 +22,9 @@ func TestRunnerMCPChild(t *testing.T) {
 	}
 	fmt.Println("junk")
 	fmt.Fprintln(os.Stderr, "synthetic-child-stderr")
+	if os.Getenv("EXIT") == "yes" {
+		os.Exit(1)
+	}
 	scanner := bufio.NewScanner(os.Stdin)
 	for scanner.Scan() {
 		var r struct {
@@ -396,6 +400,154 @@ func TestRunnerMCPSecretValues(t *testing.T) {
 	for _, value := range []string{"demo", "pass", "synthetic-encoded"} {
 		if !entry.containsSecret(value) {
 			t.Fatal("missed credential echo")
+		}
+	}
+}
+
+func TestRunnerMCPScanDiagnostics(t *testing.T) {
+	for status, code := range map[int]string{401: "auth", 403: "auth", 404: "protocol", 413: "too_large", 408: "timeout"} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			h := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("X-Private", "synthetic-header")
+				http.Error(w, "synthetic-private", status)
+			}))
+			defer h.Close()
+			p, _, receive := testMCP(t, localMCP{URL: h.URL + "/synthetic-url", Headers: map[string]string{"Authorization": "Bearer synthetic-token"}})
+			p.handle("scan", json.RawMessage(fmt.Sprintf(`{"version":1,"entry":"abc","method":"tools/list","expires":%d}`, time.Now().Unix()+5)))
+			if got := receive(); got != fmt.Sprintf(`{"error":%q,"request_id":"scan","type":"mcp_response"}`, code) {
+				t.Fatal("expected only a fixed scan reason")
+			}
+		})
+	}
+}
+func TestRunnerSetupExplainsLocalConnections(t *testing.T) {
+	for _, s := range []string{runnerSetupCmd.Long, runnerSetupConsequences("example.com")} {
+		if !strings.Contains(s, "MCP servers and models") || !strings.Contains(s, "never") {
+			t.Fatal("missing local connections and flow choice")
+		}
+	}
+}
+
+func TestRunnerMCPProbeFailures(t *testing.T) {
+	closed := httptest.NewServer(http.NotFoundHandler())
+	closed.Close()
+	cases := map[string]localMCP{
+		"refused_connection": {URL: closed.URL},
+		"missing":            {Command: filepath.Join(t.TempDir(), "synthetic-private"), Args: []string{"--password", "synthetic-private"}},
+		"exited":             {Command: os.Args[0], Args: []string{"-test.run=^TestRunnerMCPChild$"}, Env: map[string]string{"RUNNER_MCP_TEST": "yes", "EXIT": "yes"}},
+	}
+	for code, e := range cases {
+		if got := checkMCP(t.Context(), e); got != mcpAdvice[code] || got == "" || strings.Contains(got, "synthetic") {
+			t.Errorf("unsafe or incorrect %s warning", code)
+		}
+	}
+	h := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/slow" {
+			time.Sleep(50 * time.Millisecond)
+			return
+		}
+		if r.URL.Path == "/sse" {
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, "data: ")
+		}
+		fmt.Fprint(w, strings.Repeat("synthetic-private", mcpLimit/16))
+	}))
+	defer h.Close()
+	for _, path := range []string{"/json", "/sse"} {
+		if checkMCP(t.Context(), localMCP{URL: h.URL + path}) != mcpAdvice["too_large"] {
+			t.Error("wrong size diagnostic")
+		}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Millisecond)
+	defer cancel()
+	if checkMCP(ctx, localMCP{URL: h.URL + "/slow"}) != mcpAdvice["timeout"] {
+		t.Error("wrong timeout diagnostic")
+	}
+}
+
+func TestRunnerMCPReplaceAndProbe(t *testing.T) {
+	oldToken, oldURL := FlagToken, FlagURL
+	t.Cleanup(func() { FlagToken, FlagURL = oldToken, oldURL })
+	p, send, receive := testMCP(t, mcpChild())
+	send("pid")
+	if !strings.Contains(receive(), "content") {
+		t.Fatal("no initial process")
+	}
+	p.mu.Lock()
+	proc := p.servers["abc"].proc
+	p.mu.Unlock()
+	state, _ := readRunnerState()
+	revision := "11111111-2222-4333-8444-555555555555"
+	var contacted atomic.Bool
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var data map[string]string
+		consent := localMCP{Name: "demo", ID: "abc", Revision: "replace"}
+		if r.Method != "PUT" || r.URL.Path != "/api/v1/runners/runner/mcp" || json.NewDecoder(r.Body).Decode(&data) != nil || len(data) != 3 || data["proof"] != consent.proof(state) || data["id"] != "abc" || data["name"] != "demo" {
+			t.Error("unexpected replacement payload")
+		}
+		fmt.Fprintf(w, `{"id":"abc","revision":%q}`, revision)
+	}))
+	defer api.Close()
+	FlagToken, FlagURL = "example", api.URL
+	local := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		contacted.Store(true)
+		w.Header().Set("X-Private", "synthetic-private")
+		http.Error(w, "synthetic-private", 401)
+	}))
+	defer local.Close()
+	file := filepath.Join(t.TempDir(), "local.json")
+	data, _ := json.Marshal(map[string]any{"mcpServers": map[string]localMCP{"demo": {URL: local.URL + "/synthetic-url", Headers: map[string]string{"Authorization": "Bearer synthetic-token"}}}})
+	if os.WriteFile(file, data, 0600) != nil {
+		t.Fatal("fixture")
+	}
+	c := mcpWriteCommand(true)
+	c.Flags().String("config-file", file, "")
+	var out strings.Builder
+	c.SetOut(&out)
+	c.SetErr(&out)
+	c.SetArgs([]string{"demo"})
+	if err := c.ExecuteContext(t.Context()); err != nil || !contacted.Load() || strings.Contains(out.String(), "synthetic") || strings.Contains(out.String(), local.URL) || !strings.Contains(out.String(), mcpAdvice["auth"]) {
+		t.Fatal("missing or unsafe warning")
+	}
+	entry := approvedMCP()["abc"]
+	if entry.Revision != revision || entry.URL == "" || entry.Command != "" {
+		t.Fatal("missing replacement")
+	}
+	contacted.Store(false)
+	send("pid")
+	if !strings.Contains(receive(), "refused") || contacted.Load() {
+		t.Fatal("stale dispatch")
+	}
+	p.handle("scan", json.RawMessage(fmt.Sprintf(`{"version":1,"entry":"abc","method":"tools/list","expires":%d,"revision":%q}`, time.Now().Unix()+5, revision)))
+	if !strings.Contains(receive(), `"error":"auth"`) || !contacted.Load() {
+		t.Fatal("new scan did not reach new endpoint")
+	}
+	select {
+	case <-proc.reaped:
+	case <-time.After(3 * time.Second):
+		t.Fatal("replaced process still alive")
+	}
+}
+
+func TestRunnerMCPTokenSafety(t *testing.T) {
+	const private = "synthetic-private"
+	entry := localMCP{Name: "demo", URL: "http://localhost:8765/mcp", Headers: map[string]string{"authorization": "Bearer old", "X-Mode": "local"}}
+	cmd := mcpWriteCommand(true)
+	cmd.SetIn(strings.NewReader(private))
+	var out strings.Builder
+	cmd.SetErr(&out)
+	if err := promptMCPToken(cmd, &entry); err == nil || strings.Contains(err.Error()+out.String(), private) {
+		t.Fatal("expected a safe refusal without a terminal")
+	}
+	if err := entry.setBearer([]byte(private)); err != nil || len(entry.Headers) != 2 || entry.Headers["X-Mode"] != "local" || entry.Headers["Authorization"] != "Bearer "+private {
+		t.Fatal("token rotation did not replace only the authorization header")
+	}
+	if !entry.hasSecret(map[string]any{"nested": []any{"prefix " + private}}) {
+		t.Fatal("missed a token echo")
+	}
+	for _, bad := range []string{"", private + "\n", private + "\r", private + " " + private, private + "\x00"} {
+		if err := entry.setBearer([]byte(bad)); err == nil || strings.Contains(err.Error(), private) {
+			t.Fatal("invalid token accepted or exposed")
 		}
 	}
 }

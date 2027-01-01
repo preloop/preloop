@@ -7,16 +7,21 @@ Provides:
     POST /oauth/revoke     — Token revocation
 
 The CLI uses /oauth/authorize + /oauth/token with either a loopback redirect
-or an out-of-band copy/paste redirect (no PKCE).
-MCP clients (Claude Desktop) discover these via /.well-known metadata.
+or an out-of-band copy/paste redirect (no PKCE). Its client id is built in and
+it is the only client that receives CLI session tokens.
+Every other client (Claude Desktop) discovers these via /.well-known metadata
+and must use PKCE.
 """
 
+import base64
+import binascii
 import logging
 import os
 import time
 import uuid
+from datetime import UTC, datetime, timedelta
 from typing import Any, Optional
-from urllib.parse import urlencode
+from urllib.parse import unquote_plus, urlencode
 
 import jwt as pyjwt
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
@@ -24,6 +29,8 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel, ValidationError
 
 from preloop.api.loop_safety import run_db_off_loop
+from preloop.models.crud.oauth_mcp_client import CLI_CLIENT_ID
+from preloop.services.oauth_provider import pkce_error
 from preloop.services.rate_limit import (
     OAUTH_AUTHORIZE,
     OAUTH_REGISTER,
@@ -74,8 +81,15 @@ class AuthorizationServerMetadata(BaseModel):
     revocation_endpoint: Optional[str] = None
     response_types_supported: list[str] = ["code"]
     grant_types_supported: list[str] = ["authorization_code", "refresh_token"]
-    token_endpoint_auth_methods_supported: list[str] = ["client_secret_post", "none"]
+    token_endpoint_auth_methods_supported: list[str] = [
+        "client_secret_post",
+        "client_secret_basic",
+        "none",
+    ]
     code_challenge_methods_supported: list[str] = ["S256"]
+    # Not in RFC 8414, which allows extra fields: a request without a
+    # code_challenge is refused.
+    require_pkce: bool = True
 
 
 @router.get("/.well-known/oauth-authorization-server")
@@ -124,6 +138,37 @@ async def oauth_protected_resource_metadata():
 # ---------------------------------------------------------------------------
 
 
+def _authorize_error(
+    client_id: str, redirect_uri: str, state: str, description: str
+) -> JSONResponse | RedirectResponse:
+    """Report an invalid authorization request (RFC 6749 section 4.1.2.1).
+
+    The error goes back to the client's own address. It is answered here
+    instead when that address is not registered for the client.
+    """
+    from mcp.server.auth.provider import construct_redirect_uri
+
+    from preloop.api.endpoints.oauth_consent import (
+        _CLI_MANUAL_REDIRECT_URI,
+        _validate_client_and_redirect,
+    )
+
+    if redirect_uri == _CLI_MANUAL_REDIRECT_URI:
+        return _oauth_error("invalid_request", description)
+    invalid = _validate_client_and_redirect(client_id, redirect_uri)["error"]
+    if invalid:
+        return _oauth_error("invalid_request", invalid)
+    return RedirectResponse(
+        url=construct_redirect_uri(
+            redirect_uri,
+            error="invalid_request",
+            error_description=description,
+            state=state or None,
+        ),
+        status_code=302,
+    )
+
+
 @router.get("/oauth/authorize", dependencies=[Depends(limit_by_ip(OAUTH_AUTHORIZE))])
 async def authorize(
     request: "Request",
@@ -140,8 +185,13 @@ async def authorize(
     Both the CLI and MCP clients hit this endpoint. It redirects to the
     consent page where the user authenticates with their Preloop credentials.
     """
-    # Use "cli" as default client_id for the CLI tool
-    effective_client_id = client_id or "cli"
+    # Use the built-in client as default client_id for the CLI tool
+    effective_client_id = client_id or CLI_CLIENT_ID
+    error = pkce_error(effective_client_id, code_challenge, code_challenge_method)
+    if error:
+        return await run_db_off_loop(
+            lambda: _authorize_error(effective_client_id, redirect_uri, state, error)
+        )
 
     # Build redirect to the consent page
     params = {
@@ -168,6 +218,55 @@ async def authorize(
 # ---------------------------------------------------------------------------
 
 
+def _basic_secret(header: str) -> str:
+    """Return the client secret of an HTTP Basic header, or an empty string."""
+    scheme, _, encoded = header.partition(" ")
+    if scheme.lower() != "basic":
+        return ""
+    try:
+        decoded = base64.b64decode(encoded.strip(), validate=True).decode()
+    except (binascii.Error, UnicodeDecodeError):
+        return ""
+    return unquote_plus(decoded.partition(":")[2])
+
+
+def _client_authentication_error(
+    db: Any, client_id: str, client_secret: str
+) -> Optional[JSONResponse]:
+    """Check the secret of the client a code or refresh token was issued to.
+
+    A secret that is sent must be the one issued to the client. A client
+    registered with a secret method that sends none is logged and continues for
+    now: earlier releases never asked, so connected clients may leave it out.
+
+    Args:
+        db: Database session.
+        client_id: The stored client, not the one named in the request.
+        client_secret: Secret of the request; empty when it sent none.
+
+    Returns:
+        The ``invalid_client`` response, or None when the client may continue.
+    """
+    from preloop.models.crud.oauth_mcp_client import crud_oauth_mcp_client
+
+    if client_id == CLI_CLIENT_ID:
+        return None
+    client = crud_oauth_mcp_client.get_by_client_id(db, client_id=client_id)
+    if client is None:
+        return None
+    if not client_secret:
+        if client.token_endpoint_auth_method != "none":
+            logger.warning(
+                "OAuth client %s is registered with %s but sent no secret",
+                client_id,
+                client.token_endpoint_auth_method,
+            )
+        return None
+    if crud_oauth_mcp_client.verify_client_secret(client, client_secret):
+        return None
+    return _oauth_error("invalid_client", "Client authentication failed", 401)
+
+
 @router.post("/oauth/token", dependencies=[Depends(limit_by_ip(OAUTH_TOKEN))])
 async def token_exchange(
     grant_type: str = Form(...),
@@ -183,8 +282,11 @@ async def token_exchange(
     """Exchange an authorization code for access/refresh tokens.
 
     Supports both:
-    - CLI flow (no PKCE): returns JWT tokens usable with the REST API
-    - MCP flow (with PKCE): returns opaque OAuth tokens
+    - CLI flow (client ``cli``, no PKCE): returns JWT tokens usable with the
+      REST API
+    - MCP flow (every other client, PKCE required): returns opaque OAuth tokens
+
+    The stored authorization code decides which one applies.
 
     ``device_name`` is optional and only used by the CLI flow: the host name
     shown in ``preloop auth sessions list``.
@@ -194,6 +296,8 @@ async def token_exchange(
     logger.info("OAuth token request: grant_type=%s", grant_type)
 
     user_agent = request.headers.get("user-agent") if request is not None else None
+    if not client_secret and request is not None:
+        client_secret = _basic_secret(request.headers.get("authorization", ""))
     if grant_type == "authorization_code":
         return await run_db_off_loop(
             lambda: _handle_authorization_code(
@@ -201,6 +305,7 @@ async def token_exchange(
                 redirect_uri=redirect_uri,
                 client_id=client_id,
                 code_verifier=code_verifier,
+                client_secret=client_secret,
                 user_agent=user_agent,
                 hostname=device_name or None,
             )
@@ -209,6 +314,7 @@ async def token_exchange(
         lambda: _handle_refresh_token(
             refresh_token_str=refresh_token,
             client_id=client_id,
+            client_secret=client_secret,
             user_agent=user_agent,
             hostname=device_name or None,
         )
@@ -220,6 +326,7 @@ def _handle_authorization_code(
     redirect_uri: str,
     client_id: str,
     code_verifier: str,
+    client_secret: str = "",
     user_agent: Optional[str] = None,
     hostname: Optional[str] = None,
 ):
@@ -262,6 +369,15 @@ def _handle_authorization_code(
         if db_code.expires_at < time.time():
             logger.warning("Auth code expired")
             return _oauth_error("invalid_grant", "Authorization code expired")
+
+        # The stored code decides, never this request: a code approved for
+        # another client is not a CLI login, whatever client_id is sent here.
+        if missing := pkce_error(db_code.client_id, db_code.code_challenge):
+            logger.warning("Auth code stored without a PKCE challenge")
+            return _oauth_error("invalid_grant", missing)
+        refused = _client_authentication_error(db, db_code.client_id, client_secret)
+        if refused is not None:
+            return refused
 
         # Validate redirect_uri matches what was stored in the auth code.
         # Per RFC 6749 §4.1.3: if redirect_uri was included in the
@@ -337,7 +453,7 @@ def _handle_authorization_code(
             # MCP flow: issue opaque OAuth tokens
             return _issue_opaque_tokens(db, db_code)
         else:
-            # No PKCE (CLI flow): issue JWT tokens
+            # Only the CLI client reaches this without PKCE: issue JWT tokens
             return _issue_jwt_tokens(
                 db, db_code, user_agent=user_agent, hostname=hostname
             )
@@ -359,21 +475,32 @@ def _cli_token_response(
     session_id: uuid.UUID,
     refresh_jti: str,
     auth_context: dict[str, Any] | None = None,
+    moved_from: uuid.UUID | None = None,
 ) -> JSONResponse:
     """Mint the CLI access/refresh JWT pair for one ``cli_session`` row.
 
     Both tokens carry ``sid`` so revoking the row rejects them. Only the
     refresh token carries ``jti``; it must match ``cli_session.refresh_jti``
-    to rotate.
-    """
-    from datetime import timedelta
+    to rotate. A ``cli_until`` in ``auth_context`` limits the life of both.
 
+    ``moved_from`` is the login an old refresh token stood for. The access token
+    then names it, so its first use retires the old token.
+    """
     from preloop.api.auth.jwt import ACCESS_TOKEN_EXPIRE_MINUTES, create_access_token
 
     sid = str(session_id)
+    access_life = timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
+    refresh_life = timedelta(days=CLI_JWT_REFRESH_TOKEN_EXPIRE_DAYS)
+    until = (auth_context or {}).get("cli_until")
+    if until is not None:
+        left = datetime.fromtimestamp(until, UTC) - datetime.now(UTC)
+        access_life, refresh_life = min(access_life, left), min(refresh_life, left)
+    data: dict[str, Any] = {"sub": sub, "scopes": scopes, "sid": sid}
+    if moved_from is not None:
+        data |= {"fam": str(moved_from), "rti": refresh_jti}
     access_token = create_access_token(
-        data={"sub": sub, "scopes": scopes, "sid": sid},
-        expires_delta=timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES),
+        data=data,
+        expires_delta=access_life,
         auth_generation=generation,
         auth_context=auth_context,
     )
@@ -385,7 +512,7 @@ def _cli_token_response(
             "sid": sid,
             "jti": refresh_jti,
         },
-        expires_delta=timedelta(days=CLI_JWT_REFRESH_TOKEN_EXPIRE_DAYS),
+        expires_delta=refresh_life,
         auth_generation=generation,
         auth_context=auth_context,
     )
@@ -394,7 +521,7 @@ def _cli_token_response(
             "access_token": access_token,
             "refresh_token": refresh_token,
             "token_type": "bearer",
-            "expires_in": ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+            "expires_in": int(access_life.total_seconds()),
         }
     )
 
@@ -504,9 +631,42 @@ def _issue_opaque_tokens(db, db_code):
     )
 
 
+def _may_become_cli_session(user: Any, token_data: TokenData) -> bool:
+    """Whether a refresh token without a session belongs to a CLI login.
+
+    Console refresh tokens carry the session start (``sat``) and CLI ones never
+    did. Two console-shaped tokens may still belong to the CLI: the pair of an
+    account switch made with a CLI session (``cli_login``), and a switched pair
+    from before the upgrade, see :func:`_is_old_switched_pair`.
+    """
+    claims = token_data.claims
+    return (
+        "sat" not in claims
+        or claims.get("cli_login") is True
+        or _is_old_switched_pair(user, token_data)
+    )
+
+
+def _is_old_switched_pair(user: Any, token_data: TokenData) -> bool:
+    """Whether this is an account switch from before console tokens rotated.
+
+    The CLI and the console received the same pair, so it is accepted but ends
+    when a console session would. It has no ``fam``, and none is left once
+    ``REFRESH_TOKEN_EXPIRE_DAYS`` have passed since the upgrade.
+    """
+    claims = token_data.claims
+    return (
+        "sat" in claims
+        and claims.get("cli_login") is not True
+        and token_data.family is None
+        and claims.get("auth_account_id") not in (None, str(user.account_id))
+    )
+
+
 def _handle_refresh_token(
     refresh_token_str: str,
     client_id: str,
+    client_secret: str = "",
     user_agent: Optional[str] = None,
     hostname: Optional[str] = None,
 ):
@@ -536,6 +696,11 @@ def _handle_refresh_token(
                     return _oauth_error(
                         "invalid_grant", "Refresh token client mismatch"
                     )
+                refused = _client_authentication_error(
+                    db, db_refresh.client_id, client_secret
+                )
+                if refused is not None:
+                    return refused
                 from preloop.models.crud import crud_user
                 from preloop.api.auth.identity import require_active_identity
                 from preloop.api.auth.email_verification import enforce_verified_email
@@ -616,12 +781,18 @@ def _handle_refresh_token(
     # 2. Try JWT refresh token (CLI path)
     try:
         from preloop.api.auth.jwt import (
+            MAX_SESSION_DAYS,
             SESSION_REVOKED_DETAIL,
             decode_token,
+            refresh_token_identity,
             reject_stale_token_generation,
             user_auth_generation,
         )
-        from preloop.models.crud import crud_cli_session, crud_user
+        from preloop.models.crud import (
+            crud_cli_session,
+            crud_console_session,
+            crud_user,
+        )
         from preloop.models.db.session import get_db_session
 
         token_data = decode_token(refresh_token_str)
@@ -647,6 +818,7 @@ def _handle_refresh_token(
                     return _oauth_error("invalid_grant", str(exc.detail))
 
                 new_jti = _new_refresh_jti()
+                moved_from: Optional[uuid.UUID] = None
                 if token_data.sid is not None:
                     # Rotate only if this token's jti is still the session's
                     # current one: a revoked session, or a refresh token that
@@ -664,17 +836,46 @@ def _handle_refresh_token(
                     ):
                         return _oauth_error("invalid_grant", SESSION_REVOKED_DETAIL)
                 else:
-                    # A CLI refresh token minted before cli_session existed.
-                    # Move it onto a session row so the rotated pair can be
-                    # revoked on its own. The old token itself stays covered
-                    # by the generation check (logout --all).
-                    session_id = crud_cli_session.create(
+                    # A CLI refresh token without a session: minted before
+                    # cli_session existed, or by an account switch. Move the
+                    # login onto a session row, once, so it can be revoked on
+                    # its own. A console sign-in is not a CLI login.
+                    if not _may_become_cli_session(user, token_data):
+                        return _oauth_error("invalid_grant", "Invalid refresh token")
+                    if _is_old_switched_pair(user, token_data):
+                        started = token_data.session_started_at or datetime.now(UTC)
+                        end = started + timedelta(days=MAX_SESSION_DAYS)
+                        auth_context["cli_until"] = int(end.timestamp())
+                    until = auth_context.get("cli_until")
+                    if until is not None and until <= time.time():
+                        return _oauth_error("invalid_grant", "Session expired")
+                    # The old token may be retried until the new pair is used,
+                    # as in the console, so a lost reply ends no login.
+                    login_id, old_jti = refresh_token_identity(
+                        refresh_token_str, token_data
+                    )
+                    session_id = uuid.uuid5(login_id, "cli_session")
+                    issued = crud_console_session.rotate(
                         db,
+                        session_id=login_id,
                         user_id=user.id,
-                        refresh_jti=new_jti,
+                        presented_jti=old_jti,
+                        new_jti=new_jti,
+                        expires_at=datetime.fromtimestamp(
+                            token_data.claims["exp"], UTC
+                        ),
+                    )
+                    if issued is None or not crud_cli_session.adopt(
+                        db,
+                        session_id=session_id,
+                        user_id=user.id,
+                        refresh_jti=issued,
                         user_agent=user_agent,
                         hostname=hostname,
-                    ).id
+                    ):
+                        return _oauth_error("invalid_grant", SESSION_REVOKED_DETAIL)
+                    new_jti = issued
+                    moved_from = login_id
 
                 return _cli_token_response(
                     sub=token_data.sub,
@@ -683,6 +884,7 @@ def _handle_refresh_token(
                     session_id=session_id,
                     refresh_jti=new_jti,
                     auth_context=auth_context,
+                    moved_from=moved_from,
                 )
             finally:
                 db.close()

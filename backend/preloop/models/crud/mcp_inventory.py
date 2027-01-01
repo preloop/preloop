@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session, aliased
 
 from preloop.models.crud.member_display import member_label
 from preloop.models import models
+from .server_access import private_sql
 
 logger = logging.getLogger(__name__)
 
@@ -24,7 +25,10 @@ class CRUDMCPInventory:
         """Lock current owned revisions and upsert configuration in one batch."""
         servers = db.execute(
             select(models.MCPServer.id, models.MCPServer.updated_at)
-            .where(models.MCPServer.account_id == account_id)
+            .where(
+                models.MCPServer.account_id == account_id,
+                ~private_sql(models.MCPServer),
+            )
             .order_by(models.MCPServer.id)
             .limit(limit + 1)
             .with_for_update()
@@ -85,7 +89,10 @@ class CRUDMCPInventory:
                     server.id == finding.server_id,
                 ),
             )
-            .where(finding.account_id == account_id)
+            .where(
+                finding.account_id == account_id,
+                or_(server.id.is_(None), ~private_sql(server)),
+            )
             .order_by(finding.first_seen_at.desc(), finding.id)
             .limit(limit)
             .execution_options(populate_existing=True)
@@ -219,6 +226,7 @@ class CRUDMCPInventory:
             )
             .where(
                 finding.account_id == account_id,
+                or_(server.id.is_(None), ~private_sql(server)),
                 or_(
                     and_(finding.first_seen_at >= start, finding.first_seen_at < end),
                     and_(server.id.is_(None), change_event.c.removed_at.is_not(None)),
@@ -254,6 +262,7 @@ class CRUDMCPInventory:
             .where(
                 models.MCPServer.account_id == account_id,
                 models.MCPServer.id == server_id,
+                ~private_sql(models.MCPServer),
             )
             .with_for_update()
             .execution_options(populate_existing=True)
@@ -355,6 +364,12 @@ class CRUDMCPInventory:
             select(models.MCPInventoryFinding)
             .where(
                 models.MCPInventoryFinding.account_id == account_id,
+                models.MCPInventoryFinding.server_id.not_in(
+                    select(models.MCPServer.id).where(
+                        models.MCPServer.account_id == account_id,
+                        private_sql(models.MCPServer),
+                    )
+                ),
                 models.MCPInventoryFinding.server_id == server_id,
                 models.MCPInventoryFinding.registry_revision == revision,
                 models.MCPInventoryFinding.evidence_class == evidence_class,
@@ -374,6 +389,12 @@ class CRUDMCPInventory:
                 select(models.MCPInventoryFinding)
                 .where(
                     models.MCPInventoryFinding.account_id == account_id,
+                    models.MCPInventoryFinding.server_id.not_in(
+                        select(models.MCPServer.id).where(
+                            models.MCPServer.account_id == account_id,
+                            private_sql(models.MCPServer),
+                        )
+                    ),
                 )
                 .order_by(
                     models.MCPInventoryFinding.first_seen_at.desc(),
@@ -391,6 +412,12 @@ class CRUDMCPInventory:
             select(models.MCPInventoryFinding).where(
                 models.MCPInventoryFinding.account_id == account_id,
                 models.MCPInventoryFinding.id == finding_id,
+                models.MCPInventoryFinding.server_id.not_in(
+                    select(models.MCPServer.id).where(
+                        models.MCPServer.account_id == account_id,
+                        private_sql(models.MCPServer),
+                    )
+                ),
             )
         )
 

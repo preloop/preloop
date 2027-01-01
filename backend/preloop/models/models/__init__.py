@@ -255,6 +255,7 @@ from .tool_set import ToolSet, ToolSetMember, ToolSetRule
 from .oauth_mcp_usage import OAuthMCPUsage
 from .browser_observation import BrowserObservation
 from .cli_session import CliSession
+from .console_session import ConsoleSession
 from .oauth_mcp_token import (
     OAuthMCPAuthorizationCode,
     OAuthMCPAccessToken,
@@ -612,6 +613,7 @@ __all__ = [
     "OAuthMCPClient",
     "BrowserObservation",
     "CliSession",
+    "ConsoleSession",
     "OAuthMCPAuthorizationCode",
     "OAuthMCPUsage",
     "ToolSet",
@@ -630,6 +632,7 @@ __all__ = [
     "DeliveryReportPolicySetting",
     "EntitlementEnforcementSetting",
     "DiscoveredExtension",
+    "DiscoveryStart",
     "ExtensionApproval",
     "ExtensionApprovalPin",
     "ExtensionDecisionEvent",
@@ -689,7 +692,7 @@ from .entitlement_enforcement import EntitlementEnforcementSetting
 from .managed_bundle import RegisteredBundleRevision, ControlExpectation
 from .mfa import UserMfaFactor, UserMfaRecoveryCode
 
-from .discovered_extension import DiscoveredExtension
+from .discovered_extension import DiscoveredExtension, DiscoveryStart
 from .extension_approval import ExtensionApproval
 from .extension_approval_pin import ExtensionApprovalPin
 from .extension_decision_event import ExtensionDecisionEvent

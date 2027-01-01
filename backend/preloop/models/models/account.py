@@ -143,6 +143,9 @@ class Account(Base):
     )
 
     # Generic metadata field for extensibility
+    member_private_servers: Mapped[bool] = mapped_column(
+        default=True, server_default="true"
+    )
     meta_data: Mapped[Dict] = mapped_column(JSON, nullable=True, default=dict)
     access_rule_generation: Mapped[int] = mapped_column(
         Integer, nullable=False, default=0, server_default="0"

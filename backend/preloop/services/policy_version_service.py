@@ -138,7 +138,14 @@ class PolicyVersionService:
         Returns:
             The PolicySnapshot if found, otherwise None.
         """
-        return crud_policy_snapshot.get(self.db, snapshot_id, self.account_id)
+        from preloop.models.crud.server_access import snapshot_available
+
+        snapshot = crud_policy_snapshot.get(self.db, snapshot_id, self.account_id)
+        if snapshot and not snapshot_available(
+            self.db, self.account_id, snapshot.snapshot_data
+        ):
+            return None
+        return snapshot
 
     def list_snapshots(
         self,
@@ -176,7 +183,7 @@ class PolicyVersionService:
             Tuple of (PolicyDiffResult, error_message).
             If successful, error_message is None.
         """
-        snapshot = crud_policy_snapshot.get(self.db, snapshot_id, self.account_id)
+        snapshot = self.get_snapshot(snapshot_id)
         if not snapshot:
             return None, "Snapshot not found"
 
@@ -216,7 +223,7 @@ class PolicyVersionService:
         Returns:
             Tuple of (diff, success, error_message).
         """
-        snapshot = crud_policy_snapshot.get(self.db, snapshot_id, self.account_id)
+        snapshot = self.get_snapshot(snapshot_id)
         if not snapshot:
             return None, False, "Snapshot not found"
 

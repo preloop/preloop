@@ -1,4 +1,8 @@
 import '../../components/answer-window';
+import {
+  matchesAudience,
+  type Audience,
+} from '../../components/server-audience';
 import { approvalRouteLabel } from '../../utils/approval-route-label';
 import { observeToolLabels } from '../../utils/tool-label';
 import { EditorSession } from '../../utils/editor-session';
@@ -43,7 +47,7 @@ import {
   consoleSessionResolving,
   type ConsoleSession,
 } from '../../console-session';
-import { runnerSetup } from '../../components/runner-server';
+import { runnerEditor, runnerSetup } from '../../components/runner-server';
 import '../../components/server-inventory';
 import '../../components/code-read-settings';
 import './connections-view';
@@ -118,6 +122,7 @@ import type {
 import { changeServerStatus } from '../../components/mcp-server-form';
 import type { MCPServerForm } from '../../components/mcp-server-form';
 import '../../components/upstream-connections';
+import { withGuideLink } from '../../utils/internal-address';
 import type {
   MemberStatus,
   UpstreamConnections,
@@ -403,6 +408,7 @@ function reviewedServer(
 
 @customElement('tools-view')
 export class ToolsView extends LitElement {
+  @state() private audience: Audience = 'visible';
   private checkingSignIns?: number;
   private readonly signInCurrent = watchPendingSignIns(
     this,
@@ -2721,8 +2727,10 @@ export class ToolsView extends LitElement {
       <p>
         ${
           failed
-            ? serverProblem(server) ||
-              'Preloop saved this server but could not connect. Check the URL and credentials, then refresh its tools.'
+            ? withGuideLink(
+                serverProblem(server) ||
+                  'Preloop saved this server but could not connect. Check the URL and credentials, then refresh its tools.'
+              )
             : needsChoice
               ? serverAccessText(enabled.length, this.mcpDefault)
               : enabled.length
@@ -4511,9 +4519,19 @@ export class ToolsView extends LitElement {
   }
 
   private _renderMcpEditor(detail?: MCPServer) {
+    const shown = detail
+      ? [detail]
+      : this.visibleServers.filter((row) =>
+          matchesAudience(row, this.audience)
+        );
+    const ids = new Set(shown.map((row) => row.id));
     const tools = detail
       ? this._getServerTools(detail.id)
-      : this._getFilteredTools();
+      : this._getFilteredTools().filter((tool) =>
+          tool.source === 'mcp' && tool.source_id
+            ? ids.has(tool.source_id)
+            : ['visible', 'team'].includes(this.audience)
+        );
     return html`
       <tools-editor-component
         @runner-changed=${() => void this.loadData()}
@@ -4577,7 +4595,7 @@ export class ToolsView extends LitElement {
         .tools=${tools}
         .toolStats=${Object.fromEntries(this._getToolStatsMap())}
         .canManageDiscovery=${this.memberAccess?.can_manage === true && !this.toolsContextLoading && !this.refreshing}
-        .mcpServers=${detail ? [detail] : this.visibleServers}
+        .mcpServers=${shown}
         .serverStatusLoading=${!isNewConsole() && this.toolsContextLoading}
         .approvalPolicies=${this.approvalPolicies}
         .features=${this.features}
@@ -4696,6 +4714,11 @@ export class ToolsView extends LitElement {
         server you add.
       </p>
       ${this.personalConnections()} ${this._renderSummaryStrip()}
+      <server-audience
+        .audience=${this.audience}
+        @audience-change=${(e: CustomEvent<Audience>) => (this.audience = e.detail)}
+        @servers-changed=${() => void this.loadData()}
+      ></server-audience>
       ${this._renderMcpToolbar()} ${this._renderMcpEditor()}
     `;
   }
@@ -5872,13 +5895,25 @@ export class ToolsView extends LitElement {
               this.editingMCPServer,
               'edit_mcp_servers'
             )
-              ? html`<mcp-server-form
-                  .canManageDiscovery=${this.memberAccess?.can_manage === true}
-                  .server=${this.editingMCPServer}
-                  .useApiKey=${this.editingWithKey}
-                  @server-updated=${this._handleServerUpdated}
-                  @close-modal=${this._closeServerForm}
-                ></mcp-server-form>`
+              ? this.editingMCPServer.transport === 'runner'
+                ? runnerEditor(
+                    this.editingMCPServer,
+                    this.can('manage_mcp_servers'),
+                    () => {
+                      this.editingMCPServer = null;
+                    },
+                    () => {
+                      this.editingMCPServer = null;
+                      void this.loadData();
+                    }
+                  )
+                : html`<mcp-server-form
+                    .canManageDiscovery=${this.memberAccess?.can_manage === true}
+                    .server=${this.editingMCPServer}
+                    .useApiKey=${this.editingWithKey}
+                    @server-updated=${this._handleServerUpdated}
+                    @close-modal=${this._closeServerForm}
+                  ></mcp-server-form>`
               : ''
           }
           ${

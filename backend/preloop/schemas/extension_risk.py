@@ -5,7 +5,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from preloop.schemas.discovered_extension import HASH_PATTERN
+from preloop.schemas.discovered_extension import HASH_PATTERN, ExtensionIdentity
 from preloop.schemas.extension_content import ContentKind
 
 
@@ -66,7 +66,9 @@ class RiskStart(BaseModel):
     model_id: UUID
     #: Also check new and changed items from now on.
     auto_check: bool = False
-    items: list[RiskKey] | None = Field(default=None, max_length=100)
+    items: list[RiskKey] | None = Field(default=None, max_length=10000)
+    inventory: bool = False
+    confirmation: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
 
 
 class RiskFinding(BaseModel):
@@ -136,3 +138,53 @@ class RiskSettingsUpdate(BaseModel):
 
     auto_check: bool | None = None
     ai_model_id: UUID | None = None
+
+
+class RiskInventoryRequest(BaseModel):
+    """Omit selection to preview every present extension on the account."""
+
+    model_config = ConfigDict(extra="forbid")
+    selection: list[ExtensionIdentity] | None = Field(default=None, max_length=10000)
+
+
+class InventoryCheck(BaseModel):
+    """Status only. Quotes remain behind the audited result endpoint."""
+
+    status: str
+    risk: str | None
+    coverage: str | None
+    categories: list[str]
+    model: str | None
+    checked_at: str | None
+    failure: str | None
+    clear: bool
+
+
+class RiskEntry(ExtensionIdentity):
+    """A present version, even when it has no stored text or decision."""
+
+    content_hash: str | None
+    baseline_hash: str
+    skill_origin: str | None
+    check: InventoryCheck
+    problem: str | None
+
+
+class RiskEstimate(RiskModelOption):
+    """One usable destination with its own price for the exact versions."""
+
+    included_model: bool
+    cost_usd: float | None
+    confirmation: str
+
+
+class RiskInventory(BaseModel):
+    """The results and the exact batch that a person can confirm."""
+
+    entries: list[RiskEntry]
+    items: list[RiskKey]
+    models: list[RiskEstimate]
+    model_id: UUID | None
+    input_tokens: int
+    output_tokens: int
+    problem: str | None

@@ -140,6 +140,7 @@ func postInventoryReport(client inventoryReportClient, report discoveryReportReq
 	if json.Unmarshal([]byte(apiErr.Body), &validation) != nil {
 		return err
 	}
+	rejectedDiagnostics := false
 	rejectedSchema := false
 	rejectedReasons := false
 	// A server from before per-kind reconciliation rejects kind_completeness.
@@ -150,6 +151,9 @@ func postInventoryReport(client inventoryReportClient, report discoveryReportReq
 	// the kinds it named so everything else is still recorded.
 	rejectedKinds := map[string]bool{}
 	for _, detail := range validation.Detail {
+		if n := len(detail.Loc); detail.Type == "extra_forbidden" && n >= 2 && detail.Loc[n-2] == "details" && (detail.Loc[n-1] == "read_problem" || detail.Loc[n-1] == "skill_origin") {
+			rejectedDiagnostics = true
+		}
 		if detail.Type == "extra_forbidden" && len(detail.Loc) > 0 && detail.Loc[len(detail.Loc)-1] == "kind_completeness" {
 			rejectedKindCompleteness = true
 		}
@@ -161,6 +165,23 @@ func postInventoryReport(client inventoryReportClient, report discoveryReportReq
 		}
 		if len(detail.Loc) == 3 && detail.Loc[0] == "body" && detail.Loc[1] == "evidence" && detail.Loc[2] == "schema_version" && detail.Type == "literal_error" {
 			rejectedSchema = true
+		}
+	}
+	if rejectedDiagnostics {
+		changed := false
+		compatible, _ := projectReportExtensions(report, func(exts []inventoryExtension) []inventoryExtension {
+			for i := range exts {
+				if d := exts[i].Details; d != nil && (d.SkillOrigin != "" || d.ReadProblem != "") {
+					copy := *d
+					copy.SkillOrigin, copy.ReadProblem = "", ""
+					exts[i].Details = &copy
+					changed = true
+				}
+			}
+			return exts
+		})
+		if changed {
+			return postInventoryReport(client, compatible, response)
 		}
 	}
 	if rejectedKindCompleteness {

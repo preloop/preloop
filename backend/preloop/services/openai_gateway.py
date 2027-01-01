@@ -147,6 +147,7 @@ from preloop.services.deepseek_responses_reasoning import (
     MAX_ENCRYPTED_REASONING_CHARS,
     DeepSeekResponsesReasoning,
 )
+from preloop.services.event_webhooks.targets import outbound_targets_guarded
 from preloop.services.model_gateway_auth import (
     ModelGatewayAuthContext,
     agent_follows_new_releases,
@@ -278,6 +279,7 @@ from preloop.services.openai_responses_passthrough import (
     responses_tool_choice_named_tool,
     should_use_responses_passthrough,
 )
+from preloop.services.outbound import model_call, model_networks, sync_client
 from preloop.services.tls_verify import ssl_verify_setting
 from preloop.services.pricing_overrides import (
     pricing_account_id,
@@ -457,7 +459,10 @@ class _PassthroughClientSlot:
 
     def get(self, *, verify: Optional[bool | str] = None) -> httpx.Client:
         """Return the shared client for this verify setting, building on first use."""
-        key: Any = self._DEFAULT_VERIFY if verify is None else verify
+        key: Any = (
+            self._DEFAULT_VERIFY if verify is None else verify,
+            outbound_targets_guarded(),
+        )
         client = self._clients.get(key)
         if client is not None and not client.is_closed:
             return client
@@ -473,7 +478,7 @@ class _PassthroughClientSlot:
                 }
                 if verify is not None:
                     kwargs["verify"] = verify
-                client = httpx.Client(**kwargs)
+                client = sync_client(extra=model_networks(), **kwargs)
                 self._clients[key] = client
             return client
 
@@ -1055,8 +1060,8 @@ class LiteLLMModelGatewayBackend:
         anthropic_auth_token = kwargs.pop("_preloop_anthropic_auth_token", None)
         if anthropic_auth_token:
             with _anthropic_oauth_environment(str(anthropic_auth_token)):
-                return litellm.completion(**kwargs)
-        return litellm.completion(**kwargs)
+                return model_call(litellm.completion, **kwargs)
+        return model_call(litellm.completion, **kwargs)
 
     def embedding(self, **kwargs: Any) -> Any:
         """Call the upstream embeddings endpoint with the gateway's retry policy.
@@ -1105,7 +1110,8 @@ class LiteLLMModelGatewayBackend:
                 WireObserver(),
             ]
             kwargs["litellm_logging_obj"] = logging_obj
-        return litellm.embedding(**kwargs)
+        call: Callable[..., Any] = litellm.embedding
+        return model_call(call, **kwargs)
 
 
 class _PrefetchedUpstreamStream:

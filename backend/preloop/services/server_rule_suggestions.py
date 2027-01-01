@@ -47,6 +47,7 @@ from preloop.services.sql_inspection import SqlProfile, sql_profile
 from preloop.services.code_call_inspection import Profile
 from preloop.services.mcp_catalog import CatalogServer
 from preloop.services.mcp_tool_discovery import takes_free_form_code
+from preloop.services.outbound import model_call
 from preloop.services.policy.schema import (
     PolicyDocument,
     PolicyMetadata,
@@ -846,7 +847,9 @@ class RuleSuggestionService:
         from preloop.models.crud import crud_approval_workflow
         from preloop.services.policy import export_current_policy
 
-        inventory = build_tool_inventory(self.db, self.account_id)
+        inventory = build_tool_inventory(
+            self.db, self.account_id, reviewed_server=server_row.id
+        )
         server = inventory._server(server_row.name)
         if server is not None:
             inventory = ToolInventory(servers={server.name: server})
@@ -1305,7 +1308,7 @@ class RuleSuggestionService:
         kwargs = plan.call_kwargs
         try:
             # One call, no retry: the add flow waits a few seconds at most.
-            response = litellm.completion(**kwargs)
+            response = model_call(litellm.completion, **kwargs)
             check_reasoning_model_empty_content(response)
         except Exception as exc:
             raise SuggestionError("The AI model could not answer.") from exc
@@ -1778,7 +1781,7 @@ def save_rules(
     )
     from preloop.services.policy.loader import _detect_condition_type
 
-    inventory = build_tool_inventory(db, account_id)
+    inventory = build_tool_inventory(db, account_id, reviewed_server=server_row.id)
     server = inventory._server(server_row.name)
     if server is None:
         raise ValueError("This server has no tools yet.")

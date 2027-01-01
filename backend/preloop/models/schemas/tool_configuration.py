@@ -141,6 +141,7 @@ class ApprovalWorkflowBase(RouteFields):
         "decline", description="Decision when the approval window closes unanswered"
     )
     notification_policy: NotificationPolicy | None = None
+    wake_after_approval: bool = Field(default=True, strict=True)
     question_defaults_on_timeout: Optional[bool] = Field(
         None,
         description=(

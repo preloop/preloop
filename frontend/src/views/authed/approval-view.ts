@@ -1,3 +1,10 @@
+import {
+  planOf,
+  planLine,
+  waysOf,
+  receiptOf,
+  receiptLine,
+} from '../../utils/continuation';
 import { notificationReceipts } from '../../components/notification-receipts';
 import {
   approvalBatches,
@@ -1267,12 +1274,15 @@ export class ApprovalView extends AuthedElement {
     ) {
       debugLog('Received approval update:', message);
 
-      // Update the status
+      const wasPending = this.approvalRequest.status === 'pending';
+      const wasPolling =
+        this.approvalRequest.rule_context?.mcp_execution === 'poll';
       this.approvalRequest = {
         ...this.approvalRequest,
         status: message.status,
         execution_notice: message.execution_notice,
         awaiting_poll: message.awaiting_poll,
+        wake_state: message.wake_state ?? this.approvalRequest.wake_state,
         timeout_decision: message.timeout_decision,
         timeout_approval_notice: message.timeout_approval_notice,
         // Null after a person replaced an applied default.
@@ -1300,6 +1310,17 @@ export class ApprovalView extends AuthedElement {
       if (this.submitting) {
         this.loadHistory();
         return;
+      }
+      // Only a handoff or a decision changes the viewer's plan. A later
+      // execution event already carries fresher state than a request read.
+      const handedOff =
+        !wasPolling &&
+        this.approvalRequest.rule_context?.mcp_execution === 'poll';
+      if (
+        wasPending &&
+        (this.isLive ? handedOff : this.approvalRequest.if_decided)
+      ) {
+        void this.catchUp();
       }
       if (message.type === 'approval_approved') {
         showToast(
@@ -2474,6 +2495,20 @@ export class ApprovalView extends AuthedElement {
     `;
   }
 
+  private continuationLine(request: ApprovalRequest) {
+    if (this.publicOnly) return nothing;
+    const plan = request.status === 'pending' ? planOf(request) : null;
+    const receipt = receiptOf(request.continuation);
+    const line = plan
+      ? planLine(plan, waysOf(plan)[0])
+      : receipt
+        ? receiptLine(receipt)
+        : '';
+    return line
+      ? html`<p class="case-note" role="status">${line}</p>`
+      : nothing;
+  }
+
   render() {
     const awaitingCase =
       this.isQuestion && this.caseLoading && !this.caseData && !this.publicOnly;
@@ -3112,7 +3147,7 @@ ${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule
           : ''
       }
       <sl-card>${cardBody}</sl-card>
-
+      ${this.continuationLine(request)}
       ${this.canDecide || hasDraft(request.id) ? this.renderEditor(request) : ''}
       ${this.decisionTaken ? this.renderPostDecision() : ''}
       ${
@@ -3829,6 +3864,7 @@ ${visibleText(JSON.stringify(items[first.index], null, 2))}</pre>
               )}
             </section>`
       }
+      ${this.continuationLine(request)}
       ${
         parts.question === nothing
           ? nothing

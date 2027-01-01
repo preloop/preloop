@@ -1,9 +1,10 @@
 """Discoveries group by decision identity with devices underneath."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from preloop.models import models
@@ -36,6 +37,22 @@ def report(
         first_seen_at=now,
         last_seen_at=now,
     )
+    # These are later installations on computers already reporting inventory.
+    if not db.scalar(
+        select(models.DiscoveryStart.id).filter_by(
+            account_id=user.account_id,
+            workstation_fingerprint=row.workstation_fingerprint,
+            agent_kind=row.agent_kind,
+        )
+    ):
+        db.add(
+            models.DiscoveryStart(
+                account_id=user.account_id,
+                workstation_fingerprint=row.workstation_fingerprint,
+                agent_kind=row.agent_kind,
+                received_at=row.first_seen_at - timedelta(days=180),
+            )
+        )
     db.add(row)
     db.flush()
     return row
@@ -100,15 +117,14 @@ def test_decided_identity_leaves_and_denied_stays_out(
     ]
 
 
-def test_pending_agent_type_is_its_own_row(
+def test_unruled_agent_type_does_not_create_work(
     db_session: Session, test_user: models.User
 ) -> None:
-    """An undecided agent type asks for a decision with its device count."""
+    """An observed agent is inventory until a rule asks for review."""
     report(db_session, test_user, agent="claude_code", ext="a")
     decide(db_session, test_user, "approved", agent="claude_code", ext="a")
     found = rows(db_session, test_user)
-    assert [r["id"] for r in found] == ["agent:claude_code"]
-    assert found[0]["evidence"]["devices"] == 1
+    assert found == []
 
 
 def test_manage_agents_required(db_session: Session, test_user: models.User) -> None:
@@ -120,7 +136,7 @@ def test_manage_agents_required(db_session: Session, test_user: models.User) -> 
         crud.read_counts(db_session, test_user, viewer)["by_kind"]["discoveries"] == 0
     )
     assert (
-        crud.read_counts(db_session, test_user, MANAGER)["by_kind"]["discoveries"] == 2
+        crud.read_counts(db_session, test_user, MANAGER)["by_kind"]["discoveries"] == 1
     )
 
 

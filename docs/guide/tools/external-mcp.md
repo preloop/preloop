@@ -16,6 +16,10 @@ Add external MCP servers to Preloop and wrap their tools with approval routes.
 
 For a server on your computer, use the [runner](runner-mcp.md). It supports stdio and loopback HTTP.
 
+If Preloop says that a server uses an internal address, the operator has [blocked
+internal addresses](../../operations/outbound-addresses.md). Connect that server through a
+runner, or ask the operator to allow its network.
+
 An API without an MCP server can be added directly. See [REST APIs](rest-api.md).
 
 **Key benefit:** Preloop ANY tool from ANY MCP server - deployment, database, filesystem, payment, etc.
@@ -102,6 +106,39 @@ tools:
 2. Click **Add MCP server**
 
 ### Step 2: Configure Server
+
+For a server URL or a REST API, choose **Who can use this server**.
+
+- **Everyone in the account** is the default. Existing URL and REST
+  registrations keep this setting, including servers that show who added
+  them. With a shared connection, other members and their agents can use
+  the saved credentials through Preloop. Choose
+  [Each member signs in](member-connections.md) to give everyone the same
+  tools with separate provider accounts.
+- **Only me** keeps the tools out of the team directory. Use it for your
+  own account or tools that only your agents need. Account rules, default
+  decisions, redaction, approvals, audit and plan limits still apply.
+  Account owners and administrators can review the name, host, owner and
+  last use, remove a registration or turn off private servers for members.
+  This oversight gives them no access to the tools or credentials.
+
+In **Tools**, filter by **Team** or **Only me**. In **Manage servers**,
+choose **Hide** to tidy your own view. Open **Hidden** to find those
+servers again and choose **Show** to restore them. Hiding leaves access
+unchanged. Two people can register the same URL or name privately. If a
+team tool has the same name, it takes priority. Add a prefix to call both.
+
+To change a server you added, open **Manage servers** and choose **Share**
+or **Make private**. Review the affected rules, tool sets, flows and
+agents before confirming. Making it private stops shared callers, including
+flows. The original rules remain attached if you share it again. Remove
+any shares with other accounts before making this change.
+
+Use your OAuth sign-in, a personal MCP client key issued while you were
+signed in (API purpose `mcp_client`), or an agent you connected for
+yourself through Agent Access with its own selection and sole credential.
+A general account key, a shared agent or a key issued by another caller
+cannot act as you. Keep personal credentials to yourself.
 
 The console form has these fields:
 

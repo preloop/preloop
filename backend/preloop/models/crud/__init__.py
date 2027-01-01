@@ -157,6 +157,7 @@ from .ci_principal import CiAuthorizationContext, CRUDCiPrincipal, crud_ci_princ
 from .ci_subscription import CRUDCiSubscription, crud_ci_subscription
 from .cli_client import CRUDCliClient, crud_cli_client
 from .cli_session import CRUDCliSession, crud_cli_session
+from .console_session import CRUDConsoleSession, crud_console_session
 from .comment import CRUDComment, crud_comment
 from .anthropic_import import (
     CRUDAnthropicImportConnection,
@@ -443,6 +444,8 @@ __all__ = [
     "crud_issue_cost",
     "CRUDCliSession",
     "crud_cli_session",
+    "CRUDConsoleSession",
+    "crud_console_session",
     "crud_issue_lifecycle",
     "crud_assessment",
     "crud_security_maintenance",

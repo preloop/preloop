@@ -21,6 +21,7 @@ from preloop.services.model_credentials import (
     call_with_default_model_fallback,
     check_reasoning_model_empty_content,
 )
+from preloop.services.outbound import model_call
 from preloop.utils.redaction import omit_generated_username, redact_dict
 from preloop.utils.reserved_arguments import RESERVED_ARGUMENTS
 from preloop.utils.visible_text import visible_text
@@ -141,7 +142,7 @@ def _call_summary_model(
     # Bound provider I/O as well as the coroutine deadline.
     kwargs["timeout"] = SUMMARY_ATTEMPT_TIMEOUT_SECONDS
     kwargs["num_retries"] = 0
-    response = litellm.completion(**kwargs)
+    response = model_call(litellm.completion, **kwargs)
     check_reasoning_model_empty_content(response)
     choice = response.choices[0]
     if getattr(choice, "finish_reason", None) == "length":

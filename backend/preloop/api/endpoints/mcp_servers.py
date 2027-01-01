@@ -16,7 +16,7 @@ from typing import Any, Dict, List, Literal, Optional
 from urllib.parse import urlencode
 from uuid import UUID
 
-from anyio import from_thread
+from anyio import from_thread, to_thread
 from fastapi import (
     APIRouter,
     Depends,
@@ -39,6 +39,7 @@ from preloop.models.crud import (
     crud_account,
     crud_mcp_server,
     crud_rest_api,
+    server_access,
     tool_inventory,
     tool_sets,
     upstream_connections,
@@ -53,6 +54,10 @@ from preloop.models.crud.upstream_mcp_oauth import (
     digest,
 )
 from preloop.route_fields import RouteFields, tool_output
+from preloop.services.event_webhooks.targets import (
+    INTERNAL_ADDRESS_MESSAGE,
+    is_internal_target,
+)
 from preloop.services.upstream_mcp_oauth import (
     CLIENT_REJECTION_ERRORS,
     OAuthClientRejectedError,
@@ -135,6 +140,7 @@ from preloop.services.mcp_tool_collisions import (
 )
 from preloop.utils.audit import log_config_change
 from preloop.services import runner_mcp
+from preloop.services.mcp_client_pool import MCPDiscoveryUnavailableError
 from preloop.utils.mcp_oauth_privacy import install_mcp_oauth_privacy
 from preloop.services.member_scope import ensure_rules_preserved
 from preloop.utils.permissions import (
@@ -188,6 +194,7 @@ def create_reviewed_mcp_server(
 def create_mcp_server(
     server_data: MCPServerCreate,
     reviewed: bool = False,
+    refuse_internal: bool = False,
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
 ) -> MCPServerResponse:
@@ -195,6 +202,10 @@ def create_mcp_server(
 
     Args:
         server_data: MCP server configuration data
+        reviewed: Recheck the name and prefix under a lock.
+        refuse_internal: Answer 422 for an internal address the operator blocks.
+            Without it the server is saved with that error, so an import of
+            several servers can go on.
         current_user: Current authenticated user
         db: Database session
 
@@ -204,11 +215,37 @@ def create_mcp_server(
     Raises:
         HTTPException: If creation fails or validation fails
     """
-    return _create_mcp_server(server_data, current_user, db, reviewed=reviewed)
+    return _create_mcp_server(
+        server_data,
+        current_user,
+        db,
+        reviewed=reviewed,
+        refuse_internal=refuse_internal,
+    )
+
+
+def _internal_address_refusal() -> HTTPException:
+    """The answer for a blocked address; the code lets a console add the link."""
+    return HTTPException(
+        422, {"code": "internal_address", "message": INTERNAL_ADDRESS_MESSAGE}
+    )
+
+
+def require_private(db: Session, user: User) -> None:
+    """Check current membership and account policy before making a private grant."""
+    from preloop.models.crud.server_access import check_creation
+
+    if not check_creation(db, user):
+        raise HTTPException(403, "Private servers are disabled for members.")
 
 
 def _create_mcp_server(
-    server_data: MCPServerCreate, current_user: User, db: Session, *, reviewed: bool
+    server_data: MCPServerCreate,
+    current_user: User,
+    db: Session,
+    *,
+    reviewed: bool,
+    refuse_internal: bool = False,
 ) -> MCPServerResponse:
     """Check local constraints before sending credentials, then recheck under lock."""
     ensure_permission_in_oss(db, current_user, "create_mcp_servers")
@@ -237,21 +274,32 @@ def _create_mcp_server(
             raise HTTPException(
                 422, "Each member signs in requires an authentication method."
             )
-    if reviewed:
+    if reviewed or server_data.only_me:
         _impact(db, current_user, server_data.name, server_data.tool_prefix)
     elif crud_mcp_server.get_by_name(
-        db, account_id=str(current_user.account_id), name=server_data.name
+        db,
+        account_id=str(current_user.account_id),
+        name=server_data.name,
+        owner_id=current_user.id,
     ):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"MCP server with name '{server_data.name}' already exists",
         )
 
+    # Resolved once: two answers could disagree.
+    internal = is_internal_target(server_data.url)
+    if internal and (reviewed or refuse_internal):
+        raise _internal_address_refusal()
+
     # Redaction markers carry no secret on create; drop them.
     auth_config = merge_auth_config(server_data.auth_config, None)
 
     validation_error = None
-    if server_data.auth_type == "oauth":
+    if internal:
+        # A client that imports a list of servers goes on with the next one.
+        validation_error = INTERNAL_ADDRESS_MESSAGE
+    elif server_data.auth_type == "oauth":
         logger.info(
             "Skipping connection validation for OAuth MCP server until credentials are available"
         )
@@ -260,9 +308,11 @@ def _create_mcp_server(
             _validate_server_connection, server_data, auth_config
         )
 
-    if reviewed:
+    if reviewed or server_data.only_me:
         _impact(db, current_user, server_data.name, server_data.tool_prefix, lock=True)
 
+    if server_data.only_me:
+        require_private(db, current_user)
     # Create new MCP server
     try:
         new_server = MCPServer(
@@ -282,6 +332,7 @@ def _create_mcp_server(
             obj_in={
                 "account_id": current_user.account_id,
                 "owner_user_id": current_user.id,
+                "only_me": server_data.only_me,
                 "name": new_server.name,
                 "url": new_server.url,
                 "transport": new_server.transport,
@@ -976,6 +1027,7 @@ def save_mcp_server_suggested_rules(
 class InventoryFilter(RouteFields):
     """The same predicate for a directory page and its independent count."""
 
+    audience: Literal["", "team", "mine", "hidden", "visible"] = ""
     tools: bool = False
     server_id: UUID | None = None
     query: str = Field("", max_length=255)
@@ -1239,6 +1291,8 @@ def check_server(
 
 async def _check_sign_in(url: str, impact: dict[str, Any]) -> dict[str, Any]:
     """Use the same address validation and sign-in discovery on create and edit."""
+    if await to_thread.run_sync(is_internal_target, url):
+        raise _internal_address_refusal()
     http = OAuthHTTP()
     try:
         response = await http.get(url, probe=True)
@@ -1303,11 +1357,184 @@ def preview_server_change(
     return from_thread.run(_check_sign_in, proposal.url, impact)
 
 
+class AudienceChange(BaseModel, extra="forbid"):
+    """Confirmation must refer to the current impact review."""
+
+    only_me: bool
+    revision: str
+
+
+@router.get("/mcp-server-view")
+@require_permission("view_mcp_servers")
+def server_view(
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """List personal display preferences without granting tool access."""
+    from .upstream_connections import interactive
+
+    interactive(current_user)
+    rows = tool_inventory.visible_servers(db, current_user)
+    return dict(
+        servers=[
+            dict(
+                id=row["id"],
+                name=row["name"],
+                only_me=row["only_me"],
+                owned=row["owned"],
+                hidden=row["id"] in current_user.hidden_mcp_servers,
+            )
+            for row in rows
+        ],
+        admin=tool_sets.can_manage(db, current_user),
+    )
+
+
+@router.put("/mcp-servers/{server_id}/hidden")
+@require_permission("view_mcp_servers")
+def hide_server(
+    server_id: UUID,
+    hidden: bool,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> dict[str, bool]:
+    """Hide or restore a server in this member's directory only."""
+    from .upstream_connections import interactive
+
+    interactive(current_user)
+    if not any(
+        row["id"] == server_id
+        for row in tool_inventory.visible_servers(db, current_user)
+    ):
+        raise HTTPException(404, "Server unavailable")
+    server_access.set_hidden(db, current_user, server_id, hidden)
+    return {"hidden": hidden}
+
+
+@router.get("/mcp-servers/{server_id}/audience")
+@require_permission("edit_mcp_servers")
+def audience_review(
+    server_id: UUID,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Review the account access that will change, without exporting credentials."""
+    from .upstream_connections import interactive
+
+    interactive(current_user)
+    server = _lock_server_for_edit(db, current_user, server_id, impact_revision=None)
+    if server.owner_user_id != current_user.id and server.transport != "runner":
+        raise HTTPException(404, "Server unavailable")
+    return server_access.dependencies(db, server, current_user)
+
+
+@router.put("/mcp-servers/{server_id}/audience")
+@require_permission("edit_mcp_servers")
+def change_audience(
+    server_id: UUID,
+    body: AudienceChange,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> dict[str, bool]:
+    """Preserve all server-bound rules and invalidate stale call snapshots."""
+    from .upstream_connections import interactive
+
+    interactive(current_user)
+    crud_account.lock_for_update(db, account_id=current_user.account_id)
+    if body.only_me:
+        require_private(db, current_user)
+    server = _lock_server_for_edit(db, current_user, server_id, impact_revision=None)
+    if server.owner_user_id != current_user.id or server.transport == "runner":
+        raise HTTPException(404, "Server unavailable")
+    review = server_access.dependencies(db, server, current_user)
+    if review["revision"] != body.revision or review["only_me"] == body.only_me:
+        raise HTTPException(409, "Access changed. Review the server again.")
+    if body.only_me and server_access.shared_externally(db, server_id):
+        raise HTTPException(
+            409, "Remove shares with other accounts before making this server private."
+        )
+    if not body.only_me:
+        _impact(db, current_user, server.name, server.tool_prefix, server.id)
+    server_access.change(db, server, body.only_me)
+    log_config_change(
+        db,
+        user=current_user,
+        config_type="mcp_server",
+        action="updated",
+        new_value={"id": str(server_id), "only_me": body.only_me},
+    )
+    recompute_and_audit(db, str(current_user.account_id), current_user)
+    return {"only_me": body.only_me}
+
+
+@router.get("/private-mcp-servers")
+def private_server_overview(
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Expose oversight separately from the usable catalogue."""
+    from .upstream_connections import require_admin
+
+    require_admin(db, current_user)
+    account = crud_account.get(db, id=current_user.account_id)
+    return dict(
+        enabled=account.member_private_servers,
+        servers=server_access.admin_rows(db, current_user.account_id),
+    )
+
+
+@router.put("/private-mcp-servers")
+def private_server_policy(
+    enabled: bool,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> dict[str, bool]:
+    """Control private creation and dispatch for non-administrators."""
+    from .upstream_connections import require_admin
+
+    require_admin(db, current_user)
+    server_access.set_policy(db, current_user.account_id, enabled)
+    log_config_change(
+        db,
+        user=current_user,
+        config_type="mcp_server",
+        action="updated",
+        new_value={"member_private_servers": enabled},
+    )
+    return {"enabled": enabled}
+
+
+@router.delete("/private-mcp-servers/{server_id}")
+def remove_private_server(
+    server_id: UUID,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> dict[str, bool]:
+    """Remove a private registration without exposing its configuration."""
+    from .upstream_connections import require_admin
+
+    require_admin(db, current_user)
+    if not server_access.lock_private(db, current_user.account_id, server_id):
+        raise HTTPException(404, "Server unavailable")
+    ensure_rules_preserved(db, current_user, server_id=server_id)
+    crud_mcp_server.remove(db, id=server_id, account_id=str(current_user.account_id))
+    log_config_change(
+        db,
+        user=current_user,
+        config_type="mcp_server",
+        action="deleted",
+        old_value={"id": str(server_id)},
+    )
+    recompute_and_audit(db, str(current_user.account_id), current_user)
+    return {"removed": True}
+
+
 class RunnerAccess(BaseModel, extra="forbid"):
     """Sharing requires an explicit machine-access acknowledgement."""
 
     shared: bool
     acknowledge_machine_access: bool = False
+    revision: str | None = None
 
 
 @router.put("/mcp-servers/{server_id}/runner-access")
@@ -1323,6 +1550,8 @@ def set_runner_access(
 
     interactive(current_user)
     ensure_permission_in_oss(db, current_user, "manage_mcp_servers")
+    if not body.shared:
+        require_private(db, current_user)
     server = crud_mcp_server.get(
         db, id=server_id, account_id=str(current_user.account_id), for_update=True
     )
@@ -1332,13 +1561,20 @@ def set_runner_access(
         or not runner_mcp.can_use(server, current_user)
     ):
         raise HTTPException(404, "Runner server not found")
+    if (
+        body.revision
+        and server_access.dependencies(db, server, current_user)["revision"]
+        != body.revision
+    ):
+        raise HTTPException(409, "Access changed. Review the server again.")
     if body.shared and (
         server.owner_user_id != current_user.id or not body.acknowledge_machine_access
     ):
         raise HTTPException(
             403, "Confirm account calls will run on your machine with your access."
         )
-    crud_mcp_server.update(db, db_obj=server, obj_in={"runner_shared": body.shared})
+    server_access.change(db, server, not body.shared)
+    recompute_and_audit(db, str(current_user.account_id), current_user)
     log_config_change(
         db,
         user=current_user,
@@ -1519,6 +1755,10 @@ def _server_response(
     """
     response = MCPServerResponse.model_validate(server)
     response.added_by = added_by
+    response.only_me = runner_mcp.private(server)
+    response.hidden = server.id in (
+        getattr(current_user, "hidden_mcp_servers", None) or []
+    )
     if server.transport == "runner":
         runner = (
             machines.get(server.id)
@@ -1699,6 +1939,9 @@ def update_mcp_server(
         from .upstream_connections import interactive
 
         interactive(current_user)
+    # A slow name must not hold the row, so it is resolved before the lock.
+    new_url = server_update.url
+    internal = is_internal_target(new_url) if new_url else False
     server = _lock_server_for_edit(
         db, current_user, server_id, impact_revision=impact_revision
     )
@@ -1729,6 +1972,8 @@ def update_mcp_server(
             raise HTTPException(
                 409, "Server settings or assignments changed. Check the server again."
             )
+    if internal and update_data["url"] != server.url:
+        raise _internal_address_refusal()
     revision = update_data.pop("expected_grant_revision", None)
     # Older forms echo the header even on a rename. Without a revision,
     # a changed echo is ambiguous. Keep targeted header-only edits available.
@@ -1953,14 +2198,12 @@ async def scan_mcp_server(
         db, id=server_id, account_id=str(current_user.account_id)
     )
 
-    if not server:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="MCP server not found or access denied",
-        )
-
-    if not runner_mcp.can_use(server, current_user):
-        raise HTTPException(404, "MCP server not found")
+    if not server or not runner_mcp.can_use(server, current_user):
+        raise HTTPException(404, "MCP server not found or access denied")
+    if runner_mcp.private(server) and not await run_db_off_loop(
+        lambda: server_access.allowed(db, current_user)
+    ):
+        raise HTTPException(403, "Private servers are disabled for members.")
     if getattr(server, "connection_mode", None) == "per_member":
         from .upstream_connections import require_admin
 
@@ -2026,6 +2269,8 @@ async def scan_mcp_server(
 
     except HTTPException:
         raise
+    except MCPDiscoveryUnavailableError as error:
+        raise HTTPException(502, detail=str(error)) from None
     except RestApiError as error:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
@@ -2109,7 +2354,11 @@ def _oauth_server(db: Session, server_id: str, current_user: User) -> MCPServer:
     except ValueError:
         raise HTTPException(404, "MCP server not found or access denied") from None
     server = crud_mcp_server.get(db, id=target, account_id=str(current_user.account_id))
-    if not server or getattr(server, "transport", None) == "runner":
+    if (
+        not server
+        or not runner_mcp.can_use(server, current_user)
+        or getattr(server, "transport", None) == "runner"
+    ):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="MCP server not found or access denied",
@@ -2236,6 +2485,8 @@ def register_mcp_oauth_client(
     """
     ensure_permission_in_oss(db, current_user, "edit_mcp_servers", server_id=server_id)
     server = _oauth_server(db, server_id, current_user)
+    if runner_mcp.private(server) and not server_access.allowed(db, current_user):
+        raise HTTPException(403, "Private servers are disabled for members.")
     if getattr(server, "connection_mode", None) == "per_member":
         from .upstream_connections import require_admin
 
@@ -2328,6 +2579,7 @@ def mint_authorize_token(
         {
             "sub": str(current_user.id),
             "purpose": MCP_OAUTH_AUTHORIZE_PURPOSE,
+            "jti": secrets.token_urlsafe(16),
             "server_id": server_id,
             "permission": permission,
             **({"connection_id": str(connection_id)} if connection_id else {}),
@@ -2549,6 +2801,10 @@ async def mcp_server_oauth_authorize(
                 )
                 if key in metadata
             }
+        # The link opens one sign-in. It is used up only here, so a provider
+        # failure above leaves it usable for another try.
+        if not await run_db_off_loop(lambda: _consume_start_link(db, code, payload)):
+            raise HTTPException(401, "This link was already used. Start sign-in again.")
         return await _start_authorization(
             db,
             snapshot,
@@ -2605,6 +2861,21 @@ async def mcp_server_oauth_authorize(
                 headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
             )
         raise HTTPException(400, str(error)) from None
+
+
+def _consume_start_link(db: Session, code: str, payload: dict[str, Any]) -> bool:
+    """Use up a sign-in link; False when it was used before.
+
+    A link issued before links carried an id is known by its signed content.
+    """
+    from preloop.services import rate_limit
+
+    identity = payload.get("jti") or code.rpartition(".")[0]
+    return rate_limit.consume_once(
+        db,
+        f"mcp_oauth_start:{identity}",
+        started_at=int(payload["exp"]) - MCP_OAUTH_AUTHORIZE_TTL_SECONDS,
+    )
 
 
 async def _start_authorization(

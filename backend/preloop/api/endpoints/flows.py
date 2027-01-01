@@ -633,7 +633,13 @@ def _create_flow(
         new_value={"id": str(flow.id), "name": flow.name},
     )
 
-    return _with_config_warnings(db, flow, account_id=current_user.account_id)
+    from preloop.models.crud.server_access import flow_views
+
+    return flow_views(
+        db,
+        current_user,
+        [_with_config_warnings(db, flow, account_id=current_user.account_id)],
+    )[0]
 
 
 def _reject_schedule_without_runs(schedule: Any, *, stored: Any = None) -> None:
@@ -1368,8 +1374,10 @@ def read_flows(
         include_retired=include_retired,
     )
 
+    from preloop.models.crud.server_access import flow_views
+
     _attach_flow_stats(db, flows, current_user=current_user, stats_since=stats_since)
-    return flows
+    return flow_views(db, current_user, flows)
 
 
 class FlowChoice(BaseModel):
@@ -2641,7 +2649,13 @@ def clone_preset(
         flow_crud=crud_flow,
         created_by_user_id=getattr(current_user, "id", None),
     )
-    return _with_config_warnings(db, cloned, account_id=current_user.account_id)
+    from preloop.models.crud.server_access import flow_views
+
+    return flow_views(
+        db,
+        current_user,
+        [_with_config_warnings(db, cloned, account_id=current_user.account_id)],
+    )[0]
 
 
 @router.post("/flows/run-preset", response_model=schemas.RunPresetResponse)
@@ -7130,8 +7144,14 @@ def read_flow(
     flow.recent_commit_trigger_skips = [
         {**event.event_data, "timestamp": event.timestamp} for event in skips
     ]
+    from preloop.models.crud.server_access import flow_views
+
     set_flow_etag(response, getattr(flow, "config_revision", None))
-    return _with_config_warnings(db, flow, account_id=current_user.account_id)
+    return flow_views(
+        db,
+        current_user,
+        [_with_config_warnings(db, flow, account_id=current_user.account_id)],
+    )[0]
 
 
 @router.get("/flows/{flow_id}/review-cost")
@@ -7283,6 +7303,18 @@ def prepare_flow_update(
     from preloop.services.flow_conversations import interactive_settings
     from preloop.services.approval_window import APPROVAL_WINDOW_MIN_SECONDS
 
+    if {"allowed_mcp_servers", "allowed_mcp_tools"} & flow_in.model_fields_set:
+        from preloop.models.crud.server_access import flow_views
+
+        visible = flow_views(db, current_user, [flow])[0]
+        if (
+            visible.allowed_mcp_servers != flow.allowed_mcp_servers
+            or visible.allowed_mcp_tools != flow.allowed_mcp_tools
+        ):
+            raise HTTPException(
+                409,
+                "This flow has unavailable tools. Its tool selection cannot be replaced.",
+            )
     window = flow_in.approval_window_seconds
     if window is not None and window < APPROVAL_WINDOW_MIN_SECONDS:
         if window != flow.approval_window_seconds:
@@ -7881,7 +7913,13 @@ def update_flow(
     )
 
     set_flow_etag(response, getattr(flow, "config_revision", None))
-    return _with_config_warnings(db, flow, account_id=current_user.account_id)
+    from preloop.models.crud.server_access import flow_views
+
+    return flow_views(
+        db,
+        current_user,
+        [_with_config_warnings(db, flow, account_id=current_user.account_id)],
+    )[0]
 
 
 _FLOW_DELETE_DESCRIPTION = """Delete a flow and its execution history.
@@ -8457,8 +8495,8 @@ async def trigger_flow_via_webhook(
     ``attachments.0.title_link`` / ``data.issue.id``; payloads with neither
     identity are never deduplicated.
     """
-    # Get the flow without account filtering
-    flow = crud_flow.get(db=db, id=flow_id)
+    # The webhook has no signed-in member to check the account for us.
+    flow = crud_flow.get(db=db, id=flow_id, active_only=True)
     if not flow:
         raise HTTPException(status_code=404, detail="Flow not found")
 

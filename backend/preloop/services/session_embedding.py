@@ -66,6 +66,7 @@ from preloop.models.models.session_search_document import (
     SessionSearchDocument,
 )
 from preloop.services.model_pricing import estimate_external_model_usage_cost
+from preloop.services.outbound import sync_client
 
 logger = logging.getLogger(__name__)
 
@@ -162,12 +163,10 @@ class OpenAICompatibleEmbeddingProvider:
             # width is validated against the column before anything is stored.
             payload["dimensions"] = self.dimensions
         try:
-            response = httpx.post(
-                f"{self.base_url}/embeddings",
-                json=payload,
-                headers=headers,
-                timeout=self.timeout,
-            )
+            with sync_client(timeout=self.timeout) as client:
+                response = client.post(
+                    f"{self.base_url}/embeddings", json=payload, headers=headers
+                )
             response.raise_for_status()
             body = response.json()
         except (httpx.HTTPError, ValueError) as exc:

@@ -815,3 +815,62 @@ def dismiss_inbox_items(
         scope=console_preference.scope_key(current_user, _operator),
         results=[InboxDismissResult(**vars(by_id[item.id])) for item in payload.items],
     )
+
+
+class InventoryAcceptance(BaseModel):
+    """The exact review displayed to the signed-in person."""
+
+    token: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+@router.get("/inbox/inventory/{review_id}")
+def preview_inventory(
+    review_id: UUID,
+    user: models.User = Depends(get_current_active_user),
+    _operator: UUID | None = Depends(operator_id),
+    db: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """List a first inventory for its assigned reviewer in either console."""
+    from preloop.models.crud import inventory_review
+
+    try:
+        return inventory_review.review(db, user, review_id)
+    except ValueError as exc:
+        raise HTTPException(409, inventory_review.CHANGED) from exc
+
+
+@router.post("/inbox/inventory/{review_id}")
+def approve_inventory(
+    review_id: UUID,
+    body: InventoryAcceptance,
+    user: models.User = Depends(get_current_active_user),
+    _operator: UUID | None = Depends(operator_id),
+    db: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Approve only the versions in a current personal review."""
+    from preloop.models.crud import inventory_review
+    from preloop.services.fleet_findings import evaluate_fleet_findings
+    from preloop.utils.audit import decision_actor, log_config_change
+
+    try:
+        result = inventory_review.review(db, user, review_id, token=body.token)
+        if result["approved"]:
+            log_config_change(
+                db,
+                user=user,
+                config_type="discovery_inventory",
+                action="approved",
+                new_value={
+                    "review_id": str(review_id),
+                    "approved": result["approved"],
+                    "decided_by": decision_actor(user),
+                },
+                commit=False,
+            )
+        db.commit()
+    except ValueError as exc:
+        db.rollback()
+        raise HTTPException(409, inventory_review.CHANGED) from exc
+    if result["approved"]:
+        evaluate_fleet_findings(db, account_id=user.account_id)
+    return result

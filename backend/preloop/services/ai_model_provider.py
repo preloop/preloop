@@ -412,8 +412,11 @@ def _resolve_endpoint_host_uncached(
     """One system-resolver lookup for :func:`_resolve_endpoint_host`."""
     import socket
 
+    from preloop.services.event_webhooks.targets import resolver_name
+
+    name = resolver_name(host, _allowed_endpoint_networks())
     try:
-        infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+        infos = socket.getaddrinfo(name, None, type=socket.SOCK_STREAM)
     except (socket.gaierror, UnicodeError):
         # Nothing to dial means nothing to refuse. Failing closed here would
         # turn a transient DNS error into a 400 (and block saving an endpoint
@@ -441,6 +444,12 @@ LOCAL_MODEL_ROUTE_HINT = (
 )
 
 
+INTERNAL_MODEL_ADDRESS = (
+    "This is an internal address, so Preloop cannot connect to it. "
+    + LOCAL_MODEL_ROUTE_HINT
+)
+
+
 def _endpoint_address_error(
     ip: ipaddress.IPv4Address | ipaddress.IPv6Address,
     networks: list[ipaddress.IPv4Network | ipaddress.IPv6Network],
@@ -449,8 +458,18 @@ def _endpoint_address_error(
 
     Link-local and unspecified addresses stay refused even when listed in
     ``MODEL_ENDPOINT_ALLOWED_CIDRS``. Loopback and private addresses are
-    refused unless the operator listed a CIDR that contains them.
+    refused unless the operator listed a CIDR that contains them. While the
+    backend is kept away from internal addresses, one sentence covers every
+    refusal, and ranges that are neither private nor public are refused too.
     """
+    from preloop.services.event_webhooks.targets import (
+        blocked_reason_for_address,
+        outbound_targets_guarded,
+    )
+
+    if outbound_targets_guarded():
+        refused = blocked_reason_for_address(str(ip), networks)
+        return INTERNAL_MODEL_ADDRESS if refused else None
     if ip.is_unspecified or ip.is_link_local or ip.is_multicast or ip.is_reserved:
         return "api_endpoint must not use a link-local or unspecified address"
     if ip.is_loopback or ip.is_private:
@@ -513,9 +532,19 @@ def validate_gateway_api_endpoint(
             ipaddress.ip_address("127.0.0.1")
         ]
     else:
+        from preloop.services.event_webhooks.targets import (
+            is_internal_host_name,
+            outbound_targets_guarded,
+        )
+
         literal = _parse_ip_literal(host)
         if literal is not None:
             addresses = [literal]
+        elif (
+            outbound_targets_guarded() and not networks and is_internal_host_name(host)
+        ):
+            # Before the lookup, so the answer does not tell which names exist.
+            raise ProviderValidationError(INTERNAL_MODEL_ADDRESS)
         else:
             addresses = (resolve or _resolve_endpoint_host)(host)
     for ip in addresses:

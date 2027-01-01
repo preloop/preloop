@@ -73,7 +73,7 @@ async def test_snapshot_releases_db_before_introspection_and_copies_credentials(
         patch.object(gateway.grant_introspector, "evaluate", side_effect=evaluate),
     ):
         snapshot, grant = await gateway._prepare_grant_dispatch("account", "first_read")
-    resolve.assert_called_once_with(db, "account", "first_read")
+    resolve.assert_called_once_with(db, "account", "first_read", None)
     introspect.assert_awaited_once()
     assert introspect.await_args.args[0] == "synthetic-bearer"
     assert introspect.await_args.kwargs == {"server_id": "server-a"}

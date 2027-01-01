@@ -8,6 +8,7 @@ from sqlalchemy import String, and_, cast, delete, func, or_, select, true, tupl
 from sqlalchemy.orm import Session, defer
 
 from preloop.models import models
+from .server_access import visible_sql, private_sql
 from preloop.schemas.access_rule import AccessRuleDefinition
 from preloop.models.crud.access_rule import _managed_ids
 from preloop.models.crud.tool_sets import _callers
@@ -18,6 +19,7 @@ def directory(
     account: models.Account,
     kind: str,
     *,
+    viewer: models.User | None = None,
     q: str = "",
     state: str = "",
     sort: str = "",
@@ -44,7 +46,16 @@ def directory(
                 owner,
                 and_(owner.id == table.mcp_server_id, owner.account_id == account.id),
             )
-            .where(table.account_id == account.id)
+            .where(
+                table.account_id == account.id,
+                # On the base, so totals never count a route the viewer cannot list.
+                or_(
+                    owner.id.is_(None),
+                    visible_sql(owner, viewer)
+                    if viewer is not None
+                    else ~private_sql(owner),
+                ),
+            )
         )
         keys = {
             "name": func.lower(table.tool_name),

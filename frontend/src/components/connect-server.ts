@@ -40,6 +40,7 @@ import {
 import { showToast } from './confirm-dialog';
 import { FormDraft } from '../controllers/form-draft';
 import { plainAddress } from '../services/form-drafts';
+import { INTERNAL_ADDRESS, withGuideLink } from '../utils/internal-address';
 import { failureText, NOT_REACHED } from '../utils/save-failure';
 import { MCPServerForm, normalizeToolPrefix } from './mcp-server-form';
 import {
@@ -86,6 +87,7 @@ interface Receipt {
 
 /** What a person entered. Keys and client secrets are never part of it. */
 interface TypedServer {
+  onlyMe?: boolean;
   entry?: string;
   name: string;
   url: string;
@@ -138,6 +140,7 @@ export class ConnectServer extends MCPServerForm {
   private readonly draft = new FormDraft<TypedServer>(this, {
     kind: 'server',
     read: () => ({
+      onlyMe: this.onlyMe,
       entry: this._catalogEntry?.id ?? this.draftEntry,
       name: this.serverName,
       url: plainAddress(this.serverUrl.trim()),
@@ -307,6 +310,7 @@ export class ConnectServer extends MCPServerForm {
     this.transport = typed.transport;
     this.authType = typed.auth;
     this.agentKeyHeader = typed.header;
+    this.onlyMe = typed.onlyMe === true;
     this.connectionMode = typed.mode;
     this.oauthClientId = typed.clientId;
     this.oauthIssuer = typed.issuer;
@@ -315,6 +319,7 @@ export class ConnectServer extends MCPServerForm {
     if (typed.checked) this.checkedUrl = typed.url;
   }
   private startOver(): void {
+    this.onlyMe = false;
     this.draft.finish();
     this.draftEntry = '';
     if (this.server) {
@@ -542,7 +547,9 @@ export class ConnectServer extends MCPServerForm {
             ? 'bearer'
             : 'none';
       this.connectionMode =
-        result.can_manage && this.authType !== 'none' ? 'per_member' : 'shared';
+        !this.onlyMe && result.can_manage && this.authType !== 'none'
+          ? 'per_member'
+          : 'shared';
     }
     const first = this.checkedUrl !== this.serverUrl;
     this.checkedUrl = this.serverUrl;
@@ -663,10 +670,14 @@ export class ConnectServer extends MCPServerForm {
         'This name or prefix is in use. Go back and choose a different one.'
       );
     if ([401, 403].includes(response.status)) return stop(access);
-    if (response.status === 422)
+    if (response.status === 422) {
+      const { detail } = await response.json().catch(() => ({}));
       return refuse(
-        'The server settings were refused. Go back and check them again.'
+        detail?.code === INTERNAL_ADDRESS && typeof detail.message === 'string'
+          ? detail.message
+          : 'The server settings were refused. Go back and check them again.'
       );
+    }
     if (response.status !== 201) return stop();
 
     const saved: Receipt | undefined = await response
@@ -1084,7 +1095,11 @@ export class ConnectServer extends MCPServerForm {
       </details>`;
   }
   private signin(): unknown {
-    return html`<p>Choose how people will sign in to ${this.serverName}.</p>
+    return html`${this.audience()}
+      <p>
+        ${this.onlyMe || this.server?.only_me ? 'Choose how you will sign in to' : 'Choose how people will sign in to'}
+        ${this.serverName}.
+      </p>
       ${this.unchecked ? html`<p>The address was not checked, so Preloop cannot suggest a sign-in. Choose the one this server needs.</p>` : nothing}
       <sl-select
         name="auth_type"
@@ -1095,7 +1110,7 @@ export class ConnectServer extends MCPServerForm {
           this.bearerToken = '';
           this.oauthClientSecret = '';
           this.connectionMode =
-            this.impact?.can_manage && this.authType !== 'none'
+            !this.onlyMe && this.impact?.can_manage && this.authType !== 'none'
               ? 'per_member'
               : 'shared';
         }}
@@ -1106,7 +1121,7 @@ export class ConnectServer extends MCPServerForm {
         ><sl-option value="api_key">API key header</sl-option>
       </sl-select>
       ${
-        this.authType !== 'none' && this.impact?.can_manage
+        !this.onlyMe && this.authType !== 'none' && this.impact?.can_manage
           ? html` <sl-select
               label="Who signs in"
               name="connection_mode"
@@ -1125,6 +1140,8 @@ export class ConnectServer extends MCPServerForm {
       ${this.authType === 'oauth' ? this.moreOptions(this._oauthFields(), !!this.impact?.can_manage) : nothing}`;
   }
   private consequence(): string {
+    if (this.onlyMe || this.server?.only_me)
+      return 'Only you and your personal agents can use this server. Account rules and approvals still apply.';
     return this.authType === 'none'
       ? 'The server will receive calls without a credential.'
       : this.connectionMode === 'per_member'
@@ -1243,7 +1260,7 @@ export class ConnectServer extends MCPServerForm {
               <p role="status">
                 ${this.saved?.status === 'unknown' ? 'Server status unavailable.' : this.scanFailure ? 'Server saved, but the scan failed.' : 'Server saved, discovery unverified.'}
               </p>
-              ${this.scanFailure ? html`<p class="reason">${this.scanFailure}</p>` : nothing}
+              ${this.scanFailure ? html`<p class="reason">${withGuideLink(this.scanFailure)}</p>` : nothing}
               ${!this.scanAllowed && this.saved?.status !== 'unknown' ? html`<p>Ask an account admin to check discovery.</p>` : nothing}
             `
       }
@@ -1334,7 +1351,7 @@ export class ConnectServer extends MCPServerForm {
         ${this.savedConnection(this.step === 3 ? this.saved : (this.refreshed ?? this.server))}
         ${choosing ? this._renderCatalog() : this.step === 0 ? this.serverFields() : this.step === 1 ? this.signin() : this.step === 2 ? this.impactReview() : this.receipt()}
       </div>
-      ${this.errorMessage ? html`<p role="alert">${this.errorMessage}</p>` : nothing}
+      ${this.errorMessage ? html`<p role="alert">${withGuideLink(this.errorMessage)}</p>` : nothing}
       ${this.step === 0 ? this.privateNotice() : nothing}
       <p role="status" ?hidden=${!this.progress && !this.askedNotice}>
         ${this.progress || this.askedNotice}

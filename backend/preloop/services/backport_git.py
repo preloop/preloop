@@ -27,6 +27,8 @@ from pathlib import Path
 from typing import Literal, Optional
 from urllib.parse import urlsplit
 
+from preloop.services.outbound import git_network_options
+
 GIT_TIMEOUT_SECONDS = 300
 MAX_GIT_OUTPUT_BYTES = 4 * 1024 * 1024
 MAX_CONFLICTING_FILES = 200
@@ -206,8 +208,17 @@ class BackportWorkspace:
             BackportGitError: Git could not run, timed out, produced too much
                 output, or failed while ``check`` was set.
         """
+        # Only commands that contact the remote resolve it, each time anew.
+        remote = {"fetch", "push", "ls-remote"} & set(args[:1])
+        try:
+            options = git_network_options(self.repository_url) if remote else []
+        except ValueError as exc:
+            raise BackportGitError(
+                "The repository address is not allowed or does not resolve"
+            ) from exc
         command = [
             self._git,
+            *options,
             "-c",
             f"core.hooksPath={os.devnull}",
             "-c",

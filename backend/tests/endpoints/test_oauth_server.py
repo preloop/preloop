@@ -108,7 +108,7 @@ class TestTokenExchangeRedirectUri:
         code.expires_at = time.time() + 600
         code.redirect_uri = redirect_uri
         code.code_challenge = code_challenge
-        code.client_id = "test_client"
+        code.client_id = "cli"
         code.user_id = uuid4()
         code.account_id = uuid4()
         code.scopes = []
@@ -134,7 +134,7 @@ class TestTokenExchangeRedirectUri:
                 data={
                     "grant_type": "authorization_code",
                     "code": "test_code",
-                    "client_id": "test_client",
+                    "client_id": "cli",
                     "redirect_uri": "",  # empty — should be rejected
                 },
             )
@@ -162,7 +162,7 @@ class TestTokenExchangeRedirectUri:
                 data={
                     "grant_type": "authorization_code",
                     "code": "test_code",
-                    "client_id": "test_client",
+                    "client_id": "cli",
                     "redirect_uri": "http://evil.com/steal",
                 },
             )
@@ -196,7 +196,7 @@ class TestTokenExchangeRedirectUri:
                 data={
                     "grant_type": "authorization_code",
                     "code": "test_code",
-                    "client_id": "test_client",
+                    "client_id": "cli",
                     "redirect_uri": "http://localhost/cb",
                 },
             )
@@ -372,6 +372,13 @@ def _jwt_refresh_patches(user):
         )
     )
     stack.enter_context(patch("preloop.models.crud.crud_user.get", return_value=user))
+    # The session is a mock; rotation has its own database tests.
+    stack.enter_context(
+        patch(
+            "preloop.models.crud.crud_console_session.rotate",
+            side_effect=lambda db, **kwargs: kwargs["new_jti"],
+        )
+    )
     return stack
 
 

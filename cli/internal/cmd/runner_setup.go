@@ -147,10 +147,11 @@ with ask_me as the default. forbidden does not install.
 Use --yes --flow-execution-consent=always|ask_me|never for unattended setup.
 Managed installations use runner.flow_execution_consent from managed config.
 
-The service starts on login, connects outbound to this instance, and can
-run flow executions on this machine. It reports installed agent harnesses
-and never reads harness credentials. Remote sessions stay off until enabled
-per harness. Remove it with 'preloop runner disable'.
+The service starts on login and connects outbound to this instance.
+It connects MCP servers and models on this computer and can run flows.
+Choose never for flows to keep local connections without running flows.
+It reports installed agent harnesses and never reads harness credentials.
+Remote sessions stay off until enabled per harness. Remove it with 'preloop runner disable'.
 
 On Windows the service is a logon task registered for your user only; it
 needs no elevation. When a device policy blocks task creation the error
@@ -287,7 +288,7 @@ func performRunnerSetup(req runnerSetupRequest) error {
 		answer, err := promptForTextInput(
 			req.In.(*bufio.Reader),
 			req.Out,
-			"Install a Preloop runner on this machine? Only needed to run Preloop flows here. [y/N] ",
+			"Install a Preloop runner on this machine? Connect local MCP servers and models, with or without flows. [y/N] ",
 		)
 		if err != nil {
 			fmt.Fprintf(
@@ -409,7 +410,8 @@ func runnerSetupConsequences(instance string) string {
 	}
 	return fmt.Sprintf(`A background service is installed and starts when you log in.
 It connects outbound only, to %s.
-It can run flow executions on this machine.
+It connects MCP servers and models on this computer and can run flows.
+Choose never for flows to keep local connections without running flows.
 It reports installed agent harnesses (names, versions, and whether each one is signed in). It never reads or forwards harness credentials.
 Remote sessions stay off until you enable them for a harness.
 Remove it with: preloop runner disable

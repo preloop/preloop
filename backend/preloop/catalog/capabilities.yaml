@@ -402,7 +402,8 @@ capabilities:
   destinations: [page.tools, draft.server.connect]
   docs: [architecture/mcp, guide/tools/builtin, guide/tools/external-mcp, guide/tools/rest-api,
     guide/tools/runner-mcp, guide/tools/upstream-connection-modes, guide/tools/member-connections]
-  areas: [mcp, mcp-servers, server-requests, tools, tool-configurations]
+  areas: [mcp, mcp-servers, mcp-server-view, private-mcp-servers, server-requests, tools,
+    tool-configurations]
   parts:
   - id: own-sign-ins
     title: Let each person use their own sign-in
@@ -948,7 +949,8 @@ capabilities:
   actions: []
   destinations: []
   docs: [operations/installation, operations/windows-wsl2, operations/kubernetes-helm,
-    operations/tls, operations/production-hardening, operations/upgrade, operations/backup-and-restore,
+    operations/tls, operations/production-hardening, operations/outbound-addresses,
+    operations/upgrade, operations/backup-and-restore,
     operations/schema-migrations, operations/database-credentials, operations/credential-storage-upgrade,
     operations/pgbouncer, operations/rate-limiting, operations/monitoring-and-health,
     operations/data-retention, operations/api-traffic-and-account-health, operations/audit-outbox,

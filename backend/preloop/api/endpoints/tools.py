@@ -524,6 +524,10 @@ BUILTIN_TOOLS = [
                     "type": "string",
                     "description": "The approval request ID returned by a tool that triggered an approval route",
                 },
+                "wake_url": {
+                    "type": "string",
+                    "description": "Register an HTTPS notification without collecting the result.",
+                },
             },
             "required": ["request_id"],
         },
@@ -2008,6 +2012,29 @@ def _restore_route_credentials(data: dict[str, Any], workflow: Any = None) -> No
                 raise HTTPException(422, str(exc)) from exc
 
 
+def _refuse_internal_webhook(data: dict[str, Any], workflow: Any = None) -> None:
+    """Say at once that a route's new webhook address cannot be reached.
+
+    The delivery worker checks every address again when it connects.
+    """
+    from types import SimpleNamespace
+
+    from preloop.services.event_webhooks.approval_shim import config_webhook_url
+    from preloop.services.event_webhooks.targets import (
+        INTERNAL_TARGET_MESSAGE,
+        is_internal_target,
+    )
+
+    fields = ("approval_type", "approval_config", "channel_configs")
+    url = config_webhook_url(
+        SimpleNamespace(
+            **{key: data.get(key, getattr(workflow, key, None)) for key in fields}
+        )
+    )
+    if url and url != config_webhook_url(workflow) and is_internal_target(url):
+        raise HTTPException(400, INTERNAL_TARGET_MESSAGE)
+
+
 def _response_with_new_webhook_secret(db: Session, workflow: Any) -> Any:
     """Build the workflow response, generating and showing a secret once.
 
@@ -2167,6 +2194,7 @@ async def create_approval_workflow(
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
     _restore_route_credentials(workflow_data.model_dump(exclude_unset=True))
+    await run_in_threadpool(_refuse_internal_webhook, workflow_data.model_dump())
     # Check if workflow with same name already exists
     existing_workflow = crud_approval_workflow.get_by_name(
         db, account_id=str(account.id), name=workflow_data.name
@@ -2375,6 +2403,7 @@ async def update_approval_workflow(
                 )
 
         _restore_route_credentials(update_data, workflow)
+        await run_in_threadpool(_refuse_internal_webhook, update_data, workflow)
 
         # A client that round-trips approval_config never sees the stored
         # signing secret (reads hide it), so carry it over rather than wipe it.

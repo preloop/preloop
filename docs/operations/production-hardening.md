@@ -29,6 +29,10 @@ links to a page with the details.
   `securityHeaders.csp.mode` defaults to `report-only`. Move it to `enforce`
   after you check the browser console for violations. See
   [Configure HSTS](tls.md#strict-transport-security-hsts).
+- [ ] **Block internal addresses if people you do not know can sign up.** Set
+  `OUTBOUND_BLOCK_PRIVATE_TARGETS=true` (Helm `outbound.blockPrivateTargets`),
+  so members cannot point Preloop at services on your network. See
+  [Keep Preloop away from internal addresses](outbound-addresses.md).
 - [ ] **Rotate and scope database credentials.** See
   [Database credentials](database-credentials.md).
 - [ ] **Pool database connections.** On Helm, put PgBouncer in front of

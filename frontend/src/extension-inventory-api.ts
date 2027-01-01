@@ -87,6 +87,8 @@ export type ExtensionSource =
   | 'builtin'
   | 'unknown';
 export interface ExtensionDetails {
+  skill_origin?: string;
+  read_problem?: string;
   name?: string;
   description?: string;
   description_withheld?: boolean;

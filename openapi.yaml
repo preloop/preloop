@@ -729,10 +729,12 @@ paths:
       tags:
       - Auth
       summary: Refresh Token
-      description: "Refresh an access token using a refresh token.\n\nArgs:\n    request:\
-        \ Refresh token request.\n\nReturns:\n    New access token.\n\nRaises:\n \
-        \   HTTPException: 401 if the refresh token is invalid, revoked or\n     \
-        \   expired; 503 if the database could not be asked."
+      description: "Refresh an access token using a refresh token.\n\nThe refresh\
+        \ token is replaced too. The replaced one keeps working until\nshortly after\
+        \ the new pair is first used, then it is refused.\n\nArgs:\n    request: Refresh\
+        \ token request.\n\nReturns:\n    New access token.\n\nRaises:\n    HTTPException:\
+        \ 401 if the refresh token is invalid, revoked, used or\n        expired;\
+        \ 503 if the database could not be asked."
       operationId: refresh_token_api_v1_auth_refresh_post
       requestBody:
         content:
@@ -5940,16 +5942,52 @@ paths:
       security:
       - bearerAuth: []
       x-restricted-ci: deny
+  /api/v1/agents/extension-risk/inventory:
+    post:
+      tags:
+      - Agent discovery
+      summary: Preview Inventory Risk
+      description: Preview present text and model prices. Only resume already confirmed
+        jobs.
+      operationId: preview_inventory_risk_api_v1_agents_extension_risk_inventory_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RiskInventoryRequest'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RiskInventory'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
   /api/v1/agents/extension-risk/checks:
     post:
       tags:
       - Agent discovery
       summary: Start Risk Checks
-      description: "Check waiting items that have text and no result.\n\nThe calls\
-        \ run as this person, under the account's budgets. An item that\nhas a result\
-        \ is never checked again.\n\nRaises:\n    HTTPException: 409 when another\
-        \ model than the one shown would answer,\n        403 when this person may\
-        \ not turn automatic checks on."
+      description: "Check confirmed inventory versions or waiting Inbox items.\n\n\
+        The calls run as this person, under the account's budgets. An item that\n\
+        has a result is never checked again.\n\nRaises:\n    HTTPException: 409 when\
+        \ another model than the one shown would answer,\n        403 when this person\
+        \ may not turn automatic checks on."
       operationId: start_risk_checks_api_v1_agents_extension_risk_checks_post
       requestBody:
         content:
@@ -16493,9 +16531,13 @@ paths:
       - MCP Servers
       summary: Create Mcp Server
       description: "Create a new external MCP server configuration.\n\nArgs:\n   \
-        \ server_data: MCP server configuration data\n    current_user: Current authenticated\
-        \ user\n    db: Database session\n\nReturns:\n    Created MCP server\n\nRaises:\n\
-        \    HTTPException: If creation fails or validation fails"
+        \ server_data: MCP server configuration data\n    reviewed: Recheck the name\
+        \ and prefix under a lock.\n    refuse_internal: Answer 422 for an internal\
+        \ address the operator blocks.\n        Without it the server is saved with\
+        \ that error, so an import of\n        several servers can go on.\n    current_user:\
+        \ Current authenticated user\n    db: Database session\n\nReturns:\n    Created\
+        \ MCP server\n\nRaises:\n    HTTPException: If creation fails or validation\
+        \ fails"
       operationId: create_mcp_server_api_v1_mcp_servers_post
       security:
       - bearerAuth: []
@@ -16507,6 +16549,13 @@ paths:
           type: boolean
           default: false
           title: Reviewed
+      - name: refuse_internal
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Refuse Internal
       requestBody:
         required: true
         content:
@@ -16862,6 +16911,19 @@ paths:
           - type: string
           - type: 'null'
           title: Routes
+      - name: audience
+        in: query
+        required: false
+        schema:
+          enum:
+          - ''
+          - team
+          - mine
+          - hidden
+          - visible
+          type: string
+          default: ''
+          title: Audience
       - name: tools
         in: query
         required: false
@@ -17224,6 +17286,269 @@ paths:
                 additionalProperties: true
                 title: Response Preview Server Change Api V1 Mcp Servers  Server Id  Impact
                   Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/mcp-server-view:
+    get:
+      tags:
+      - MCP Servers
+      summary: Server View
+      description: List personal display preferences without granting tool access.
+      operationId: server_view_api_v1_mcp_server_view_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Server View Api V1 Mcp Server View Get
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/mcp-servers/{server_id}/hidden:
+    put:
+      tags:
+      - MCP Servers
+      summary: Hide Server
+      description: Hide or restore a server in this member's directory only.
+      operationId: hide_server_api_v1_mcp_servers__server_id__hidden_put
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: server_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Server Id
+      - name: hidden
+        in: query
+        required: true
+        schema:
+          type: boolean
+          title: Hidden
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: boolean
+                title: Response Hide Server Api V1 Mcp Servers  Server Id  Hidden
+                  Put
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/mcp-servers/{server_id}/audience:
+    get:
+      tags:
+      - MCP Servers
+      summary: Audience Review
+      description: Review the account access that will change, without exporting credentials.
+      operationId: audience_review_api_v1_mcp_servers__server_id__audience_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: server_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Server Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Audience Review Api V1 Mcp Servers  Server Id  Audience
+                  Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+    put:
+      tags:
+      - MCP Servers
+      summary: Change Audience
+      description: Preserve all server-bound rules and invalidate stale call snapshots.
+      operationId: change_audience_api_v1_mcp_servers__server_id__audience_put
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: server_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Server Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AudienceChange'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: boolean
+                title: Response Change Audience Api V1 Mcp Servers  Server Id  Audience
+                  Put
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/private-mcp-servers:
+    get:
+      tags:
+      - MCP Servers
+      summary: Private Server Overview
+      description: Expose oversight separately from the usable catalogue.
+      operationId: private_server_overview_api_v1_private_mcp_servers_get
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Private Server Overview Api V1 Private Mcp Servers
+                  Get
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+    put:
+      tags:
+      - MCP Servers
+      summary: Private Server Policy
+      description: Control private creation and dispatch for non-administrators.
+      operationId: private_server_policy_api_v1_private_mcp_servers_put
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: enabled
+        in: query
+        required: true
+        schema:
+          type: boolean
+          title: Enabled
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: boolean
+                title: Response Private Server Policy Api V1 Private Mcp Servers Put
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/private-mcp-servers/{server_id}:
+    delete:
+      tags:
+      - MCP Servers
+      summary: Remove Private Server
+      description: Remove a private registration without exposing its configuration.
+      operationId: remove_private_server_api_v1_private_mcp_servers__server_id__delete
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: server_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Server Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: boolean
+                title: Response Remove Private Server Api V1 Private Mcp Servers  Server
+                  Id  Delete
         '422':
           description: Validation Error
           content:
@@ -27953,6 +28278,7 @@ paths:
         schema:
           type: string
           maxLength: 100
+          pattern: ^[^\x00]*$
           default: ''
           title: Search
       - name: offset
@@ -28040,6 +28366,7 @@ paths:
         schema:
           type: string
           maxLength: 100
+          pattern: ^[^\x00]*$
           default: ''
           title: Search
       - name: offset
@@ -29015,6 +29342,91 @@ paths:
           description: Credential verification unavailable
       security:
       - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/console/inbox/inventory/{review_id}:
+    get:
+      tags:
+      - Console
+      summary: Preview Inventory
+      description: List a first inventory for its assigned reviewer in either console.
+      operationId: preview_inventory_api_v1_console_inbox_inventory__review_id__get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: review_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Review Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Preview Inventory Api V1 Console Inbox Inventory  Review
+                  Id  Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+    post:
+      tags:
+      - Console
+      summary: Approve Inventory
+      description: Approve only the versions in a current personal review.
+      operationId: approve_inventory_api_v1_console_inbox_inventory__review_id__post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: review_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Review Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InventoryAcceptance'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Approve Inventory Api V1 Console Inbox Inventory  Review
+                  Id  Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
       x-restricted-ci: deny
   /api/v1/console/outcomes:
     get:
@@ -48229,7 +48641,12 @@ paths:
       tags:
       - Runners
       summary: Register Runner
-      description: Register a new runner or resume an existing one for this account.
+      description: 'Register a new runner or resume an existing one for this account.
+
+
+        Resuming returns a new token, so it needs the runner''s owner or an account
+
+        administrator.'
       operationId: register_runner_api_v1_runners_register_post
       requestBody:
         content:
@@ -48260,6 +48677,54 @@ paths:
       - bearerAuth: []
       x-restricted-ci: deny
   /api/v1/runners/{runner_id}/mcp:
+    put:
+      tags:
+      - Runners
+      summary: Replace Runner Mcp
+      description: Rotate local consent without importing settings or replacing tool
+        rules.
+      operationId: replace_runner_mcp_api_v1_runners__runner_id__mcp_put
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: runner_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Runner Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RunnerMCPRegistration'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: string
+                  format: uuid
+                title: Response Replace Runner Mcp Api V1 Runners  Runner Id  Mcp
+                  Put
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
     post:
       tags:
       - Runners
@@ -48690,6 +49155,9 @@ paths:
       - Runners
       summary: Rotate Runner Token
       description: 'Mint a new runner token; the previous one is rejected immediately.
+
+
+        Needs the runner''s owner or an account administrator.
 
 
         The new token is in this response and nowhere else. A socket
@@ -61583,6 +62051,10 @@ components:
           anyOf:
           - $ref: '#/components/schemas/NotificationPolicy'
           - type: 'null'
+        wake_after_approval:
+          type: boolean
+          title: Wake After Approval
+          default: true
         question_defaults_on_timeout:
           anyOf:
           - type: boolean
@@ -64036,6 +64508,12 @@ components:
       description: Extracted agent name.
     AgentPermissionCheckRequest:
       properties:
+        mcp_tool_use_id:
+          anyOf:
+          - type: string
+            maxLength: 200
+          - type: 'null'
+          title: Mcp Tool Use Id
         hook_wait_seconds:
           anyOf:
           - type: integer
@@ -67457,6 +67935,11 @@ components:
         status:
           type: string
           title: Status
+        wake_state:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Wake State
         delivery:
           items:
             additionalProperties:
@@ -68181,6 +68664,10 @@ components:
           anyOf:
           - $ref: '#/components/schemas/NotificationPolicy'
           - type: 'null'
+        wake_after_approval:
+          type: boolean
+          title: Wake After Approval
+          default: true
         question_defaults_on_timeout:
           anyOf:
           - type: boolean
@@ -68416,6 +68903,10 @@ components:
           anyOf:
           - $ref: '#/components/schemas/NotificationPolicy'
           - type: 'null'
+        wake_after_approval:
+          type: boolean
+          title: Wake After Approval
+          default: true
         question_defaults_on_timeout:
           anyOf:
           - type: boolean
@@ -68684,6 +69175,10 @@ components:
           anyOf:
           - $ref: '#/components/schemas/NotificationPolicy'
           - type: 'null'
+        wake_after_approval:
+          type: boolean
+          title: Wake After Approval
+          default: true
         question_defaults_on_timeout:
           anyOf:
           - type: boolean
@@ -69344,6 +69839,21 @@ components:
       - reason
       title: AttentionDismissalUpsertRequest
       description: Body of ``PUT /attention/dismissals/{item_id}``.
+    AudienceChange:
+      properties:
+        only_me:
+          type: boolean
+          title: Only Me
+        revision:
+          type: string
+          title: Revision
+      additionalProperties: false
+      type: object
+      required:
+      - only_me
+      - revision
+      title: AudienceChange
+      description: Confirmation must refer to the current impact review.
     AuditActorResponse:
       properties:
         id:
@@ -77264,6 +77774,7 @@ components:
           type: string
           maxLength: 256
           minLength: 1
+          pattern: ^[^\x00]*$
           title: Query
         kinds:
           items:
@@ -78159,6 +78670,7 @@ components:
           type: string
           enum:
           - reply
+          - prompt
           - prompt_parent
           - resume
           - start
@@ -78201,6 +78713,7 @@ components:
             type: string
             enum:
             - reply
+            - prompt
             - prompt_parent
             - resume
             - start
@@ -78234,6 +78747,7 @@ components:
           type: string
           enum:
           - reply
+          - prompt
           - prompt_parent
           - resume
           - start
@@ -80806,6 +81320,7 @@ components:
           - type: string
             maxLength: 64
             minLength: 1
+            pattern: ^[^\x00]*$
           - type: 'null'
           title: Target
       additionalProperties: false
@@ -85308,6 +85823,29 @@ components:
       description: Recent decisions, newest first.
     ExtensionDetails:
       properties:
+        skill_origin:
+          type: string
+          enum:
+          - ''
+          - .agent
+          - .agents
+          - .claude
+          - .cursor
+          - .codex
+          - claude_shared
+          - kit
+          title: Skill Origin
+          default: ''
+        read_problem:
+          type: string
+          enum:
+          - ''
+          - dangling
+          - outside_root
+          - other_device
+          - loop
+          title: Read Problem
+          default: ''
         name:
           type: string
           maxLength: 300
@@ -93633,6 +94171,7 @@ components:
           type: string
           enum:
           - reply
+          - prompt
           - prompt_parent
           - resume
           - start
@@ -93687,6 +94226,7 @@ components:
           type: string
           enum:
           - reply
+          - prompt
           - prompt_parent
           - resume
           - start
@@ -94222,6 +94762,67 @@ components:
       - unit
       title: IntervalSchedule
       description: 'Friendly schedule form: run every N minutes/hours/days.'
+    InventoryAcceptance:
+      properties:
+        token:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+          title: Token
+      type: object
+      required:
+      - token
+      title: InventoryAcceptance
+      description: The exact review displayed to the signed-in person.
+    InventoryCheck:
+      properties:
+        status:
+          type: string
+          title: Status
+        risk:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Risk
+        coverage:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Coverage
+        categories:
+          items:
+            type: string
+          type: array
+          title: Categories
+        model:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Model
+        checked_at:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Checked At
+        failure:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Failure
+        clear:
+          type: boolean
+          title: Clear
+      type: object
+      required:
+      - status
+      - risk
+      - coverage
+      - categories
+      - model
+      - checked_at
+      - failure
+      - clear
+      title: InventoryCheck
+      description: Status only. Quotes remain behind the audited result endpoint.
     Inverse:
       properties:
         target:
@@ -96605,6 +97206,10 @@ components:
             exposed as '<prefix>_<tool>' for listing, routing, policy and configuration.
             Lowercase [a-z0-9_], at most 32 characters. Never set automatically. Send
             null or an empty string to clear.
+        only_me:
+          type: boolean
+          title: Only Me
+          default: false
       type: object
       required:
       - name
@@ -96732,6 +97337,11 @@ components:
             format: uuid
           - type: 'null'
           title: Runner Id
+        runner_local_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Runner Local Name
         runner_name:
           anyOf:
           - type: string
@@ -96747,6 +97357,16 @@ components:
           - type: boolean
           - type: 'null'
           title: Runner Online
+        hidden:
+          type: boolean
+          title: Hidden
+          default: false
+        only_me:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Only Me
+          default: false
         runner_shared:
           anyOf:
           - type: boolean
@@ -108344,6 +108964,10 @@ components:
           maxLength: 255
           minLength: 1
           title: Name
+        only_me:
+          type: boolean
+          title: Only Me
+          default: false
         base_url:
           type: string
           maxLength: 1024
@@ -109953,6 +110577,10 @@ components:
             exposed as '<prefix>_<tool>' for listing, routing, policy and configuration.
             Lowercase [a-z0-9_], at most 32 characters. Never set automatically. Send
             null or an empty string to clear.
+        only_me:
+          type: boolean
+          title: Only Me
+          default: false
       additionalProperties: false
       type: object
       required:
@@ -110710,6 +111338,92 @@ components:
       - no_version
       title: RiskCounts
       description: Waiting items by the state of their check. Each item counts once.
+    RiskEntry:
+      properties:
+        agent_kind:
+          type: string
+          pattern: ^[a-z0-9][a-z0-9_\-]{0,63}$
+          title: Agent Kind
+        extension_kind:
+          type: string
+          enum:
+          - plugin
+          - skill
+          - hook
+          - command
+          - mcp_server
+          - subagent
+          title: Extension Kind
+        extension_id:
+          type: string
+          pattern: ^[^\x00-\x1f\x7f/\\]{1,128}$
+          title: Extension Id
+        content_hash:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Content Hash
+        baseline_hash:
+          type: string
+          title: Baseline Hash
+        skill_origin:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Skill Origin
+        check:
+          $ref: '#/components/schemas/InventoryCheck'
+        problem:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Problem
+      additionalProperties: false
+      type: object
+      required:
+      - agent_kind
+      - extension_kind
+      - extension_id
+      - content_hash
+      - baseline_hash
+      - skill_origin
+      - check
+      - problem
+      title: RiskEntry
+      description: A present version, even when it has no stored text or decision.
+    RiskEstimate:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        name:
+          type: string
+          title: Name
+        provider_name:
+          type: string
+          title: Provider Name
+        included_model:
+          type: boolean
+          title: Included Model
+        cost_usd:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Cost Usd
+        confirmation:
+          type: string
+          title: Confirmation
+      type: object
+      required:
+      - id
+      - name
+      - provider_name
+      - included_model
+      - cost_usd
+      - confirmation
+      title: RiskEstimate
+      description: One usable destination with its own price for the exact versions.
     RiskFinding:
       properties:
         category:
@@ -110747,6 +111461,65 @@ components:
       - by
       title: RiskFinding
       description: One quoted line and what it does.
+    RiskInventory:
+      properties:
+        entries:
+          items:
+            $ref: '#/components/schemas/RiskEntry'
+          type: array
+          title: Entries
+        items:
+          items:
+            $ref: '#/components/schemas/RiskKey'
+          type: array
+          title: Items
+        models:
+          items:
+            $ref: '#/components/schemas/RiskEstimate'
+          type: array
+          title: Models
+        model_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Model Id
+        input_tokens:
+          type: integer
+          title: Input Tokens
+        output_tokens:
+          type: integer
+          title: Output Tokens
+        problem:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Problem
+      type: object
+      required:
+      - entries
+      - items
+      - models
+      - model_id
+      - input_tokens
+      - output_tokens
+      - problem
+      title: RiskInventory
+      description: The results and the exact batch that a person can confirm.
+    RiskInventoryRequest:
+      properties:
+        selection:
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/preloop__schemas__discovered_extension__ExtensionIdentity'
+            type: array
+            maxItems: 10000
+          - type: 'null'
+          title: Selection
+      additionalProperties: false
+      type: object
+      title: RiskInventoryRequest
+      description: Omit selection to preview every present extension on the account.
     RiskKey:
       properties:
         extension_kind:
@@ -111007,9 +111780,19 @@ components:
           - items:
               $ref: '#/components/schemas/RiskKey'
             type: array
-            maxItems: 100
+            maxItems: 10000
           - type: 'null'
           title: Items
+        inventory:
+          type: boolean
+          title: Inventory
+          default: false
+        confirmation:
+          anyOf:
+          - type: string
+            pattern: ^[a-f0-9]{64}$
+          - type: 'null'
+          title: Confirmation
       additionalProperties: false
       type: object
       required:
@@ -112446,6 +113229,11 @@ components:
           type: boolean
           title: Acknowledge Machine Access
           default: false
+        revision:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Revision
       additionalProperties: false
       type: object
       required:

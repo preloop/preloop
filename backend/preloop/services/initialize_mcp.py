@@ -8,6 +8,7 @@ import asyncio
 import logging
 import weakref
 from copy import deepcopy
+from datetime import UTC, datetime
 from time import monotonic
 from typing import Annotated, Any, Literal, Optional
 from uuid import UUID
@@ -198,7 +199,11 @@ def _is_new_key_of_agent(caller: UserContext, request: models.ApprovalRequest) -
 
 
 async def _can_poll_approval(
-    db: AsyncSession, caller: UserContext, request: models.ApprovalRequest
+    db: AsyncSession,
+    caller: UserContext,
+    request: models.ApprovalRequest,
+    *,
+    ctx: Any = None,
 ) -> bool:
     """Check ownership before expiry, timeline access or cached result delivery."""
     from preloop.models.crud import crud_restricted_runtime
@@ -249,6 +254,10 @@ async def _can_poll_approval(
                 return False
         elif (
             getattr(caller, "managed_agent_id", None)
+            or (
+                getattr(request, "managed_agent_id", None)
+                and context.get("mcp_execution") == "poll"
+            )
             or getattr(caller, "runtime_session_id", None)
             or getattr(caller, "allowed_flow_tools", None) is not None
         ):
@@ -262,6 +271,30 @@ async def _can_poll_approval(
                     continue
                 if field == "api_key_id" and _is_new_key_of_agent(caller, request):
                     continue
+                if (
+                    field == "runtime_session_id"
+                    and request.runtime_session_id
+                    and not getattr(caller, "runtime_session_id", None)
+                    and request.managed_agent_id
+                    and context.get("mcp_execution") == "poll"
+                ):
+                    from preloop.services.approval_wake import secret_url
+                    from preloop.services.mcp_approval_session import asking_session
+
+                    sent = {"request_id": str(request.id)}
+                    # The hook reported the call with the URL that dispatch removed.
+                    if url := secret_url.get():
+                        sent["wake_url"] = url
+                    found = await asking_session(
+                        db,
+                        account_id=caller.account_id,
+                        managed_agent_id=request.managed_agent_id,
+                        ctx=ctx,
+                        tool_name="get_approval_status",
+                        arguments=sent,
+                    )
+                    if found == request.runtime_session_id:
+                        continue
                 return False
         allowed = getattr(caller, "allowed_flow_tools", None)
         if allowed is not None and request.tool_name not in flow_allowed_tool_names(
@@ -279,7 +312,11 @@ def _is_builtin_question(request: models.ApprovalRequest) -> bool:
 
 
 async def _wait_for_replay(
-    db: AsyncSession, request: models.ApprovalRequest, ctx: Optional[Context]
+    db: AsyncSession,
+    request: models.ApprovalRequest,
+    ctx: Optional[Context],
+    *,
+    managed_poll: bool = False,
 ) -> bool:
     """Wait without a connection, then require a fresh ownership check and lock."""
     from preloop.models.crud.approval_request import get_approval_request_async
@@ -316,6 +353,8 @@ async def _wait_for_replay(
     deadline = started + limit
     # Return the account and request locks as well as the connection. Closing
     # also detaches the old row so it cannot mask a concurrent replay claim.
+    if managed_poll:
+        await db.commit()
     await db.close()
     elapsed = 0.0
     while elapsed < limit and monotonic() < deadline:
@@ -336,14 +375,14 @@ async def _wait_for_replay(
     return True
 
 
-async def _announce_replay(approval_id: Any, call_state: str) -> None:
-    """Tell open pages that an approved call started or ended.
+async def _announce_replay(approval_id: Any, call_state: str | None = None) -> None:
+    """Refresh open pages when a call or its webhook changes.
 
     Best effort and bounded: a slow broker never holds up the call itself.
 
     Args:
         approval_id: The approval request whose call it is.
-        call_state: ``running``, or how the call ended.
+        call_state: Running or final call state. Omit for a wake receipt.
     """
     from preloop.models.crud.approval_request import get_approval_request_async
     from preloop.models.db.session import get_async_db_session
@@ -355,7 +394,12 @@ async def _announce_replay(approval_id: Any, call_state: str) -> None:
                 request = await get_approval_request_async(db, approval_id)
                 if request is not None:
                     await ApprovalService(db, "")._broadcast_approval_update(
-                        request, "updated", {"call_state": call_state}, webhook=False
+                        request,
+                        "updated",
+                        {"call_state": call_state}
+                        if call_state
+                        else {"wake_state": request.wake_state},
+                        webhook=False,
                     )
     except Exception as exc:  # noqa: BLE001 - the page catches up on its next read
         logger.warning("Replay announcement failed: %s", type(exc).__name__)
@@ -2752,8 +2796,12 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
     async def get_approval_status(
         request_id: str,
         ctx: Optional[Context] = None,
+        wake_url: str | None = None,
     ) -> str:
         """Check the status of a pending approval request.
+
+        Supply wake_url once to register a private HTTPS notification without
+        running the call. After notification, omit wake_url to collect the result.
 
         For synchronous calls wait for the original response. If polling is
         unavailable, stop and ask the operator to check the request. Never
@@ -2763,8 +2811,8 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
         Other clients can also receive the event log, votes and comments.
 
         Call this after a tool returns a response with status 'pending_approval'
-        to follow the request through its approval route. For replayable calls,
-        check again now while pending and keep your turn open. Questions can
+        to follow the request through its approval route. Without a webhook
+        or timer, keep your turn open and check again. Questions can
         deliver an answer on a later turn. Follow the returned instructions
         and poll_interval_seconds for longer waits. Stop on a terminal decision
         or error.
@@ -2773,6 +2821,13 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
         from preloop.services.dynamic_fastmcp_http import get_current_user_context
         from preloop.models.db.session import get_async_db_session
 
+        from preloop.services import approval_wake as wake
+        from preloop.models.crud import approval_wake as outbox
+        from preloop.config import settings
+        from preloop.utils.encryption import encrypt_value
+
+        if wake_url is None:
+            wake_url = wake.secret_url.get()
         user_context = get_current_user_context()
 
         if not user_context:
@@ -2807,19 +2862,93 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                         db, request_id=request_id, account_id=user_context.account_id
                     )
                     if not approval_request or not await _can_poll_approval(
-                        db, user_context, approval_request
+                        db, user_context, approval_request, ctx=ctx
                     ):
                         return json.dumps(
                             {
                                 "error": f"Approval request '{request_id}' not found or access denied"
                             }
                         )
+                    from preloop.services import continuation
+
+                    if wake_url is not None:
+                        if not wake.owns(user_context, approval_request):
+                            return json.dumps(
+                                {"error": "Approval not found or access denied"}
+                            )
+                        if approval_request.wake_state:
+                            return json.dumps(
+                                {
+                                    "wake": approval_request.wake_state,
+                                    "message": "A webhook was already registered. The destination cannot be changed.",
+                                }
+                            )
+                        context = approval_request.rule_context or {}
+                        prior = context.get(continuation.RECEIPT_KEY)
+                        if (
+                            not settings.webhook_delivery_enabled
+                            or (
+                                prior is not None
+                                and prior.get("action") != continuation.HOLD
+                            )
+                            or not await outbox.allowed(db, approval_request)
+                        ):
+                            return json.dumps(
+                                {"error": f"Webhook unavailable. {wake.FALLBACK}"}
+                            )
+                        if not attempt:
+                            if not await wake.prepare(
+                                db, user_context.account_id, wake_url
+                            ):
+                                return json.dumps(
+                                    {"error": f"Webhook refused. {wake.FALLBACK}"}
+                                )
+                            # Recheck ownership, limits and terminal state after DNS.
+                            continue
+                        # Reserve the same delivery slot as claim_continuation
+                        # under the replay lock, atomically with the subscription.
+                        if prior is None:
+                            approval_request.rule_context = {
+                                **context,
+                                continuation.RECEIPT_KEY: {"state": "webhook"},
+                            }
+                        await outbox.register(
+                            db, approval_request, encrypt_value(wake_url)
+                        )
+                        await _announce_replay(UUID(request_id))
+                        return json.dumps(
+                            {
+                                "wake": "registered",
+                                "message": (
+                                    "On notification, call "
+                                    "get_approval_status(request_id) without wake_url."
+                                ),
+                            }
+                        )
+
+                    managed_poll = bool(
+                        continuation.is_poll_call(approval_request)
+                        and approval_request.runtime_session_id
+                        and approval_request.managed_agent_id
+                    )
+                    if (
+                        managed_poll
+                        and approval_request.status == "pending"
+                        and not attempt
+                    ):
+                        # Under the replay lock, advertise the live poll before
+                        # releasing the connection for the long wait.
+                        approval_request.last_polled_at = datetime.now(UTC).replace(
+                            tzinfo=None
+                        )
                     if (
                         attempt
                         or approval_request.status != "pending"
                         or getattr(user_context, "credential_type", None)
                         == "restricted_runtime"
-                        or not await _wait_for_replay(db, approval_request, ctx)
+                        or not await _wait_for_replay(
+                            db, approval_request, ctx, managed_poll=managed_poll
+                        )
                     ):
                         break
 
@@ -2837,6 +2966,23 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                             request_id=request_id,
                             account_id=user_context.account_id,
                         )
+
+                if approval_request is None:
+                    return json.dumps(
+                        {"error": "Approval request is no longer available"}
+                    )
+                if managed_poll and approval_request.status in ("approved", "declined"):
+                    if continuation.in_flight(approval_request):
+                        return json.dumps(
+                            {
+                                "request_id": request_id,
+                                "status": "pending",
+                                "message": "Delivery in progress. Check again in a moment.",
+                                "poll_interval_seconds": 1,
+                            }
+                        )
+                    if not continuation.decided_automatically(approval_request):
+                        continuation.collect_poll(approval_request)
 
                 from preloop.models.crud.approval_request import get_replay_events_async
 
@@ -2968,6 +3114,12 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                         requested_at=getattr(approval_request, "requested_at", None),
                         expires_at=approval_request.expires_at,
                         open_question=_is_builtin_question(approval_request),
+                        decision_only=(
+                            scope_context.get("original_call_only") is True
+                            or hook_recorded_tool_origin(approval_request.tool_args)
+                            is not None
+                        ),
+                        managed=managed_poll,
                     )
                     if "timeout_seconds" in poll:
                         response["remaining_seconds"] = poll["timeout_seconds"]
@@ -3314,6 +3466,8 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                     response["tool_execution_error"] = outcome_error(
                         approval_request.status, external_reference
                     )
+                if managed_poll:
+                    await db.commit()
                 return json.dumps(response)
 
         except Exception as e:

@@ -1,3 +1,4 @@
+import { readAdvice, skillOrigin } from '../utils/extension-read';
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { keyed } from 'lit/directives/keyed.js';
@@ -486,6 +487,8 @@ export function evidenceRow(r: Evidence, session: ConsoleSession): unknown {
       >${r.source} ${r.reporter} · ${r.scope} · ${r.profile_ref} ·
       ${when(r.last_seen_at)} · ${loadEvidence(r)}</small
     >
+    ${r.details?.skill_origin ? html`<small>Linked from ${skillOrigin(r.details.skill_origin)}</small>` : nothing}
+    ${r.content_hash_status && r.content_hash_status !== 'ok' ? html`<small>Not read. ${readAdvice(r.details?.read_problem || r.content_hash_status)}</small>` : nothing}
     <details>
       <summary>Installation and receipt</summary>
       ${metadata(r)}

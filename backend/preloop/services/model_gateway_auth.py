@@ -381,7 +381,7 @@ def build_runtime_key_auth_context(
     if not token or not api_key_id:
         return None
 
-    api_key = crud_api_key.get(db, id=api_key_id)
+    api_key = crud_api_key.get_for_runtime(db, key_id=api_key_id)
     if (
         api_key is None
         or not api_key.is_active

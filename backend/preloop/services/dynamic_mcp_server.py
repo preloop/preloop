@@ -182,6 +182,7 @@ class UserContext:
         requester_session_digest: Optional[str] = None,
         oauth_client_id: Optional[str] = None,
     ):
+        self.private_member_id: UUID | None = None
         self.builtin_agent = False
         self.tool_surface: ToolSurface | None = None
         self.oauth_token_id: UUID | None = None

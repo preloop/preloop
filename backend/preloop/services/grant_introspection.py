@@ -18,6 +18,7 @@ from typing import Any, Callable
 import httpx
 
 from preloop.models.schemas.grant_introspection import IntrospectionConfig
+from preloop.services.outbound import async_client
 
 _MAX_INTROSPECTION_BYTES = 1_048_576
 
@@ -70,7 +71,7 @@ class GrantIntrospector:
     def __init__(
         self,
         *,
-        client_factory: Callable[..., httpx.AsyncClient] = httpx.AsyncClient,
+        client_factory: Callable[..., httpx.AsyncClient] = async_client,
         clock: Callable[[], float] = time.time,
         monotonic_clock: Callable[[], float] = time.monotonic,
         max_entries: int = 4096,

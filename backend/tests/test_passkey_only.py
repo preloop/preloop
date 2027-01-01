@@ -110,6 +110,19 @@ def _context(user: models.User, amr: list[str], **overrides: Any) -> dict[str, A
     return context
 
 
+SSO_CONNECTION = {"sso_connection_id": str(uuid.uuid4())}
+
+
+def _place_below(db: Session, child: models.User, parent: models.User) -> None:
+    """Make the child's account a sub-account of the parent's."""
+    account = crud_account.get(db, id=child.account_id)
+    account.parent_account_id = parent.account_id
+    account.root_account_id = parent.account_id
+    account.hierarchy_path = [parent.account_id, account.id]
+    account.hierarchy_depth = 1
+    db.flush()
+
+
 def _access(user: models.User, amr: list[str], **overrides: Any) -> str:
     return create_access_token(
         data={"sub": str(user.id), "scopes": []},
@@ -626,6 +639,78 @@ class TestSignInPaths:
             )
         assert refused.value.detail["code"] == REFUSED
 
+    @pytest.mark.parametrize("purpose", ["switch", "exchange"])
+    def test_sso_of_an_unrelated_account_does_not_open_a_session(
+        self, db_session, purpose
+    ):
+        """protects=passkey-only accepts only its own or a parent account's SSO;
+        fails_when=an SSO session of another account switches in, or a switched
+        session creates a new grant;
+        no_claim=the switch endpoint wiring (this is the helper it calls)."""
+        source = _user(db_session)
+        target = _user(db_session, passkey_only=True)
+        claims = {**_context(source, ["sso", "oidc"]), **SSO_CONNECTION}
+
+        with pytest.raises(HTTPException) as refused:
+            if purpose == "switch":
+                switched_authentication(
+                    db_session,
+                    target,
+                    claims=claims,
+                    source_account_id=source.account_id,
+                )
+            else:
+                authorize_authentication(
+                    db_session, target, claims=claims, purpose="exchange"
+                )
+        assert refused.value.detail["code"] == REFUSED
+
+    def test_sso_of_a_parent_account_opens_a_session(self, db_session):
+        """protects=members of a sub-account whose parent owns the SSO provider;
+        fails_when=the parent's SSO session cannot switch into the sub-account;
+        no_claim=SSO enforcement, which an edition adds."""
+        source = _user(db_session)
+        target = _user(db_session, passkey_only=True)
+        _place_below(db_session, target, source)
+
+        context = switched_authentication(
+            db_session,
+            target,
+            claims={**_context(source, ["sso", "saml"]), **SSO_CONNECTION},
+            source_account_id=source.account_id,
+        )
+        assert context["auth_account_id"] == str(source.account_id)
+
+    def test_own_sso_and_passkeys_from_elsewhere_still_open_a_session(self, db_session):
+        """protects=legitimate ways in; fails_when=the account's own SSO or a
+        passkey used in another account is refused;
+        no_claim=whether the connection is still enabled."""
+        source = _user(db_session)
+        target = _user(db_session, passkey_only=True)
+        own = {**_context(target, ["sso", "oidc"]), **SSO_CONNECTION}
+
+        for claims in (own, _context(source, ["passkey"])):
+            assert switched_authentication(
+                db_session,
+                target,
+                claims=claims,
+                source_account_id=source.account_id,
+            )
+
+    @pytest.mark.parametrize("purpose", ["access", "refresh"])
+    def test_an_open_switched_session_is_not_ended(self, db_session, purpose):
+        """protects=sessions switched before the rule existed;
+        fails_when=an upgrade signs them out;
+        no_claim=new grants, which need the account's own sign-in."""
+        source = _user(db_session)
+        target = _user(db_session, passkey_only=True)
+        claims = {**_context(source, ["sso", "oidc"]), **SSO_CONNECTION}
+        claims["nsg"] = target.non_sso_auth_generation
+
+        assert authorize_authentication(
+            db_session, target, claims=claims, purpose=purpose
+        )
+
     def test_password_reset_changes_hash_but_never_signs_in(self, api, db_session):
         """protects=reset still works for a passkey-only user, without a session
         and without clearing the setting;
@@ -702,6 +787,37 @@ class TestPasskeySignIn:
         assert response.status_code == 200, response.text
         claims = decode_token(response.json()["access_token"]).claims
         assert claims["amr"] == ["passkey"]
+
+    def test_a_passkey_challenge_signs_in_once(self, api, db_session):
+        """protects=one challenge, one sign-in, also for passkeys without a
+        counter; fails_when=the same answer is accepted again, or a new
+        challenge is refused afterwards;
+        no_claim=real authenticator hardware (a software key signs real data)."""
+        user = _user(db_session)
+        authenticator = Authenticator()
+        _passkey(db_session, user, authenticator)
+
+        def answer() -> dict[str, Any]:
+            authenticator.sign_count = -1  # Synced passkeys always report 0.
+            token = api.post("/api/v1/auth/webauthn/authenticate/options").json()[
+                "challenge_token"
+            ]
+            return {
+                "credential": authenticator.assert_(
+                    decode_challenge(token), user_verified=True
+                ),
+                "challenge_token": token,
+            }
+
+        def verify(body: dict[str, Any]) -> int:
+            return api.post(
+                "/api/v1/auth/webauthn/authenticate/verify", json=body
+            ).status_code
+
+        first = answer()
+        assert verify(first) == 200
+        assert verify(first) == 401
+        assert verify(answer()) == 200
 
 
 def decode_challenge(challenge_token: str) -> bytes:

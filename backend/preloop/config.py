@@ -1408,6 +1408,28 @@ class Settings(BaseSettings):
             "worker purges them."
         ),
     )
+    outbound_block_private_targets: bool = Field(
+        False,
+        description=(
+            "Keep the backend away from internal addresses "
+            "(OUTBOUND_BLOCK_PRIVATE_TARGETS). Applies to every request to an "
+            "address an account member can choose: MCP servers and their "
+            "sign-in, model endpoints, trackers, identity providers, webhooks "
+            "and git reads. Includes webhook_block_private_targets and "
+            "tracker_block_private_targets. Off by default because self-hosted "
+            "installations connect to private servers on purpose; turn it on "
+            "for any instance where strangers can sign up."
+        ),
+    )
+    outbound_allowed_cidrs: str = Field(
+        "",
+        description=(
+            "Comma-separated networks that stay reachable while internal "
+            "addresses are blocked (OUTBOUND_ALLOWED_CIDRS), for example "
+            "10.20.0.0/16. Link-local, cloud metadata and unspecified addresses "
+            "are refused even inside a listed network."
+        ),
+    )
     webhook_block_private_targets: bool = Field(
         False,
         description=(

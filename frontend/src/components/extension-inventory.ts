@@ -12,6 +12,8 @@ import '@shoelace-style/shoelace/dist/components/option/option.js';
 import '@shoelace-style/shoelace/dist/components/skeleton/skeleton.js';
 import './extension-enforcement';
 import './extension-content';
+import './inventory-risk-check';
+import { readAdvice, skillOrigin } from '../utils/extension-read';
 import { tableScrollStyles } from '../styles/table-scroll';
 import { formatRelativeTime, parseUTCDate } from '../utils/date';
 import { confirmDialog, showToast } from './confirm-dialog';
@@ -1635,6 +1637,10 @@ export class ExtensionInventory extends LitElement {
           >${agentKindLabel(row.agent_kind)} · ${kind} · tool details are off in
           the Claude organization block</span
         >`;
+    const problem =
+      'fingerprint' in row
+        ? row.content_hash_status
+        : row.content_hashes?.find((bucket) => bucket.status !== 'ok')?.status;
     return html`<strong title=${row.extension_id}>${name}</strong>
       ${details?.name && details.name !== row.extension_id ? html`<span class="meta">${row.extension_id}</span>` : nothing}
       ${
@@ -1648,6 +1654,8 @@ export class ExtensionInventory extends LitElement {
         >${agentKindLabel(row.agent_kind)} ·
         ${kind}${versions.length ? html` · ${versions.join(', ')}` : nothing}${bundled ? html` · ${bundled}` : nothing}</span
       >
+      ${details?.skill_origin ? html`<span class="meta">Linked from ${skillOrigin(details.skill_origin)}</span>` : nothing}
+      ${problem && problem !== 'ok' ? html`<span class="meta">Not read. ${readAdvice(details?.read_problem || problem)}</span>` : nothing}
       ${details?.invocation && row.extension_kind !== 'hook' ? html`<span class="invocation">${details.invocation}</span>` : nothing}`;
   }
 
@@ -2262,6 +2270,14 @@ export class ExtensionInventory extends LitElement {
         </sl-button>
       </div>
       ${this.bulkActions()}
+      ${
+        this.selectable && !this.agentKind && !this.finding && this.page
+          ? html`<inventory-risk-check
+              .selected=${this.selected}
+              .selection=${this.page.items.filter((row) => this.selected.has(keyOf(row))).map(({ agent_kind, extension_id, extension_kind }) => ({ agent_kind, extension_id, extension_kind }))}
+            ></inventory-risk-check>`
+          : nothing
+      }
       ${this.error ? html`<p role="alert">${this.error} <sl-button size="small" @click=${() => this.refresh()}>Retry</sl-button></p>` : nothing}
       ${this.loading && !this.page ? this.skeleton() : nothing}
       ${

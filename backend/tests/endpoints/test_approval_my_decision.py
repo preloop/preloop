@@ -351,6 +351,27 @@ def test_human_attribution_requires_recorded_decision_evidence(
     )
 
 
+def test_route_wake_survives_legacy_edits(
+    db_session: Session, test_user: models.User
+) -> None:
+    """A partial route update cannot silently turn waking back on."""
+    route = crud_approval_workflow.create(
+        db_session,
+        account_id=str(test_user.account_id),
+        obj_in={"name": "Example review", "wake_after_approval": False},
+    )
+    crud_approval_workflow.update(
+        db_session, db_obj=route, obj_in={"workflow_config": {"stages": []}}
+    )
+    db_session.refresh(route)
+    assert not route.wake_after_approval
+    crud_approval_workflow.update(
+        db_session, db_obj=route, obj_in={"wake_after_approval": True}
+    )
+    db_session.refresh(route)
+    assert route.wake_after_approval and route.workflow_config["stages"] == []
+
+
 def test_new_and_existing_workflow_decline_settings(
     db_session: Session, test_user: models.User
 ) -> None:

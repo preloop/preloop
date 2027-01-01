@@ -7,7 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Operators can keep the backend away from internal addresses.**
+  `OUTBOUND_BLOCK_PRIVATE_TARGETS` (Helm `outbound.blockPrivateTargets`) covers
+  every address that a member can choose: tool servers, model endpoints,
+  trackers, identity providers, git remotes and webhooks. The check runs when
+  the connection is made. `OUTBOUND_ALLOWED_CIDRS` names networks that stay
+  reachable. Off by default; turn it on if people you do not know can sign up.
+  See [Keep Preloop away from internal addresses](docs/operations/outbound-addresses.md).
+
 ### Changed
+
+- After an MCP approval or decline, Preloop can prompt the idle Codex or
+  Claude Code session that asked. A linked Slack or Mattermost button can
+  also prompt or resume that session when the person has permission.
+  Account and approval route settings can turn waking off.
 
 - Classic and the new console show Markdown and multi-line prose in approval
   arguments. **Source** shows the original text. When the preview omits
@@ -17,6 +32,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - In the Inbox, Classic approvals list and request pages, use J, K, an arrow
   or a click to focus a request. A approves with Undo or opens Review. D opens
   the reason field. Automatic focus changes leave both letters inactive.
+- OAuth clients that sign members in must use PKCE (`S256`). The server
+  metadata says so. `preloop login` is unchanged.
+- A console or mobile refresh token stops working once the one that replaced
+  it is in use. Current sign-ins continue, also when two tabs refresh together
+  or a reply is lost.
+- Only a runner's owner or an account administrator can resume it or rotate its
+  token. The audit log records when an administrator does. Without role checks
+  every member counts as an administrator.
+- A passkey-only account accepts single sign-on from itself or from a parent
+  account, not from an unrelated one.
+- A wrong OAuth client secret is refused. A client registered with a secret
+  that sends none is logged for now and will be refused in a later release.
+  Passkey challenges and MCP sign-in links work once.
 
 - **A standing approval needs everyone.** On a route with several approvers,
   "for this session" and "always" apply only when each required approver chose
@@ -38,6 +66,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   valid, before any request is sent.
 - Deactivated members get no approval emails or push notifications.
 - The model gateway answers 503 when it cannot read which tools are turned off.
+- Find, the delivery choices on Home, agent details and GitHub installation
+  details no longer fail with a server error on a malformed id or a NUL
+  character. They answer 404 or 422.
 - The classic Agents canvas now offers **Load more agents** beside the count.
   Loading another page keeps manually placed nodes in position (#3751).
 

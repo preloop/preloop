@@ -6,8 +6,10 @@ loopback without opening an inbound port.
 
 ## Choose a server
 
-Sign in as the member who registered the runner. Start the updated runner
-on the computer where the server runs. Keep desktop apps open and signed in.
+Sign in on the computer where the server runs. If you haven't installed the
+runner yet, run `preloop runner setup`. Choosing **Never run flows** still
+lets you connect MCP servers and models. Use the runner owner's account.
+Keep desktop apps open and signed in.
 You need permission to create MCP servers and permission to scan them.
 
 ```sh
@@ -17,7 +19,8 @@ preloop runner mcp add documents
 
 Discovery reads the user-level Cursor, Claude Code and Claude Desktop JSON
 files and prints supported names. It starts nothing. Add selects exactly
-one name. Only choose servers you trust. A command in a client configuration
+one name and checks the connection by initializing the server and listing
+tools. A warning leaves the registration in place. Only choose servers you trust. A command in a client configuration
 can run programs with your operating system privileges.
 
 For another client, or if two files contain the same name, supply a JSON file
@@ -44,15 +47,51 @@ explicit port on localhost, 127.0.0.1 or [::1]. Redirects and environment
 proxies are disabled. Complete sign-in locally before scanning. Browser OAuth
 negotiation with the local app is unavailable.
 
+## Connect Beeper Desktop or Spark
+
+For **Beeper Desktop**, enable the Desktop API under **Settings → Integrations**.
+Choose **+** beside **Approved connections** and follow the
+[access token instructions](https://developers.beeper.com/desktop-api/auth/).
+Use the port shown by your app. For **Spark**, install the Spark CLI, sign
+in locally and make sure `spark mcp` starts its stdio server. Stop that
+test process before adding it. The runner starts its own copy.
+
+Save the entries you need in `local.json`. This example contains no credentials.
+
+```json
+{
+  "mcpServers": {
+    "beeper": {"url": "http://localhost:23373/v0/mcp"},
+    "spark": {"command": "spark", "args": ["mcp"]}
+  }
+}
+```
+
+```sh
+preloop runner mcp add beeper --config-file local.json --ask-token
+preloop runner mcp add spark --config-file local.json
+```
+
+Paste just the Beeper token at the hidden prompt. The runner stores the
+Bearer header in its private allowlist. It leaves the source file alone.
+Use `--ask-token` only with a trusted HTTP endpoint. For stdio, the runner
+passes a limited environment. If Spark cannot find its local sign-in, check
+that it works as the runner's OS user and use the full executable path.
+
 ## Scan and choose who can call
 
 1. Open **Tools** in either console and select the new runner server.
    Check its machine and online state. Save a tool prefix if needed.
 2. Select **Scan tools**. Review the published schemas and access rules.
    Disable tools you do not need. Require approval for sensitive actions.
-3. Connect an agent to Preloop with your own OAuth sign-in. Private servers
-   are visible to you. Keys, managed agents and other members cannot use
-   your private tools, including through tool sets.
+3. Runner servers start private. Use your own OAuth sign-in, personal
+   MCP client key or an agent connected exclusively for you through Agent
+   Access. The [Only me](external-mcp.md) checks apply at the gateway and
+   the runner checks your membership and machine consent on each call.
+   Shared keys, shared agents, flows and other members cannot use a private
+   server, even through a tool set. For a shared provider where everyone
+   needs a separate sign-in, use [Each member signs in](member-connections.md)
+   on a remote server instead.
 4. To let the account use the server, the owner with permission to manage
    MCP servers chooses **Share with whole account** and confirms the warning.
    **Members and their agents can then run calls on your computer with your
@@ -77,6 +116,32 @@ The first version supports tools only. It does not expose resources or prompts,
 or accept sampling, elicitation or roots requests. Each request and response
 must fit in 512 KiB. Large attachments may exceed the limit.
 
+## Change a connection
+
+In **Tools**, edit the display name or prefix and choose **Save changes**.
+The local entry name stays the same. To rotate just the HTTP token, use
+the saved URL and enter the new token at the prompt.
+
+```sh
+preloop runner mcp update beeper --ask-token
+```
+
+To change a URL, command, arguments or environment, edit the original client
+configuration and run `preloop runner mcp update` with the local entry name.
+Include `--config-file` again for a custom file. This replaces **all** local
+settings, so include `--ask-token` again if the HTTP server needs it.
+
+```sh
+preloop runner mcp update beeper --config-file local.json --ask-token
+preloop runner mcp update spark --config-file local.json
+```
+
+Check the destination before entering a token. The registration, prefix,
+sharing and rules stay in place. Pending approvals no longer apply.
+Select **Scan tools** again to resume calls. Review which tools are now
+available, especially on a shared server. If the update cannot be confirmed,
+retry it before scanning. Updates require a supporting API and runner.
+
 ## Stop sharing
 
 ```sh
@@ -85,8 +150,7 @@ preloop runner mcp remove documents
 
 Remove revokes local consent even while offline. Delete the registration in
 Tools to remove the cached inventory. The runner copies settings at add time.
-To replace settings or renew consent after a credential rotation, remove the
-entry, delete the registration, add it again and review its rules. A removed
+Use `update` before removal to renew consent after a credential rotation. A removed
 runner or an inactive owner cannot serve calls. Restarting a foreground
 runner can rotate its token. A normal websocket reconnect keeps it. A policy import can reference
 a registered server and restore rules, but cannot enroll a machine or share it.

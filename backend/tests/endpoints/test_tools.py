@@ -887,6 +887,7 @@ class TestApprovalWorkflowEndpoints:
         policy.workflow_type = "simple"
         policy.workflow_config = None
         policy.notification_policy = None
+        policy.wake_after_approval = False
         policy.approver_user_ids = None
         policy.approver_team_ids = None
         policy.approvals_required = 1
@@ -921,6 +922,7 @@ class TestApprovalWorkflowEndpoints:
 
         assert isinstance(result, list)
         assert len(result) == 1
+        assert result[0].wake_after_approval is False
 
     async def test_create_approval_workflow_success(
         self, db_session: Session, test_user: User, mocker: MockerFixture
@@ -987,6 +989,7 @@ class TestApprovalWorkflowEndpoints:
         policy.workflow_type = "simple"
         policy.workflow_config = None
         policy.notification_policy = None
+        policy.wake_after_approval = False
         policy.approver_user_ids = None
         policy.approver_team_ids = None
         policy.approvals_required = 1
@@ -1020,6 +1023,7 @@ class TestApprovalWorkflowEndpoints:
         )
 
         assert isinstance(result, ApprovalWorkflowResponse)
+        assert result.wake_after_approval is False
 
     async def test_update_approval_workflow_success(
         self,

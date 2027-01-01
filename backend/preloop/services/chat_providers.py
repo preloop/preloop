@@ -451,6 +451,7 @@ async def send_private_reply(
     service_url: str = "",
     conversation_id: str = "",
     receipt: dict[str, str] | None = None,
+    link: tuple[str, str] | None = None,
     card: dict[str, Any] | None = None,
     attachments: list[dict[str, Any]] | None = None,
 ) -> str:
@@ -461,6 +462,18 @@ async def send_private_reply(
     """
     _string(user_id, "user ID")
     text = _string(text, "reply", MAX_MESSAGE_CHARS)
+    if link and config.provider == "teams":
+        card = {
+            "contentType": "application/vnd.microsoft.card.adaptive",
+            "content": {
+                "type": "AdaptiveCard",
+                "version": "1.2",
+                "body": [{"type": "TextBlock", "text": text, "wrap": True}],
+                "actions": [
+                    {"type": "Action.OpenUrl", "title": link[0], "url": link[1]}
+                ],
+            },
+        }
     if config.provider == "teams":
         from preloop.services.teams_auth import (
             bot_token,
@@ -576,6 +589,28 @@ async def send_private_reply(
                 "channel": channel,
                 "text": text,
                 "mrkdwn": False,
+                **(
+                    {
+                        "blocks": [
+                            {
+                                "type": "section",
+                                "text": {"type": "plain_text", "text": text},
+                            },
+                            {
+                                "type": "actions",
+                                "elements": [
+                                    {
+                                        "type": "button",
+                                        "text": {"type": "plain_text", "text": link[0]},
+                                        "url": link[1],
+                                    }
+                                ],
+                            },
+                        ]
+                    }
+                    if link
+                    else {}
+                ),
                 "unfurl_links": False,
                 "unfurl_media": False,
                 "client_msg_id": delivery_id,

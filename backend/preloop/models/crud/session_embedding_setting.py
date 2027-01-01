@@ -154,6 +154,13 @@ def validate_openai_compatible_base_url(url: str) -> str:
             "invalid_base_url",
             "an OpenAI compatible base url must not target localhost",
         )
+    from preloop.services.event_webhooks.targets import (
+        INTERNAL_TARGET_MESSAGE,
+        is_internal_target,
+    )
+
+    if is_internal_target(cleaned):
+        raise SessionEmbeddingConfigError("invalid_base_url", INTERNAL_TARGET_MESSAGE)
     try:
         address = ipaddress.ip_address(host)
     except ValueError:

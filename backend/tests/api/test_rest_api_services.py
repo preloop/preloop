@@ -707,3 +707,12 @@ def test_mixed_rest_copies(
     assert group["gateway_blocked_copies"] == 1
     assert "Read-only" in group["gateway_block"]
     assert "POST" in group["gateway_block"]
+
+
+def test_private_rest_registration(admin: TestClient, upstream: Upstream) -> None:
+    """The operation inventory and parent registration have one audience."""
+    created = create(admin, upstream, only_me=True)
+    view = admin.get(f"{ROOT}/{created['server']['id']}")
+    assert view.is_success and view.json()["only_me"]
+    assert admin.get(f"{ROOT}/inventory?audience=team&count=true").json()["total"] == 0
+    assert admin.get(f"{ROOT}/inventory?audience=mine&count=true").json()["total"] == 1

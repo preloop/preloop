@@ -5,6 +5,7 @@ from typing import Any
 from uuid import uuid4
 
 import pytest
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from preloop.models import models
@@ -57,6 +58,22 @@ def report(
         last_seen_at=NOW,
         details=details or None,
     )
+    # These are later installations on computers already reporting inventory.
+    if not db.scalar(
+        select(models.DiscoveryStart.id).filter_by(
+            account_id=user.account_id,
+            workstation_fingerprint=row.workstation_fingerprint,
+            agent_kind=row.agent_kind,
+        )
+    ):
+        db.add(
+            models.DiscoveryStart(
+                account_id=user.account_id,
+                workstation_fingerprint=row.workstation_fingerprint,
+                agent_kind=row.agent_kind,
+                received_at=row.first_seen_at - timedelta(days=180),
+            )
+        )
     db.add(row)
     db.flush()
     return row

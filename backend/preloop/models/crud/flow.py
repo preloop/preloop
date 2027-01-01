@@ -12,6 +12,7 @@ from sqlalchemy.orm.attributes import InstrumentedAttribute, set_committed_value
 from sqlalchemy.orm import Query, Session, joinedload, load_only
 
 from preloop.models import models, schemas
+from .account import active_account
 from .base import CRUDBase
 from .flow_list import FlowListQuery, listing_scope
 from .flow_visibility import ordinary_flow
@@ -479,6 +480,7 @@ class CRUDFlow(CRUDBase[models.Flow]):
         *,
         refresh: bool = False,
         for_update: bool = False,
+        active_only: bool = False,
         for_execution: bool = False,
         include_builtin: bool = False,
     ) -> Optional[models.Flow]:
@@ -490,6 +492,7 @@ class CRUDFlow(CRUDBase[models.Flow]):
             id: The ID of the flow to retrieve (string or UUID).
             account_id: The ID of the account associated with the flow (string or UUID). Optional.
             refresh: Reload the flow and its selected model from storage.
+            active_only: Require an active account for trigger admission.
             for_execution: Return stable flow values across execution commits.
             for_update: Refresh and lock the flow until this transaction ends.
 
@@ -500,6 +503,8 @@ class CRUDFlow(CRUDBase[models.Flow]):
         id_str = str(id) if isinstance(id, UUID) else id
 
         query = db.query(self.model).filter(cast(self.model.id, String) == id_str)
+        if active_only or for_execution:
+            query = query.filter(active_account(self.model.account_id))
         if account_id and not (include_builtin or for_execution):
             query = query.filter(self.model.builtin_agent.is_(False))
         if refresh or for_execution:
@@ -1207,6 +1212,7 @@ class CRUDFlow(CRUDBase[models.Flow]):
             project_match = wildcard_project
 
         query = self._ordinary(db).filter(
+            active_account(self.model.account_id),
             # Source matches exactly OR flow accepts any source (null)
             or_(
                 self.model.trigger_event_source == event_source,
@@ -1233,6 +1239,7 @@ class CRUDFlow(CRUDBase[models.Flow]):
         return (
             self._ordinary(db)
             .filter(
+                active_account(self.model.account_id),
                 self.model.trigger_event_source == "schedule",
                 self.model.is_enabled.is_(True),
                 self.model.is_preset.is_(False),

@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from typing import List, Optional
 
 from sqlalchemy import select, update
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from ..models.cli_session import CliSession
@@ -56,6 +57,56 @@ class CRUDCliSession:
         db.add(obj)
         db.commit()
         return obj
+
+    def adopt(
+        self,
+        db: Session,
+        *,
+        session_id: uuid.UUID,
+        user_id: uuid.UUID,
+        refresh_jti: str,
+        user_agent: Optional[str] = None,
+        hostname: Optional[str] = None,
+    ) -> bool:
+        """Create the session of a login that has none yet.
+
+        ``session_id`` is derived from the login, so a repeated request finds
+        the row. It may continue while ``refresh_jti`` is still the session's
+        first token: not after a refresh, and not after the session was revoked.
+
+        Args:
+            db: Database session; committed here.
+            session_id: Session id derived from the login.
+            user_id: The user who signed in.
+            refresh_jti: ``jti`` of the refresh token being issued.
+            user_agent: ``User-Agent`` of the request.
+            hostname: Host name reported by the CLI.
+
+        Returns:
+            True when the token may be issued for this session.
+        """
+        db.execute(
+            insert(CliSession)
+            .values(
+                id=session_id,
+                user_id=user_id,
+                refresh_jti=refresh_jti,
+                last_seen_at=datetime.now(UTC),
+                user_agent=_clip(user_agent),
+                hostname=_clip(hostname),
+            )
+            .on_conflict_do_nothing(index_elements=[CliSession.id])
+        )
+        current = db.execute(
+            select(CliSession.id).where(
+                CliSession.id == session_id,
+                CliSession.user_id == user_id,
+                CliSession.refresh_jti == refresh_jti,
+                CliSession.revoked_at.is_(None),
+            )
+        ).first()
+        db.commit()
+        return current is not None
 
     def get(self, db: Session, *, session_id: uuid.UUID) -> Optional[CliSession]:
         """Return the session row, revoked or not."""

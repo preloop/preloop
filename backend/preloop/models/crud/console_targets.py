@@ -7,6 +7,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session, lazyload, load_only
 
 from preloop.models import models
+from .server_access import visible_sql
 from preloop.models.crud.console_setup import _review_flows
 from preloop.plugins import account_hooks
 
@@ -20,12 +21,15 @@ TARGETS = {
 }
 
 
-def _query(account_id: UUID, choice: str) -> tuple[Any, Any, Any, str | None]:
+def _query(user: models.User, choice: str) -> tuple[Any, Any, Any, str | None]:
     """Build the base selection for both the picker and single-ID lookups."""
+    account_id = user.account_id
     if choice == "approve":
         server = models.MCPServer
         query: Any = select(server).where(
-            server.account_id == account_id, server.status != "disabled"
+            server.account_id == account_id,
+            server.status != "disabled",
+            visible_sql(server, user),
         )
         return query, server, server.name, account_hooks.VISIBLE_MCP_SERVER
     if choice == "govern":
@@ -48,7 +52,7 @@ def _query(account_id: UUID, choice: str) -> tuple[Any, Any, Any, str | None]:
 
 def initial_resource(db: Session, user: models.User, choice: str) -> tuple[Any, bool]:
     """Reuse only an unambiguous readable resource. Leave empty setup actionable."""
-    query, _, _, kind = _query(user.account_id, choice)
+    query, _, _, kind = _query(user, choice)
     rows = db.scalars(query.options(lazyload("*")).limit(2)).all()
     if not rows:
         return None, False
@@ -68,7 +72,7 @@ def lookup(db: Session, user: models.User, choice: str, refs: dict[str, str]) ->
         target_id = UUID(refs[key])
     except (ValueError, TypeError, AttributeError):
         return None
-    query, model, _, kind = _query(user.account_id, choice)
+    query, model, _, kind = _query(user, choice)
     row = db.scalar(query.where(model.id == target_id).options(lazyload("*")))
     if row is None or (
         kind and not account_hooks.filter_viewable(db, user, kind, [row])
@@ -92,7 +96,7 @@ def page(
     db: Session, user: models.User, choice: str, q: str, offset: int
 ) -> dict[str, Any]:
     """Search the authorized inventory, counting independently of the page."""
-    query, model, name, kind = _query(user.account_id, choice)
+    query, model, name, kind = _query(user, choice)
     if q.strip():
         query = query.where(name.icontains(q.strip(), autoescape=True))
     fields = [model.id, model.account_id, name]

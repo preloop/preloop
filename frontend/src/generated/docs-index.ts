@@ -813,7 +813,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       '4. Agent Receives Result',
       'State Transitions',
       'What a decision does next',
-      'The five actions',
+      'Continuation actions',
       'See and choose what happens',
       'The receipt',
       'A late approval allows one call',
@@ -1012,8 +1012,10 @@ export const DOCS_PAGES: readonly DocsPage[] = [
     url: 'https://docs.preloop.ai/guide/tools/runner-mcp/',
     headings: [
       'Choose a server',
+      'Connect Beeper Desktop or Spark',
       'Scan and choose who can call',
       'When the computer sleeps',
+      'Change a connection',
       'Stop sharing',
     ],
     excerpt:
@@ -1585,6 +1587,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
     section: 'Sessions, search and audit',
     url: 'https://docs.preloop.ai/guide/agent-discovery-reporting/',
     headings: [
+      'Check the skills on your computer',
       'Reporting during onboarding',
       'Turn off collection for the account',
       'Turning it on for discovery',
@@ -1608,7 +1611,6 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Read full content locally',
       'Content hashes',
       'Pinned approvals',
-      'Extension content',
     ],
     excerpt:
       'preloop agents discover scans the local machine for known agent tools (Claude Code, Cursor, Codex CLI and the rest). By default the scan stays on the machine: it only reads GET /api/v1/agents to mark which agents are…',
@@ -3462,6 +3464,20 @@ export const DOCS_PAGES: readonly DocsPage[] = [
     headings: ['Checklist', 'Related'],
     excerpt:
       'Use this checklist before you expose a self-hosted Preloop to users. Each item links to a page with the details.',
+  },
+  {
+    title: 'Internal address block',
+    section: 'Self-hosting and operations',
+    url: 'https://docs.preloop.ai/operations/outbound-addresses/',
+    headings: [
+      'Turn it on',
+      'Allow your own networks',
+      'What it covers',
+      'Before you turn it on',
+      'What members see',
+    ],
+    excerpt:
+      'Account members choose many of the addresses that Preloop connects to. Examples are a tool server, a model endpoint or a self-hosted GitLab. By default Preloop connects to any of them, because a self-hosted installation…',
   },
   {
     title: 'Upgrade Preloop',

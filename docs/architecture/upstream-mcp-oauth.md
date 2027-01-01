@@ -217,7 +217,9 @@ blocked. When a private address is refused, the check answers 422 with
 `detail.code: private_address` and sends nothing to it. The console then names
 this setting and offers to connect without the check, through the same create
 call and permission as any other client. Every other blocked address gets the
-general refusal without a code. This setting is independent of model-gateway
+general refusal without a code. With `OUTBOUND_BLOCK_PRIVATE_TARGETS` on, every
+internal address gets `detail.code: internal_address` instead, without an offer
+to skip the check. This setting is independent of model-gateway
 network exceptions.
 
 Metadata and registration never receive the MCP bearer. Errors omit provider

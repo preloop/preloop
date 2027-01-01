@@ -9,6 +9,9 @@ import httpx2 as httpx
 from mcp import types
 from mcp.types.version import MODERN_PROTOCOL_VERSIONS
 
+from preloop.services.event_webhooks.targets import outbound_targets_guarded
+from preloop.services.event_webhooks.transport import Httpx2OutboundTransport
+
 # Review/staging hosts often share a wildcard certificate (*.test.preloop.ai).
 # HTTP/2 connection coalescing can reuse a TLS session negotiated for one
 # hostname while follow-up requests target another, which nginx rejects with
@@ -114,4 +117,9 @@ def create_streamable_mcp_http_client(
         kwargs["headers"] = headers
     if auth is not None:
         kwargs["auth"] = auth
+    if outbound_targets_guarded():
+        # The server address belongs to an account member. Check and pin it for
+        # every request of the session, and use no proxy that would resolve it.
+        kwargs["transport"] = Httpx2OutboundTransport(limits=_STREAMABLE_MCP_LIMITS)
+        kwargs["trust_env"] = False
     return httpx.AsyncClient(**kwargs)

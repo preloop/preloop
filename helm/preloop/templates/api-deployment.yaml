@@ -140,6 +140,9 @@ spec:
             {{- with (include "preloop.hostedEnv" . | trim) }}
             {{- . | nindent 12 }}
             {{- end }}
+            {{- with (include "preloop.outboundEnv" . | trim) }}
+            {{- . | nindent 12 }}
+            {{- end }}
             {{- if .Values.environment.releasesRepo }}
             - name: PRELOOP_RELEASES_REPO
               value: {{ .Values.environment.releasesRepo | quote }}

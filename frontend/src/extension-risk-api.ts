@@ -165,3 +165,64 @@ export function updateRiskSettings(update: {
     body: JSON.stringify(update),
   });
 }
+
+export interface InventoryIdentity {
+  agent_kind: string;
+  extension_kind: string;
+  extension_id: string;
+}
+
+interface RiskVersion {
+  extension_kind: string;
+  content_hash: string;
+  baseline_hash: string | null;
+}
+
+export interface RiskEntry extends InventoryIdentity {
+  skill_origin?: string | null;
+  content_hash: string | null;
+  baseline_hash: string | null;
+  problem: string | null;
+  check: import('./utils/extension-risk').RiskCheck;
+}
+
+export interface InventoryPlan {
+  entries: RiskEntry[];
+  items: RiskVersion[];
+  model_id: string | null;
+  problem: string | null;
+  input_tokens: number;
+  output_tokens: number;
+  models: Array<
+    RiskSettings['models'][number] & {
+      cost_usd: number | null;
+      included_model: boolean;
+      confirmation: string;
+    }
+  >;
+}
+
+export function previewInventoryRisk(
+  selection?: InventoryIdentity[]
+): Promise<InventoryPlan> {
+  return send(
+    CHECKS + '/inventory',
+    'Could not load the inventory risk check.',
+    {
+      method: 'POST',
+      body: JSON.stringify({ selection }),
+    }
+  );
+}
+
+export function checkInventory(body: {
+  inventory: true;
+  items: RiskVersion[];
+  model_id: string;
+  confirmation: string;
+}): Promise<RiskOverview> {
+  return send(CHECKS + '/checks', 'Could not start the inventory check.', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+}

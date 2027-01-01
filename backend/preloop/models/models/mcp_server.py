@@ -40,10 +40,15 @@ class MCPServer(Base):
         UUID(as_uuid=True), ForeignKey("user.id", ondelete="SET NULL"), nullable=True
     )
 
+    only_me: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false"
+    )
     runner_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("flow_runner.id", ondelete="SET NULL")
     )
     runner_generation: Mapped[str | None] = mapped_column(String(64))
+    runner_local_name: Mapped[str | None] = mapped_column(String(63))
+    runner_revision: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     runner_shared: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default="false"
     )

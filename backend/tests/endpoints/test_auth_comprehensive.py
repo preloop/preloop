@@ -53,6 +53,15 @@ client = TestClient(app)
 
 
 @pytest.fixture(autouse=True)
+def rotation_without_database(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests mock the session; rotation has its own database tests."""
+    monkeypatch.setattr(
+        "preloop.api.auth.router.crud_console_session.rotate",
+        lambda db, **kwargs: kwargs["new_jti"],
+    )
+
+
+@pytest.fixture(autouse=True)
 def no_enrolled_mfa(monkeypatch: pytest.MonkeyPatch) -> None:
     """Existing mocked users have no factor; MFA scenarios use PostgreSQL."""
     monkeypatch.setattr("preloop.models.crud.mfa.factor", lambda db, user_id: None)

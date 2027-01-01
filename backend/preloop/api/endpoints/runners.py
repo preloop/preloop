@@ -119,7 +119,7 @@ from preloop.schemas.ai_model import AIModelCreate, AIModelRead
 from preloop.schemas.discovered_extension import ExtensionKind
 from preloop.models.crud import crud_ai_model
 from preloop.services.runner_model_proxy import RunnerModelConnection
-from preloop.services.runner_mcp import RunnerMCPBridge, generation
+from preloop.services.runner_mcp import RunnerMCPBridge, can_use, generation
 from preloop.models.crud import crud_mcp_server
 from preloop.utils.audit import log_config_change
 from preloop.services.realtime_visibility import execution_scope
@@ -470,6 +470,32 @@ def _to_response(
     return data
 
 
+def _may_receive_credential(
+    db: Session, runner: models.FlowRunner, current_user: User
+) -> bool:
+    """Whether the caller may be given this runner's working token.
+
+    The token lets a machine act as the runner its owner registered, so it
+    goes to the owner or to an account administrator. A runner whose owner is
+    gone has nobody to ask and follows the endpoint's permission alone.
+    """
+    return runner.registered_by_user_id in (
+        None,
+        current_user.id,
+    ) or viewer_is_account_admin(db, current_user)
+
+
+def _owner_details(runner: models.FlowRunner) -> dict[str, str | None]:
+    """Name the runner's owner in the audit entry of a credential change."""
+    owner = runner.registered_by_user_id
+    return {"owner_user_id": str(owner) if owner else None}
+
+
+_CREDENTIAL_REFUSED = (
+    "Only the runner owner or an account administrator can get its token"
+)
+
+
 @router.post("/runners/register", response_model=schemas.RunnerRegisterResponse)
 @require_permission("execute_flows")
 def register_runner(
@@ -477,7 +503,11 @@ def register_runner(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_active_user),
 ):
-    """Register a new runner or resume an existing one for this account."""
+    """Register a new runner or resume an existing one for this account.
+
+    Resuming returns a new token, so it needs the runner's owner or an account
+    administrator.
+    """
     ensure_permission_in_oss(db, current_user, "execute_flows")
     advertised = body.host_exec_profiles or []
     capabilities = normalize_host_exec_advertisements(
@@ -514,6 +544,8 @@ def register_runner(
                 status_code=409,
                 detail="This runner was enrolled by your Claude organization",
             )
+        if not _may_receive_credential(db, existing, current_user):
+            raise HTTPException(status_code=403, detail=_CREDENTIAL_REFUSED)
         if (
             body.flow_execution_consent is not None
             and existing.registered_by_user_id != current_user.id
@@ -549,6 +581,17 @@ def register_runner(
         existing = crud_flow_runner.set_reported_concurrency(
             db, runner=existing, reported=body.concurrency
         )
+        if existing.registered_by_user_id != current_user.id:
+            crud_audit_log.log_action(
+                db,
+                account_id=current_user.account_id,
+                user_id=current_user.id,
+                action="runner_resumed",
+                resource_type="flow_runner",
+                resource_id=str(existing.id),
+                status="success",
+                details=_owner_details(existing),
+            )
         if body.harness_inventory is not None:
             record_harness_inventory(db, existing, body.harness_inventory)
         evaluate_fleet_findings(db, account_id=existing.account_id)
@@ -601,16 +644,15 @@ class RunnerMCPRegistration(BaseModel, extra="forbid"):
     proof: str = Field(pattern=r"^[0-9a-f]{64}$", repr=False)
 
 
-@router.post("/runners/{runner_id}/mcp")
-@require_permission("create_mcp_servers")
-def register_runner_mcp(
+def _verify_runner_mcp(
+    db: Session,
+    current_user: User,
     runner_id: UUID,
     body: RunnerMCPRegistration,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_active_user),
-) -> dict[str, UUID]:
-    """Register one entry approved with the machine's current credential."""
-    ensure_permission_in_oss(db, current_user, "create_mcp_servers")
+    *,
+    suffix: str = "",
+) -> FlowRunner:
+    """Authenticate local consent for this operation and runner."""
     runner = crud_flow_runner.get(
         db, id=runner_id, account_id=str(current_user.account_id)
     )
@@ -624,7 +666,7 @@ def register_runner_mcp(
             body.proof,
             hmac.new(
                 runner.token_hash.encode(),
-                f"mcp-v1/{runner_id}/{body.id}/{body.name}".encode(),
+                f"mcp-v1/{runner_id}/{body.id}/{body.name}{suffix}".encode(),
                 "sha256",
             ).hexdigest(),
         )
@@ -632,8 +674,65 @@ def register_runner_mcp(
         raise HTTPException(403, "Runner owner and local consent required")
     if (runner.capabilities or {}).get("mcp_proxy_version") != 1:
         raise HTTPException(409, "Upgrade the runner for MCP v1.")
+    return runner
+
+
+@router.put("/runners/{runner_id}/mcp")
+@require_permission("edit_mcp_servers")
+def replace_runner_mcp(
+    runner_id: UUID,
+    body: RunnerMCPRegistration,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+) -> dict[str, UUID]:
+    """Rotate local consent without importing settings or replacing tool rules."""
+    ensure_permission_in_oss(db, current_user, "edit_mcp_servers", server_id=body.id)
+    runner = _verify_runner_mcp(db, current_user, runner_id, body, suffix="/replace")
+    server = crud_mcp_server.get(
+        db, id=body.id, account_id=str(current_user.account_id), for_update=True
+    )
+    if (
+        not server
+        or server.transport != "runner"
+        or not can_use(server, current_user)
+        or server.owner_user_id != current_user.id
+        or server.runner_id != runner_id
+        or (server.runner_local_name and server.runner_local_name != body.name)
+    ):
+        raise HTTPException(404, "Runner server not found")
+    revision = crud_mcp_server.replace_runner_settings(
+        db, server, generation(runner.token_hash), body.name
+    )
+    log_config_change(
+        db,
+        user=current_user,
+        config_type="mcp_server",
+        action="updated",
+        new_value={
+            "id": str(body.id),
+            "runner_id": str(runner_id),
+            "rescan_required": True,
+        },
+    )
+    return {"id": body.id, "revision": revision}
+
+
+@router.post("/runners/{runner_id}/mcp")
+@require_permission("create_mcp_servers")
+def register_runner_mcp(
+    runner_id: UUID,
+    body: RunnerMCPRegistration,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+) -> dict[str, UUID]:
+    """Register one entry approved with the machine's current credential."""
+    ensure_permission_in_oss(db, current_user, "create_mcp_servers")
+    runner = _verify_runner_mcp(db, current_user, runner_id, body)
+    from .mcp_servers import require_private
+
+    require_private(db, current_user)
     if crud_mcp_server.get_by_name(
-        db, str(current_user.account_id), body.name
+        db, str(current_user.account_id), body.name, owner_id=current_user.id
     ) or crud_mcp_server.get(db, id=body.id):
         raise HTTPException(409, "MCP server already registered")
     server = crud_mcp_server.create(
@@ -647,6 +746,7 @@ def register_runner_mcp(
             url="",
             runner_id=runner.id,
             runner_generation=generation(runner.token_hash),
+            runner_local_name=body.name,
         ),
     )
     log_config_change(
@@ -1008,12 +1108,19 @@ def rotate_runner_token(
 ):
     """Mint a new runner token; the previous one is rejected immediately.
 
+    Needs the runner's owner or an account administrator.
+
     The new token is in this response and nowhere else. A socket
     authenticated with the old token is closed: in this process now, on
     another replica at its next frame.
     """
     ensure_permission_in_oss(db, current_user, "execute_flows")
     account_id = current_user.account_id
+    runner = crud_flow_runner.get(db, id=runner_id, account_id=str(account_id))
+    if runner is None:
+        raise HTTPException(status_code=404, detail="Runner not found")
+    if not _may_receive_credential(db, runner, current_user):
+        raise HTTPException(status_code=403, detail=_CREDENTIAL_REFUSED)
     token = mint_runner_token()
     row = crud_flow_runner.rotate_token(
         db,
@@ -1031,6 +1138,7 @@ def rotate_runner_token(
         resource_type="flow_runner",
         resource_id=str(runner_id),
         status="success",
+        details=_owner_details(row),
     )
     rotated = _to_response(row, db, current_user)
     _evict_live_runner_from_worker(str(runner_id), RUNNER_TOKEN_ROTATED_ERROR)
@@ -1171,7 +1279,7 @@ def _org_runner_offboarding(db: Session, runner: FlowRunner) -> bool:
 
 
 def _authenticate_runner(db: Session, runner_id: UUID, token: str) -> FlowRunner:
-    row = crud_flow_runner.get(db, id=runner_id)
+    row = crud_flow_runner.get(db, id=runner_id, for_connection=True)
     if not row or not hmac.compare_digest(
         str(row.token_hash or ""), hash_runner_token(token)
     ):
@@ -1541,7 +1649,7 @@ def _check_runner_connection(
     Returns:
         The current runner row, or None and why the session ends.
     """
-    runner = crud_flow_runner.get(db, id=runner_id)
+    runner = crud_flow_runner.get(db, id=runner_id, for_connection=True)
     if not runner:
         return None, "gone"
     if authenticated_hash is not None and not hmac.compare_digest(

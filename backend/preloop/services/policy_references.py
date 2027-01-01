@@ -248,7 +248,11 @@ class ReferenceProblem:
 
 
 def build_tool_inventory(
-    db: Session, account_id: str, *, include_shadowed: bool = False
+    db: Session,
+    account_id: str,
+    *,
+    include_shadowed: bool = False,
+    reviewed_server: Any = None,
 ) -> ToolInventory:
     """Read the account's active MCP servers and their callable tools.
 
@@ -259,11 +263,18 @@ def build_tool_inventory(
         db: Database session.
         account_id: Account id.
         include_shadowed: Include tools hidden by a name collision.
+        reviewed_server: An already authorized server for single-server rule edits.
 
     Returns:
         The account's tool inventory.
     """
-    servers = crud_mcp_server.get_active_by_account(db, account_id=account_id)
+    from preloop.services.runner_mcp import private
+
+    servers = [
+        server
+        for server in crud_mcp_server.get_active_by_account(db, account_id=account_id)
+        if not private(server) or server.id == reviewed_server
+    ]
     tools = crud_mcp_tool.get_by_servers_for_account(
         db, account_id=account_id, server_ids=[s.id for s in servers]
     )

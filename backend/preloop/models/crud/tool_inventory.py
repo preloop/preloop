@@ -103,20 +103,9 @@ def _visible(db: Session, user: models.User) -> Any:
     owned = server.account_id == user.account_id
     shared = extra_visible_ids(db, user.account_id, VISIBLE_MCP_SERVER)
     visible = or_(owned, server.id.in_(shared)) if shared else owned
-    from preloop.services.runner_mcp import personal_id
+    from .server_access import visible_sql
 
-    personal = personal_id(user)
-    visible = and_(
-        visible,
-        or_(
-            server.transport != "runner",
-            and_(
-                owned,
-                server.owner_user_id.is_not(None),
-                or_(server.runner_shared, server.owner_user_id == personal),
-            ),
-        ),
-    )
+    visible = and_(visible, visible_sql(server, user))
     if get_authorizer() is None:
         return visible
     candidates = db.scalars(
@@ -133,6 +122,7 @@ def _routes(
     rules: bool,
     caller_tools: Sequence[str] = (),
     caller_holds: Sequence[str] = (),
+    audience: str = "",
 ) -> tuple[Any, Any]:
     """Count each upstream identity once, independently of its ordered rules."""
     s, t = models.MCPServer, models.MCPTool
@@ -166,6 +156,8 @@ def _routes(
             s.last_scan_at,
             s.transport,
             s.runner_shared,
+            s.only_me,
+            s.runner_local_name,
             s.runner_id,
             s.connection_mode,
             s.tool_prefix,
@@ -186,6 +178,15 @@ def _routes(
         )
         .where(_visible(db, user))
     )
+    if audience:
+        from .server_access import private_sql
+
+        hidden = s.id.in_(user.hidden_mcp_servers or [])
+        servers = servers.where(hidden if audience == "hidden" else ~hidden)
+        if audience in ("team", "mine"):
+            servers = servers.where(
+                private_sql(s) if audience == "mine" else ~private_sql(s)
+            )
     if server_id:
         servers = servers.where(s.id == server_id)
     sources = servers.cte("sources")
@@ -309,6 +310,13 @@ def visible_servers(db: Session, user: models.User) -> list[dict[str, Any]]:
             select(
                 server.id,
                 server.name,
+                (
+                    server.only_me
+                    | ((server.transport == "runner") & ~server.runner_shared)
+                ).label("only_me"),
+                (
+                    (server.owner_user_id == user.id) & (server.transport != "runner")
+                ).label("owned"),
                 server.status,
                 server.connection_mode,
                 server.auth_type,
@@ -338,6 +346,7 @@ def inventory(
     db: Session,
     user: models.User,
     *,
+    audience: str = "",
     tools: bool = False,
     server_id: UUID | None = None,
     query: str = "",
@@ -379,7 +388,7 @@ def inventory(
         for name, rows in visible.items()
         if any(r["is_enabled"] and r["action"] == "require_approval" for r in rows)
     ]
-    sources, inventory = _routes(db, user, server_id, rules, active, holds)
+    sources, inventory = _routes(db, user, server_id, rules, active, holds, audience)
     s, t = sources.c, inventory.c
     filters = []
     if state:
@@ -682,25 +691,9 @@ def tool_detail(db: Session, user: models.User, tool_id: UUID) -> dict[str, Any]
     }
 
 
-def recent_calls(
-    db: Session, user: models.User, server_id: UUID
-) -> list[dict[str, Any]]:
-    """Read the newest calls recorded for one visible server.
-
-    Never infers source identity from the exposed tool name alone. A shared
-    connection records the server as the owner of the identity it used, a
-    personal one records its connection. Each recorded form is its own bounded
-    index read, so a server without calls costs the same on any log.
-
-    Args:
-        db: Request session.
-        user: Reader; the server must be visible to them.
-        server_id: Server to look up.
-
-    Returns:
-        At most five calls, newest first, without arguments or credentials.
-    """
-    log, server, link = models.AuditLog, models.MCPServer, models.UpstreamConnection
+def recent_call_ids(account_id: UUID, server_id: UUID, limit: int) -> Any:
+    """Bound each indexed identity lookup before combining audit events."""
+    log, link = models.AuditLog, models.UpstreamConnection
     details = log.details
     identity = details.op("->")(literal_column("'upstream_identity'"))
 
@@ -708,18 +701,14 @@ def recent_calls(
         return (
             select(log.id, log.timestamp)
             .where(
-                log.account_id == user.account_id,
+                log.account_id == account_id,
                 log.action.in_(("tool_call", "policy_deny", "policy_require_approval")),
                 *match,
             )
             .order_by(log.timestamp.desc(), log.id.desc())
-            .limit(5)
+            .limit(limit)
         )
 
-    if not db.scalar(
-        select(server.id).where(_visible(db, user), server.id == server_id)
-    ):
-        return []
     named = func.coalesce(
         details.op("->>")(literal_column("'mcp_server_id'")),
         details.op("->")(literal_column("'grant'")).op("->>")(
@@ -744,12 +733,38 @@ def recent_calls(
         select(cast(link.id, String)).where(link.server_id == server_id),
     ).cte("keys")
     routed = newest(route == keys.c.key).correlate(keys).lateral("routed")
-    found = union(
+    return union(
         select(newest(named == str(server_id)).subquery()),
         select(routed.c.id, routed.c.timestamp).select_from(
             keys.join(routed, literal(True))
         ),
     ).subquery("found")
+
+
+def recent_calls(
+    db: Session, user: models.User, server_id: UUID
+) -> list[dict[str, Any]]:
+    """Read the newest calls recorded for one visible server.
+
+    Never infers source identity from the exposed tool name alone. A shared
+    connection records the server as the owner of the identity it used, a
+    personal one records its connection. Each recorded form is its own bounded
+    index read, so a server without calls costs the same on any log.
+
+    Args:
+        db: Request session.
+        user: Reader; the server must be visible to them.
+        server_id: Server to look up.
+
+    Returns:
+        At most five calls, newest first, without arguments or credentials.
+    """
+    log, server = models.AuditLog, models.MCPServer
+    if not db.scalar(
+        select(server.id).where(_visible(db, user), server.id == server_id)
+    ):
+        return []
+    found = recent_call_ids(user.account_id, server_id, 5)
     query = (
         select(
             log.id,
@@ -803,7 +818,9 @@ def server_impact(
         ).first()
         if not current:
             raise LookupError("Server unavailable")
-    other = select(s.id).where(owned, s.id != server_id)
+    from .server_access import visible_sql
+
+    other = select(s.id).where(owned, visible_sql(s, user), s.id != server_id)
     if db.scalar(other.where(s.name == name)):
         raise ValueError("This server name is in use. Choose another name.")
     if prefix and db.scalar(other.where(s.tool_prefix == prefix)):

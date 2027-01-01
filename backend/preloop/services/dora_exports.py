@@ -60,10 +60,10 @@ from preloop.models.models.flow import Flow
 from preloop.models.models.flow_execution import FlowExecution
 from preloop.models.models.flow_runner import FlowRunner
 from preloop.models.models.managed_agent import ManagedAgent
-from preloop.models.models.mcp_server import MCPServer
+from preloop.models.crud.server_access import account_assets
 from preloop.models.models.runtime_session_activity import RuntimeSessionActivity
 from preloop.models.models.tool_access_rule import ToolAccessRule
-from preloop.models.models.tool_configuration import ApprovalWorkflow, ToolConfiguration
+from preloop.models.models.tool_configuration import ApprovalWorkflow
 from preloop.models.models.user import User
 from preloop.models.crud.member_display import names_for_account
 from preloop.services.flow_failure_category import FAILURE_STATUSES
@@ -665,13 +665,7 @@ def _tool_rows(
     last_seen: dict[str, Any],
 ) -> list[dict[str, Any]]:
     rows = _guard(
-        list(
-            db.execute(
-                select(ToolConfiguration)
-                .where(ToolConfiguration.account_id == account_id)
-                .order_by(ToolConfiguration.created_at, ToolConfiguration.id)
-            ).scalars()
-        ),
+        account_assets(db, account_id, tools=True),
         ASSET_TOOL,
     )
     rules: dict[str, list[ToolAccessRule]] = {}
@@ -737,13 +731,7 @@ def _mcp_server_rows(
     rules: dict[str, list[str]],
 ) -> list[dict[str, Any]]:
     rows = _guard(
-        list(
-            db.execute(
-                select(MCPServer)
-                .where(MCPServer.account_id == account_id)
-                .order_by(MCPServer.created_at, MCPServer.id)
-            ).scalars()
-        ),
+        account_assets(db, account_id, tools=False),
         ASSET_MCP_SERVER,
     )
     out = []

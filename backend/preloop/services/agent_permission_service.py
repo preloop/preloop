@@ -591,8 +591,10 @@ def _served_by_firewall(db: Any, account_id: str, tool_name: str) -> bool:
     if route[1] in BUILTIN_TOOL_ANNOTATIONS:
         return True
     servers = crud_mcp_server.get_active_visible_by_account(db, account_id=account_id)
+    from preloop.services.runner_mcp import private
+
     return route[1] in crud_mcp_tool.get_tool_names_by_server_ids(
-        db, [server.id for server in servers]
+        db, [server.id for server in servers if not private(server)]
     )
 
 

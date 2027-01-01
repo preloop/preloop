@@ -51,6 +51,16 @@ frame-ancestors 'self'
 *   **Tests:** `backend/tests/test_nginx_csp.py` (Docker template and envsh), `backend/tests/helm/test_nginx_csp_render.py` (rendered Helm, Docker/Helm parity) and the opt-in real-nginx `backend/tests/test_nginx_headers_smoke.py`. `npm run test:csp` in `frontend/` builds the console with a SaaS fixture brand (`frontend/tests/csp/`) and loads every route of the console router, the landing page, a blog post, a `/vs/` page and a `/resources/` page under the enforced policy, with analytics off and on against a local stub tracker, failing on any `securitypolicyviolation` event or CSP console error.
 *   **Next step:** A later release flips the default to `enforce` once the sweep has been green on `main` for a release.
 
+## Requests to member-chosen addresses
+
+`preloop.services.outbound` builds the HTTP clients for every address that a
+member can choose. Use `async_client`, `sync_client`, `guard_session` or, for a
+library that opens its own connections, `guarded_call`. Do not open a plain
+client for such an address. With `OUTBOUND_BLOCK_PRIVATE_TARGETS` on, the client
+resolves once, checks every answer and connects to the checked address. The
+rules are in `services/event_webhooks/targets.py`. Operators:
+[Keep Preloop away from internal addresses](../operations/outbound-addresses.md).
+
 ## Secret Service
 *   **Purpose:** Provider-agnostic custody and resolution of model credentials.
 *   **Built-in Backend:** `local_encrypted` for encrypted-at-rest credentials stored in Preloop-managed storage.
@@ -112,7 +122,39 @@ Preloop implements authentication and multi-tenancy:
   at `MAX_SESSION_DAYS` (default 30). CLI login refresh tokens stay
   long-lived (`CLI_JWT_REFRESH_TOKEN_EXPIRE_DAYS`, default 365); revocation
   is the control for those, not the session cap.
-- Each CLI login (`/oauth/token` without PKCE) records a `cli_session` row.
+- Console refresh tokens rotate. Each one names its sign-in (`fam`) and itself
+  (`jti`); the first refresh writes the sign-in's `console_session` row, so the
+  code that signs a person in does not have to. A refresh replaces the current
+  `jti`. The replaced token is refused (401) 60 seconds after the new pair is
+  first used by an API call. Until then it is answered
+  with the same replacement, so parallel refreshes end with one token and a
+  lost reply can be retried at any time. Only the last replaced token is kept:
+  when the new token is itself refreshed, the one before it is refused at once.
+  Access tokens from a refresh carry
+  `fam` and `rti` to record that first use, once per process and after the
+  request has released its connection. A token from before these claims is
+  identified by a digest of its signed content: it refreshes once and continues
+  in the new format. Expired rows of a person are removed when they refresh.
+- CLI session tokens go only to the built-in OAuth client `cli`, which cannot
+  be registered and returns only to `http://<loopback>:<port>/callback` or the
+  out-of-band address. Every other client must send an S256 `code_challenge`
+  when it asks for authorization (`invalid_request` otherwise) and receives
+  opaque MCP tokens. `/oauth/token` reads the client and the challenge from
+  the stored code, never from the request, and the server metadata carries
+  `require_pkce`.
+- A client secret sent to `/oauth/token`, in the form or as HTTP Basic, must be
+  the one issued to that client (401 `invalid_client` otherwise). A client
+  registered with `client_secret_post` or `client_secret_basic` that sends none
+  is logged as a warning and continues in this release. A later release will
+  refuse it. A client registered with `none`, the default, may leave it out.
+- A passkey sign-in challenge and the link that starts an upstream MCP sign-in
+  each work once. A start link is used up when the sign-in begins, not when the
+  provider cannot be reached.
+- A passkey-only membership accepts SSO of its own account or of an account
+  above it. SSO of an unrelated account does not open a session by account
+  switch and does not create CLI or MCP grants; a session opened before this
+  rule continues until it expires.
+- Each CLI login (client `cli` at `/oauth/token`) records a `cli_session` row.
   Its access and refresh JWTs carry the row id as `sid`; the refresh token
   also carries a `jti` that must equal `cli_session.refresh_jti`. Rotation
   swaps the `jti` in one conditional UPDATE, so a refresh token that was
@@ -123,8 +165,16 @@ Preloop implements authentication and multi-tenancy:
   `POST /auth/refresh` does not accept a token with `sid`, so a CLI refresh
   token cannot be turned into console tokens that escape the row check.
   A CLI refresh token from before `sid` existed is moved onto a new row the
-  next time it rotates; the old token itself stays covered by the
-  generation check only.
+  next time it rotates: the row id is derived from the token. The old token can
+  be retried until 60 seconds after the new pair is first used, or until the new
+  pair is refreshed. Then it is refused. `/oauth/token` tells it apart from a console refresh token by the
+  missing `sat` claim and refuses console tokens. An account switch made with
+  a CLI session returns a console-shaped pair marked `cli_login`, which the CLI
+  may bind to a session of its own in the same way. A switched pair from before
+  the upgrade has no such mark and can come from the console too. It is
+  accepted until it expires, and the login it starts carries `cli_until`: it
+  ends `MAX_SESSION_DAYS` after the switch, also when it is refreshed or
+  switched again.
 - `POST /oauth/revoke` still revokes opaque MCP tokens. A JWT without `sid`
   (console tokens, CLI tokens from before `cli_session`) gets 400
   `unsupported_token_type` pointing at `POST /auth/sessions/revoke-all`

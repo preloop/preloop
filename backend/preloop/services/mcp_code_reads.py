@@ -140,7 +140,13 @@ def settings(
     }
     from preloop.services.runner_mcp import personal_id
 
-    options = _options(db, account.id, viewer_id=personal_id(user) or UUID(int=0))
+    viewer = personal_id(user) or UUID(int=0)
+    options = _options(db, account.id, viewer_id=viewer)
+    hidden = mcp_code_reads.hidden_choices(
+        db, account.id, viewer, [UUID(item) for item in previous.values() if item]
+    )
+    retained = {key: value for key, value in previous.items() if value in hidden}
+    previous = {key: value for key, value in previous.items() if key not in retained}
     chosen = sorted(options.keys() & previous.keys())
     if selection is not None:
         if locked or selection.revision != revision:
@@ -152,6 +158,7 @@ def settings(
             key: str(tool.id) if (tool := options[key][1]) is not None else None
             for key in chosen
         }
+        selected.update(retained)
         revision = str(uuid4())
         crud.crud_account.save_metadata(
             db,

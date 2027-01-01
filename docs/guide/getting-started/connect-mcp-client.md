@@ -296,6 +296,11 @@ Execute the 'pay' tool with recipient=alice@example.com and amount=500
 
 ## Custom Clients
 
+A client that signs members in with OAuth must use PKCE with the `S256` method.
+Send `code_challenge` to `/oauth/authorize` and `code_verifier` to
+`/oauth/token`. Without a challenge, authorization returns the OAuth error
+`invalid_request`.
+
 Building your own MCP client or using a different MCP-compatible tool?
 
 `https://preloop.example.com/mcp/v1` is a single streamable-HTTP MCP endpoint speaking JSON-RPC 2.0. Any MCP SDK client (Python `mcp`, TypeScript `@modelcontextprotocol/sdk`, etc.) works against it: point the SDK's streamable-HTTP transport at the URL and set an `Authorization: Bearer YOUR_API_KEY` header. There are no REST-style sub-paths; all methods (`initialize`, `tools/list`, `tools/call`, ...) are JSON-RPC messages POSTed to the same URL.

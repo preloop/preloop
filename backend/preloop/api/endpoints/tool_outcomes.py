@@ -38,7 +38,9 @@ def _server(
     server = crud_mcp_server.get(
         db, id=server_id, account_id=str(user.account_id), for_update=lock
     )
-    if server is None:
+    from preloop.services.runner_mcp import can_use
+
+    if server is None or not can_use(server, user):
         raise HTTPException(404, "Server unavailable")
     return server
 

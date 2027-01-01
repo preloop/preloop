@@ -2016,7 +2016,7 @@ def test_account_ask_effect(route: str, behavior: str | None, risk: str) -> None
 @pytest.mark.parametrize(
     ("other", "risk"),
     [
-        (None, "unknown"),
+        (None, "tightens"),
         (dict(conditions=[dict(expression="true")]), "unknown"),
         (dict(conditions=[dict(expression="args.amount > 0")]), "unknown"),
         (dict(enabled=False), "loosens"),
@@ -2207,3 +2207,38 @@ def test_same_tool_conditional_proposals(
     assert client.post(first).status_code == 200
     assert client.post(stale).status_code == 409
     assert client.post(sibling).status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("source", "defaults", "before", "risk"),
+    [
+        ("builtin", None, "Allowed by default", "tightens"),
+        ("Example", None, "Allowed by default", "tightens"),
+        ("Example", {"unknown_tools": "deny"}, "Blocked by default", "loosens"),
+        (
+            "Example",
+            {"require_approval_for_new_tools": True},
+            "Impact unknown",
+            "unknown",
+        ),
+    ],
+)
+def test_first_plain_rule(
+    source: str, defaults: dict[str, Any] | None, before: str, risk: str
+) -> None:
+    """Use the inherited outcome when a tool has no prior override."""
+    from preloop.services.policy.schema import PolicyDocument
+    from preloop.services.proposal_effect import tool_effect
+
+    live = PolicyDocument.model_validate(
+        dict(metadata=dict(name="Live"), defaults=defaults)
+    )
+    patch = PolicyDocument.model_validate(
+        dict(
+            metadata=dict(name="Patch"),
+            tools=[dict(name="lookup", source=source, approval_workflow="Review")],
+        )
+    )
+    effect = tool_effect(live, patch)
+    assert effect["groups"][0]["before"] == before
+    assert effect["risk"] == risk
