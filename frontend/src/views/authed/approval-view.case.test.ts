@@ -1202,6 +1202,29 @@ describe('ApprovalView in the new console', () => {
       .shadowRoot!.querySelector<HTMLElement>('work-case > sl-button.deny')!
       .click();
 
+  it('takes J from the focused case title, and A only after it', async () => {
+    setUndoWindowForTest(5000);
+    stubFetch(request(), caseOf());
+    const { view } = await mount();
+    const title = view
+      .shadowRoot!.querySelector('work-case')!
+      .shadowRoot!.querySelector<HTMLElement>('h1')!;
+    const press = (key: string, from: HTMLElement) =>
+      from.dispatchEvent(
+        new KeyboardEvent('keydown', { key, bubbles: true, composed: true })
+      );
+    title.focus();
+    press('a', title);
+    await view.updateComplete;
+    expect(view.shadowRoot!.querySelector('[data-undo]')).to.equal(null);
+    press('j', title);
+    press('a', view);
+    await waitUntil(() => view.shadowRoot!.querySelector('[data-undo]'));
+    view.shadowRoot!.querySelector<HTMLElement>('[data-undo]')!.click();
+    await waitUntil(() => !view.shadowRoot!.querySelector('[data-undo]'));
+    expect(decisions).to.deep.equal([]);
+  });
+
   it('requires deliberate page focus and holds A for Undo', async () => {
     setUndoWindowForTest(5000);
     stubFetch(request(), caseOf());
