@@ -112,6 +112,17 @@ Preloop implements authentication and multi-tenancy:
   at `MAX_SESSION_DAYS` (default 30). CLI login refresh tokens stay
   long-lived (`CLI_JWT_REFRESH_TOKEN_EXPIRE_DAYS`, default 365); revocation
   is the control for those, not the session cap.
+- Console refresh tokens rotate. Each one names its sign-in (`fam`) and itself
+  (`jti`); the first refresh writes the sign-in's `console_session` row, so the
+  code that signs a person in does not have to. A refresh replaces the current
+  `jti`. The replaced token is refused (401) 60 seconds after the new pair is
+  first used, by an API call or by the next refresh. Until then it is answered
+  with the same replacement, so parallel refreshes end with one token and a
+  lost reply can be retried at any time. Access tokens from a refresh carry
+  `fam` and `rti` to record that first use, once per process and after the
+  request has released its connection. A token from before these claims is
+  identified by a digest of its signed content: it refreshes once and continues
+  in the new format. Expired rows of a person are removed when they refresh.
 - CLI session tokens go only to the built-in OAuth client `cli`, which cannot
   be registered and returns only to `http://<loopback>:<port>/callback` or the
   out-of-band address. Every other client must send an S256 `code_challenge`

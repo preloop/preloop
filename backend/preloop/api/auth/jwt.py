@@ -605,8 +605,10 @@ def create_refresh_token(
     *,
     auth_generation: int = 0,
     auth_context: dict[str, Any] | None = None,
+    family: Optional[uuid.UUID] = None,
+    jti: Optional[str] = None,
 ) -> str:
-    """Create a JWT refresh token carrying the session start claim.
+    """Create a console refresh token carrying the session start claim.
 
     Args:
         sub: Subject (user id) for the token.
@@ -616,6 +618,8 @@ def create_refresh_token(
             carried forward so MAX_SESSION_DAYS caps the sliding window.
         auth_generation: The user's current ``auth_generation``. Written into
             the payload as ``gen``.
+        family: The sign-in this token continues; a new one when omitted.
+        jti: Id of this token; a new one when omitted.
 
     Returns:
         Encoded JWT refresh token.
@@ -627,11 +631,36 @@ def create_refresh_token(
             "scopes": scopes or [],
             "refresh": True,
             "sat": int(started.timestamp()),
+            "fam": str(family or uuid.uuid4()),
+            "jti": jti or uuid.uuid4().hex,
         },
         expires_delta=timedelta(days=REFRESH_TOKEN_EXPIRE_DAYS),
         auth_generation=auth_generation,
         auth_context=auth_context,
     )
+
+
+def refresh_token_identity(token: str, token_data: TokenData) -> tuple[uuid.UUID, str]:
+    """Return the sign-in and the token id a verified refresh token stands for.
+
+    A token from before the ``fam`` and ``jti`` claims is identified by its
+    signed content. The signature text is left out because more than one
+    spelling of it can verify.
+
+    Args:
+        token: The encoded token, already verified by :func:`decode_token`.
+        token_data: Its decoded claims.
+
+    Returns:
+        The sign-in id and the token id.
+    """
+    if token_data.family and token_data.jti:
+        try:
+            return uuid.UUID(token_data.family), token_data.jti
+        except ValueError:
+            pass
+    digest = hashlib.sha256(token.rpartition(".")[0].encode()).digest()
+    return uuid.UUID(bytes=digest[:16]), digest.hex()
 
 
 def _optional_claim(value: Any) -> Optional[str]:
@@ -689,6 +718,7 @@ def decode_token(token: str) -> TokenData:
             gen=gen,
             sid=_optional_claim(payload.get("sid")),
             jti=_optional_claim(payload.get("jti")),
+            family=_optional_claim(payload.get("fam")),
             claims=dict(payload),
         )
     except PyJWTError:
@@ -838,7 +868,26 @@ def reject_revoked_token(
             detail=SESSION_REVOKED_DETAIL,
             headers={"WWW-Authenticate": "Bearer"},
         )
+    _note_console_pair_used(db, token_data)
     return context
+
+
+def _note_console_pair_used(db: Any, token_data: TokenData) -> None:
+    """Tell the console session that the client holds its refreshed pair.
+
+    An access token issued by a refresh names the refresh token issued with it
+    (``rti``). Its first use starts the grace period of the replaced one.
+    """
+    jti = _optional_claim(token_data.claims.get("rti"))
+    if not token_data.family or jti is None:
+        return
+    from preloop.models.crud import crud_console_session
+
+    try:
+        session_id = uuid.UUID(token_data.family)
+    except ValueError:
+        return
+    crud_console_session.note_used(db, session_id=session_id, jti=jti)
 
 
 def _is_bound_channel_action(

@@ -19,6 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the reason field. Automatic focus changes leave both letters inactive.
 - OAuth clients that sign members in must use PKCE (`S256`). The server
   metadata says so. `preloop login` is unchanged.
+- A console or mobile refresh token stops working once the one that replaced
+  it is in use. Current sign-ins continue, also when two tabs refresh together
+  or a reply is lost.
 
 ### Fixed
 

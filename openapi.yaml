@@ -729,10 +729,12 @@ paths:
       tags:
       - Auth
       summary: Refresh Token
-      description: "Refresh an access token using a refresh token.\n\nArgs:\n    request:\
-        \ Refresh token request.\n\nReturns:\n    New access token.\n\nRaises:\n \
-        \   HTTPException: 401 if the refresh token is invalid, revoked or\n     \
-        \   expired; 503 if the database could not be asked."
+      description: "Refresh an access token using a refresh token.\n\nThe refresh\
+        \ token is replaced too. The replaced one keeps working until\nshortly after\
+        \ the new pair is first used, then it is refused.\n\nArgs:\n    request: Refresh\
+        \ token request.\n\nReturns:\n    New access token.\n\nRaises:\n    HTTPException:\
+        \ 401 if the refresh token is invalid, revoked, used or\n        expired;\
+        \ 503 if the database could not be asked."
       operationId: refresh_token_api_v1_auth_refresh_post
       requestBody:
         content:
