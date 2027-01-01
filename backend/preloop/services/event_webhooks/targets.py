@@ -24,6 +24,14 @@ def blocked_reason_for_address(raw: str) -> Optional[str]:
         return "invalid address"
     if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
         address = address.ipv4_mapped
+    if address == ipaddress.ip_address("168.63.129.16"):
+        return "platform address"
+    if isinstance(address, ipaddress.IPv6Address) and (
+        address.sixtofour
+        or address.teredo
+        or address in ipaddress.ip_network("64:ff9b::/96")
+    ):
+        return "transition address"
     if address.is_loopback:
         return "loopback"
     if address.is_link_local:

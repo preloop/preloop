@@ -1282,6 +1282,7 @@ export class ApprovalView extends AuthedElement {
         status: message.status,
         execution_notice: message.execution_notice,
         awaiting_poll: message.awaiting_poll,
+        wake_state: message.wake_state ?? this.approvalRequest.wake_state,
         timeout_decision: message.timeout_decision,
         timeout_approval_notice: message.timeout_approval_notice,
         // Null after a person replaced an applied default.

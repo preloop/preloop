@@ -1509,11 +1509,12 @@ def continues(request: Any) -> bool:
 
     Returns:
         False for a flow run (a parked run resumes as before, a finished run
-        is not restarted), for an unlinked non-MCP request, and for a human
-        item that its agent only wants recorded.
+        is not restarted), for an unlinked non-MCP request, for an agent
+        with a registered webhook, or for a record-only human item.
     """
     return (
-        not is_flow_run(request)
+        not getattr(request, "wake_state", None)
+        and not is_flow_run(request)
         and (
             getattr(request, "runtime_session_id", None) is not None
             or is_poll_call(request)
