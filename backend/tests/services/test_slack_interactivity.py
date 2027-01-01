@@ -199,6 +199,26 @@ async def test_slack_button_to_console_audit(
         "preloop.services.chat_worker.get_session_factory",
         lambda: sessionmaker(bind=f.engine),
     )
+    from preloop.services import continuation
+    from tests.continuation_helpers import Sent, agent, session, utcnow
+    from tests.permission_helpers import grant_permission
+
+    sent = Sent()
+    if oauth:
+        grant_permission(f.db, f.user, "control_managed_agent")
+        owner = agent(f.db, f.user)
+        asker = session(
+            f.db, owner, ended_at=None, turn_state="your_turn", turn_ended_at=utcnow()
+        )
+        owner.runtime_session_id = asker.id
+        request.runtime_session_id = asker.id
+        request.managed_agent_id = owner.id
+        f.db.commit()
+        monkeypatch.setattr(continuation, "control_delivery", sent.delivery)
+        monkeypatch.setattr(
+            "preloop.models.db.session.get_session_factory",
+            lambda: sessionmaker(f.engine),
+        )
     with_dm = decision == "approve" and required == 1
     if with_dm:
         crud_chat.identities.update(
@@ -425,6 +445,7 @@ async def test_slack_button_to_console_audit(
         else {"approve": "approved", "decline": "declined"}[decision]
     )
     assert request.status == expected
+    assert sent.kinds == (["session"] if oauth and required == 1 else [])
     assert not crud_audit_log.get_by_account(
         f.db, account_id=f.account.id, action="auth.passkey_only.login_refused"
     )
@@ -458,10 +479,12 @@ async def test_slack_button_to_console_audit(
         summary = (
             f"{'Denied' if decision == 'decline' else 'Approved'} by {f.user.username}"
         )
+        if oauth:
+            summary += " · The session was told."
+            if decision == "approve":
+                summary += " · The call runs when the agent asks again."
         if decision == "decline":
             summary += "\nReason: Review the count"
-        elif oauth:
-            summary += " · The call runs when the agent asks again."
         assert update["blocks"][-2]["elements"][0]["text"] == summary
         timing = next(
             element["text"]
@@ -471,6 +494,12 @@ async def test_slack_button_to_console_audit(
         )
         assert "Expires" not in timing and "{ago}" not in timing
         assert "<!date^" in timing
+    if with_dm and oauth:
+        await process_one(f.db, real_app)
+        method, direct = calls.pop()
+        assert method == "chat.update" and direct["channel"] == "DEXAMPLE"
+        assert "The session was told." in str(direct["blocks"])
+        assert sent.kinds == ["session"]
     if required == 2:
         assert "1 of 2 approved" in str(update["blocks"])
         request.expires_at = datetime.utcnow() - timedelta(seconds=1)

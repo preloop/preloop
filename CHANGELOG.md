@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- After an MCP approval or decline, Preloop can prompt the idle Codex or
+  Claude Code session that asked. A linked Slack or Mattermost button can
+  also prompt or resume that session when the person has permission.
+  Account and approval route settings can turn waking off.
+
 - Classic and the new console show Markdown and multi-line prose in approval
   arguments. **Source** shows the original text. When the preview omits
   content, the source opens first with a warning. Links show their targets.

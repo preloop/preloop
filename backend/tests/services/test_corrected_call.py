@@ -484,7 +484,7 @@ async def test_overlapping_async_checks_run_once(shop: Shop) -> None:
     shop.workflow(async_approval_enabled=True, blocking_wait_seconds=1)
     waiting, request_id = await shop.held()
     pending = said(await asyncio.wait_for(waiting, 5))
-    assert "Nothing will wake you up" in pending
+    assert "Without a webhook" in pending
     assert "Do not finish your turn" in pending
     assert "get_approval_status" in pending
     shop.workflow(blocking_wait_seconds=10)

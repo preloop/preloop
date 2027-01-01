@@ -329,6 +329,10 @@ describe('ApprovalWorkflowDialog', () => {
       ></approval-workflow-dialog>`
     );
     await el.updateComplete;
+    const wake = el.shadowRoot!.querySelector<HTMLInputElement>('[data-wake]')!;
+    expect(wake.checked).to.equal(true);
+    wake.checked = false;
+    wake.dispatchEvent(new CustomEvent('sl-change'));
     Object.assign(el, {
       _name: 'Human review',
       _approvalType: 'slack_bot',
@@ -351,6 +355,7 @@ describe('ApprovalWorkflowDialog', () => {
     expect(call).to.exist;
     const body = JSON.parse(call!.args[1].body);
     expect(body.approval_type).to.equal('standard');
+    expect(body.wake_after_approval).to.equal(false);
     expect(body.channel_configs.slack_bot).to.deep.equal({
       connection_id: 'workspace',
       channel_id: 'CEXAMPLE',

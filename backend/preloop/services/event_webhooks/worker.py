@@ -744,7 +744,10 @@ class WebhookDeliveryWorker:
         """Drain now, then on every tick, purging on a slow cadence."""
         while self._running:
             try:
+                from preloop.services.approval_wake import deliver
+
                 await run_once()
+                await deliver()
                 self._passes += 1
                 # Retention is cheap but pointless to run every few seconds.
                 if self._passes % 120 == 1:

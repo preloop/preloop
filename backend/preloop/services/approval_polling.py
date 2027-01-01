@@ -55,6 +55,8 @@ def polling_fields(
     expires_at: datetime | None = None,
     fallback_seconds: int | None = None,
     open_question: bool = False,
+    decision_only: bool = False,
+    managed: bool = False,
 ) -> dict[str, Any]:
     """Describe the next check and the remaining time to collect a decision.
 
@@ -63,6 +65,8 @@ def polling_fields(
         requested_at: Original creation time, including on repeated checks.
         expires_at: Persisted answer deadline.
         fallback_seconds: Resolved window if no timestamp is available.
+        decision_only: The native client owns execution after approval.
+        managed: A linked session may receive a prompt after its turn ends.
         open_question: An answer can arrive on a later turn via a continuation.
 
     Returns:
@@ -76,7 +80,18 @@ def polling_fields(
         else fallback_seconds
     )
     check = f"get_approval_status(request_id='{request_id}')"
-    if open_question:
+    action = "check the decision" if decision_only else "collect the result"
+    wake = (
+        f"To be notified, call get_approval_status(request_id='{request_id}', "
+        f"wake_url='<your HTTPS webhook>') once and {action} with "
+        "get_approval_status when notified, or use a timer with get_approval_status. "
+    )
+    if managed and not open_question:
+        instruction = (
+            f"Keep checking {check}. Polling runs the approved call. Do not resubmit it. "
+            "Without a webhook, if your turn ends, a human decision may prompt this session through remote control. "
+        )
+    elif open_question:
         instruction = (
             f"Still waiting for a person. Keep checking {check} while the request is open. "
             "Poll every 15 seconds for the first 5 minutes after the request, "
@@ -85,15 +100,15 @@ def polling_fields(
         )
     else:
         instruction = (
-            f"Nothing will wake you up. Call {check} again now. "
-            "Do not finish your turn or ask the person to report back "
+            f"Without a webhook, call {check} again now. "
+            "Do not finish your turn without a scheduled check or ask the person to report back "
             "while the request is open. "
             "Continue with other work between checks if available. "
             "For longer waits, check every 15 seconds for the first 5 minutes, "
             "every minute until 1 hour, then every 5 minutes. "
         )
     fields: dict[str, Any] = {
-        "message": instruction + "Check once at the deadline if still pending.",
+        "message": wake + instruction + "Check once at the deadline if still pending.",
         "poll_interval_seconds": interval,
     }
     if remaining is not None:
@@ -104,10 +119,11 @@ def polling_fields(
 
 def polling_message(request_id: str | UUID, *, retry: bool = False) -> str:
     """Explain how to check a handed-off call and who runs it."""
-    message = polling_fields(request_id)["message"]
+    message = polling_fields(request_id, decision_only=retry)["message"]
     if retry:
         return (
-            f"{message} This call did not run. Only after approval, retry the exact "
-            "same tool call once in this session."
+            f"{message} This call did not run. Polling returns the decision only. "
+            "Only after approval, have the native client execute this exact call "
+            "once in this session."
         )
     return f"{message} Polling runs the approved call. Do not resubmit it."

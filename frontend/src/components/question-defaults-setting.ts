@@ -18,6 +18,7 @@ export class QuestionDefaultsSetting extends LitElement {
   /** False for a reader who may see the setting but not change it. */
   @property({ type: Boolean }) editable = true;
   @state() private alerts: NotificationPolicy | null = null;
+  @state() private wake = true;
   @state() private allowed?: boolean;
   @state() private saving = false;
   @state() private message = '';
@@ -26,6 +27,10 @@ export class QuestionDefaultsSetting extends LitElement {
   static styles = css`
     :host {
       display: block;
+    }
+    sl-switch[data-wake] {
+      display: block;
+      margin-top: var(--sl-spacing-medium, 16px);
     }
     small {
       display: block;
@@ -57,6 +62,7 @@ export class QuestionDefaultsSetting extends LitElement {
         generation === this.generation &&
         reader === getConsoleReaderIdentity()
       ) {
+        this.wake = defaults.wake_after_approval !== false;
         this.allowed = defaults.question_defaults_on_timeout === true;
         this.alerts = defaults.notification_policy ?? null;
       }
@@ -66,26 +72,37 @@ export class QuestionDefaultsSetting extends LitElement {
     }
   }
 
-  private async toggle(event: Event): Promise<void> {
+  private async toggle(
+    event: Event,
+    key:
+      | 'question_defaults_on_timeout'
+      | 'wake_after_approval' = 'question_defaults_on_timeout'
+  ): Promise<void> {
     const field = event.target as HTMLInputElement;
     const value = field.checked;
-    if (this.saving || this.allowed === undefined || value === this.allowed)
+    const previous = key === 'wake_after_approval' ? this.wake : this.allowed;
+    if (
+      this.saving ||
+      !this.editable ||
+      previous === undefined ||
+      value === previous
+    )
       return;
     const generation = this.generation;
     this.saving = true;
     this.message = 'Saving…';
     try {
       const { defaults } = await updateAccountGovernanceDefaults({
-        question_defaults_on_timeout: value,
+        [key]: value,
       });
       if (generation !== this.generation) return;
-      if ((defaults.question_defaults_on_timeout === true) !== value)
-        throw new Error('Unconfirmed change');
-      this.allowed = value;
+      if (defaults[key] !== value) throw new Error('Unconfirmed change');
+      if (key === 'wake_after_approval') this.wake = value;
+      else this.allowed = value;
       this.message = 'Saved for the account.';
     } catch {
       if (generation !== this.generation) return;
-      field.checked = this.allowed;
+      field.checked = previous;
       this.message =
         'Could not save the account setting. Check your rule permissions.';
     } finally {
@@ -139,6 +156,18 @@ export class QuestionDefaultsSetting extends LitElement {
       <small
         >Saved at once, not with this route. Applies to every route set to
         follow the account.</small
+      >
+      <sl-switch
+        data-wake
+        size="small"
+        ?checked=${this.wake}
+        ?disabled=${this.saving || !this.editable}
+        @sl-change=${(event: Event) => this.toggle(event, 'wake_after_approval')}
+        >Allow session wake across the account</sl-switch
+      >
+      <small
+        >Saved immediately. Off overrides every route. A waiting caller can
+        still collect its decision.</small
       >
       ${this.message ? html`<small role="status">${this.message}</small>` : nothing}`;
   }

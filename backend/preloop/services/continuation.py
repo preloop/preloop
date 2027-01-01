@@ -1,7 +1,7 @@
 """What an answer or a decision does next: one plan for the whole Inbox.
 
 A decision is only worth making when something can use it. This module decides
-what happens after a person approves, declines or answers, for native tool
+what happens after a person approves, declines or answers, for MCP and native tool
 approvals, ``ask_user`` questions and questions of supervised workers. The
 Inbox shows the plan before the person decides (``if_decided``) and the
 decision routes carry it out and return a receipt (``continuation``).
@@ -9,14 +9,15 @@ decision routes carry it out and return a receipt (``continuation``).
 The first action that applies is the default; the others are alternatives:
 
 1. ``reply``: the asker is waiting or running, and reads the decision itself.
-2. ``prompt_parent``: a worker asked, and the session that started it can
+2. ``prompt`` wakes an idle session to collect an MCP decision.
+3. ``prompt_parent``: a worker asked, and the session that started it can
    start a turn now without anybody typing.
-3. ``resume``: the asking session ended, has a harness id and a start
+4. ``resume``: the asking session ended, has a harness id and a start
    directory of its own, and its agent's sidecar is on the same machine.
-4. ``start``: it cannot be resumed, but its agent can start a session in the
+5. ``start``: it cannot be resumed, but its agent can start a session in the
    same directory. The first prompt holds the task, the question or call, and
    the decision.
-5. ``hold``: nothing can start now. The decision is kept for whoever comes
+6. ``hold``: nothing can start now. The decision is kept for whoever comes
    next. Chosen by a person it means "record only": nothing is queued.
 
 Rules that are enforced here and nowhere weaker:
@@ -53,11 +54,12 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 REPLY = "reply"
+PROMPT = "prompt"
 PROMPT_PARENT = "prompt_parent"
 RESUME = "resume"
 START = "start"
 HOLD = "hold"
-ACTIONS = (REPLY, PROMPT_PARENT, RESUME, START, HOLD)
+ACTIONS = (REPLY, PROMPT, PROMPT_PARENT, RESUME, START, HOLD)
 
 #: Receipt states: delivered, waiting for a turn or a machine, a session was
 #: started or resumed, or nothing could be delivered.
@@ -292,6 +294,8 @@ def decide(facts: Facts) -> Plan:
     """
     steps: list[Step] = []
     asker, parent = facts.asker, facts.parent
+    if facts.kind == "mcp" and asker is None:
+        return Plan(Step(HOLD, reason=facts.hold_reason), (RECORD_STEP,))
     if facts.waiting:
         steps.append(
             Step(
@@ -299,17 +303,21 @@ def decide(facts: Facts) -> Plan:
                 session_id=asker.session_id if asker else None,
                 name=asker.name if asker else None,
                 host=asker.host if asker else None,
-                reason="The agent is waiting for this.",
+                reason="The agent collects the decision by polling. No prompt is sent."
+                if facts.kind == "mcp"
+                else "The agent is waiting for this.",
             )
         )
     elif asker is not None and not asker.ended and asker.reachable:
         steps.append(
             Step(
-                REPLY,
+                PROMPT if facts.kind == "mcp" else REPLY,
                 session_id=asker.session_id,
                 name=asker.name,
                 host=asker.host,
-                reason="The session is still running and reads this itself.",
+                reason="Preloop prompts the idle session to collect the decision."
+                if facts.kind == "mcp"
+                else "The session is still running and reads this itself.",
             )
         )
     if (
@@ -398,10 +406,9 @@ def decide(facts: Facts) -> Plan:
 def signed_in_person(user: Any) -> Any:
     """The person a route authenticated, when they could also open Talk.
 
-    A chat button or chat command acts with a short token bound to the one
-    decision route, and an agent, a flow or a session acts with a key of its
-    own. Neither can send a prompt in Talk, so neither resumes or starts a
-    session by deciding.
+    A channel token is bound to the decision route. Only a verified
+    button can supply a person through a separate live link check.
+    Agent, flow and session credentials never count as a person.
 
     Args:
         user: The principal a route authenticated, or None.
@@ -844,6 +851,11 @@ def approval_words(
         ) + person_line(comment, typed=typed, hidden=hidden)
         if not approved:
             closing = "The call did not run. Do not run it. Continue without it."
+        elif is_poll_call(request):
+            closing = (
+                f"Collect the result with get_approval_status(request_id='{request.id}'). "
+                "Polling runs the approved call. Do not resubmit it."
+            )
         elif (getattr(request, "rule_context", None) or {}).get(
             "connection_note_review"
         ) is True and request.execution_notice:
@@ -1081,14 +1093,17 @@ def _attempt(step: Step, words: Words, delivery: Delivery, *, waiting: bool) -> 
         "name": step.name,
         "host": step.host,
     }
-    if step.action == REPLY:
+    if step.action in (REPLY, PROMPT):
         if waiting or step.session_id is None:
-            return Receipt(REPLY, SENT, reason="The agent has it.", **common)
+            return Receipt(
+                REPLY, SENT, reason=step.reason or "The agent has it.", **common
+            )
         command, queued, reason = delivery.to_session(step.session_id, words.reply)
         return Receipt(
-            REPLY,
+            step.action,
             QUEUED if queued else SENT,
-            reason=reason,
+            reason=reason
+            or ("The session was told." if step.action == PROMPT else None),
             command_id=command,
             **common,
         )
@@ -1129,6 +1144,7 @@ def control_delivery(
     metadata: Callable[[Step], dict[str, Any]] | None = None,
     compose: Callable[[Step, str, dict[str, Any]], str] | None = None,
     continued: ContinuedWorker | None = None,
+    wake_agent_id: UUID | None = None,
 ) -> Delivery:
     """Send through Agent Control, as a person at the console would.
 
@@ -1144,6 +1160,7 @@ def control_delivery(
         metadata: Extra command metadata for a resumed or started session.
         compose: Rewrites the text of a resumed or started session once that
             metadata is known (a continued worker is told how to report).
+        wake_agent_id: Require a live prompt on this agent for an idle MCP turn.
         continued: The records ``metadata`` wrote for a worker that runs
             again. Each is taken back when its prompt is refused, and its
             parent is told once the prompt was accepted.
@@ -1223,6 +1240,14 @@ def control_delivery(
         way = worker_inbox.answer_delivery(db, account_id, rows[0])
         if way.blocked is not None:
             raise DeliveryError(way.blocked.get("message") or "Nothing reaches it.")
+        if wake_agent_id is not None and (
+            way.mode != "prompt"
+            or way.queued
+            or way.agent_id != wake_agent_id
+            or rows[0].ended_at is not None
+            or rows[0].turn_ended_at is None
+        ):
+            raise DeliveryError("The session is no longer idle and reachable.")
         if way.mode == "note":
             return str(note(session_id, text).command_id), True, way.reason
         sent = prompt(
@@ -1379,6 +1404,103 @@ def only_recorded(request: Any) -> bool:
     return (human_items.continuation_of(request).get("mode") or "waiting") == "record"
 
 
+REMOTE_CONTROL = (
+    "This MCP client cannot be woken. Keep polling. To enable remote control, "
+    "run preloop agents onboard codex-cli --level native --agent-control or "
+    "preloop agents onboard claude-code --level native --agent-control and restart the client."
+)
+
+
+def is_poll_call(request: Any) -> bool:
+    """Only handed-off MCP calls can be collected by a prompted session."""
+    context = getattr(request, "rule_context", None) or {}
+    return (
+        isinstance(context, dict)
+        and context.get("mcp_execution") == "poll"
+        and not context.get("original_call_only")
+        and not context.get("poll_resource")
+        and not getattr(request, "item_kind", None)
+        and not getattr(request, "asks_question", False)
+        and not is_flow_run(request)
+    )
+
+
+def wake_blocker(db: Session, request: Any) -> str | None:
+    """An account veto applies to every route, including previously filed calls."""
+    from preloop.models.crud import crud_account
+    from preloop.services.subject_governance import get_account_governance_defaults
+
+    route = getattr(request, "approval_workflow", None)
+    if getattr(route, "wake_after_approval", True) is False:
+        return "Session wake is off for this route."
+    account = crud_account.get(db, id=request.account_id)
+    if (
+        not account
+        or get_account_governance_defaults(account.meta_data).get("wake_after_approval")
+        is False
+    ):
+        return "Session wake is off for this account."
+    return None
+
+
+def poll_facts(
+    db: Session, request: Any, user: Any, session: Any, now: datetime
+) -> Facts:
+    """A poll, a prompt and a resume are mutually exclusive."""
+    from preloop.models.crud.console_inbox import POLLING_WINDOW
+    from preloop.services.agent_control_dispatch import session_managed_agent
+
+    account_id = str(request.account_id)
+    agent = (
+        session_managed_agent(db, account_id=account_id, session=session)
+        if session
+        else None
+    )
+    if (
+        not agent
+        or agent.id != request.managed_agent_id
+        or agent.lifecycle_state != "active"
+    ):
+        return Facts("mcp", hold_reason=REMOTE_CONTROL)
+    ended = session.ended_at is not None
+    stopped = session.turn_ended_at
+    polled = request.last_polled_at
+    # Stop supersedes the last check of the turn. Only a check made
+    # after Stop is evidence the caller is still collecting the decision.
+    polling = (
+        polled is not None
+        and now - polled <= POLLING_WINDOW
+        and (stopped is None or polled >= stopped)
+    )
+    working = stopped is None or session.turn_state == "working"
+    if request.tool_result is not None or (not ended and (working or polling)):
+        return Facts("mcp", waiting=True, asker=Target(session.id))
+    refused = wake_blocker(db, request) or start_blocker(db, agent, user, session.id)
+    if refused:
+        return Facts("mcp", hold_reason=refused)
+    target = target_for(db, account_id, session, user=user)
+    if not ended:
+        from preloop.services.agent_control_dispatch import resolve_session_control_mode
+
+        control = resolve_session_control_mode(
+            db, account_id=account_id, session=session
+        )
+        if control.mode != "command" or control.queued:
+            return Facts("mcp", hold_reason=REMOTE_CONTROL)
+    if not ended and not target.prompts_now:
+        return Facts("mcp", hold_reason=REMOTE_CONTROL)
+    # A replacement session would not own the original call.
+    return Facts(
+        "mcp",
+        asker=replace(
+            target,
+            start_blocked=target.resume_blocked
+            or "Only the asking session can collect this call.",
+        ),
+        hold_reason="The agent can still poll for the decision.",
+    )
+
+
 def continues(request: Any) -> bool:
     """Whether a decision on this request can continue anything at all.
 
@@ -1387,12 +1509,16 @@ def continues(request: Any) -> bool:
 
     Returns:
         False for a flow run (a parked run resumes as before, a finished run
-        is not restarted), for a request without a session, and for a human
-        item that its agent only wants recorded.
+        is not restarted), for an unlinked non-MCP request, for an agent
+        with a registered webhook, or for a record-only human item.
     """
     return (
-        not is_flow_run(request)
-        and getattr(request, "runtime_session_id", None) is not None
+        not getattr(request, "wake_state", None)
+        and not is_flow_run(request)
+        and (
+            getattr(request, "runtime_session_id", None) is not None
+            or is_poll_call(request)
+        )
         and not only_recorded(request)
     )
 
@@ -1455,6 +1581,23 @@ def caller_waits(request: Any, session_ended: bool, now: datetime) -> bool:
     return True
 
 
+def collect_poll(request: Any) -> None:
+    """Claim delivery under the same row lock as replay, including declines.
+
+    The conditional continuation UPDATE sees this receipt after the poll
+    commits. A poll following a wake preserves the prompt's own receipt.
+    """
+    context = request.rule_context or {}
+    if RECEIPT_KEY not in context:
+        receipt = Receipt(
+            REPLY,
+            SENT,
+            session_id=request.runtime_session_id,
+            reason="The session collected the decision by polling.",
+        )
+        request.rule_context = {**context, RECEIPT_KEY: receipt.to_dict()}
+
+
 def stored_receipt(request: Any) -> dict[str, Any] | None:
     """The receipt of the first decision on a request, if it continued."""
     context = getattr(request, "rule_context", None)
@@ -1488,12 +1631,22 @@ def facts_for_request(
     if not continues(request):
         return None
     account_id = str(request.account_id)
+    if request.runtime_session_id is None:
+        return Facts("mcp", hold_reason=REMOTE_CONTROL)
     session = crud_runtime_session.get_account_session(
         db, account_id=account_id, runtime_session_id=str(request.runtime_session_id)
     )
     question = bool(getattr(request, "item_kind", None)) or bool(
         getattr(request, "asks_question", False)
     )
+    context = request.rule_context or {}
+    if not question and context.get("mcp_execution") and not is_poll_call(request):
+        # Inline and restricted calls are owned by their original caller.
+        return Facts("approval", waiting=True)
+    if is_poll_call(request):
+        return poll_facts(
+            db, request, user, session, datetime.now(UTC).replace(tzinfo=None)
+        )
     kind = "question" if question else "approval"
     if session is None:
         return Facts(kind)
@@ -1506,6 +1659,14 @@ def facts_for_request(
         decided or getattr(request, "status", None) == "pending"
     ) and caller_waits(request, target.ended, now)
     hold_session = None
+    if not waiting and not question and (disabled := wake_blocker(db, request)):
+        target = replace(
+            target,
+            reachable=False,
+            reach_blocked=disabled,
+            resume_blocked=disabled,
+            start_blocked=disabled,
+        )
     if question and getattr(request, "item_kind", None):
         from preloop.services.human_items import ANSWER_DELIVERY_WINDOW
 
@@ -1870,6 +2031,97 @@ def _tell_parent(
         logger.error("Could not tell the parent that worker %s runs again", fresh_id)
 
 
+def button_actor(db: Session, context: DecisionContext, request: Any) -> Any:
+    """Re-read the signed button's connection, link and active membership."""
+    from preloop.models.crud import crud_chat
+
+    state = getattr(context.request, "state", None)
+    button = getattr(state, "approval_button", None)
+    provider = getattr(state, "channel_provider", None)
+    if (
+        not isinstance(button, dict)
+        or button.get("request") != str(request.id)
+        or provider not in ("slack", "mattermost")
+        or getattr(state, "paired_channel_action", False) is not True
+        or getattr(context.user, "_auth_bound_channel_action", False) is not True
+        or str(context.user.account_id) != str(request.account_id)
+    ):
+        return None
+    connection = crud_chat.connections.get(db, UUID(button["connection"]))
+    if (
+        not connection
+        or connection.provider != provider
+        or connection.account_id != request.account_id
+    ):
+        return None
+    actor = crud_chat.principal(db, connection, button["external"])
+    if (
+        actor is None
+        or actor.id != context.user_id
+        or actor.account_id != request.account_id
+    ):
+        return None
+    return actor
+
+
+def chat_facts(db: Session, request: Any, user: Any, facts: Facts) -> Facts:
+    """Limit a button decision to the asking session, including on failure."""
+    from preloop.models.crud import crud_managed_agent
+
+    target = facts.asker
+    if not target or facts.waiting or facts.kind == "mcp":
+        # Poll calls already require owner consent and rule out replacements.
+        return facts
+    reason: str | None
+    if not target.agent_id or target.agent_id != request.managed_agent_id:
+        reason = "The asking agent is unavailable."
+    else:
+        agent = crud_managed_agent.get_for_account(
+            db, account_id=str(request.account_id), agent_id=str(target.agent_id)
+        )
+        if agent is None or agent.lifecycle_state != "active":
+            reason = "The asking agent is unavailable."
+        else:
+            reason = wake_blocker(db, request) or start_blocker(
+                db, agent, user, target.session_id
+            )
+            if not target.ended and not target.prompts_now:
+                reason = reason or "The session cannot take a prompt now."
+    return replace(
+        facts,
+        asker=replace(
+            target,
+            reachable=target.reachable and not reason,
+            reach_blocked=reason or target.reach_blocked,
+            resume_blocked=reason or target.resume_blocked,
+            start_blocked=reason
+            or target.resume_blocked
+            or "Chat can only resume the asking session.",
+        ),
+    )
+
+
+def chat_result(request: Any) -> str:
+    """Describe delivery without exposing names, hostnames or private comments."""
+    receipt = stored_receipt(request)
+    if not receipt:
+        return ""
+    if receipt["action"] == HOLD or receipt.get("state") == FAILED:
+        reason = receipt.get("reason") or ""
+        if reason.startswith("Session wake is off"):
+            return "Session wake is off for this account or route."
+        if reason == REMOTE_CONTROL:
+            return "No reachable session. The client must poll."
+        if reason.startswith(("Only a ", "Only the owner", "You may not")):
+            return "The decision was saved. Prompt permission was not confirmed."
+        return "The decision was saved. The asking session could not be reached."
+    if receipt.get("state") == QUEUED:
+        return "The decision was queued for the asking session."
+    if receipt["action"] == REPLY and not receipt.get("command_id"):
+        return "The caller reads the decision directly. No prompt was sent."
+    return "The session was told."
+
+
 def continue_request(request_id: UUID, account_id: Any) -> dict[str, Any] | None:
     """Carry out what a person's decision on an approval request does next.
 
@@ -1901,13 +2153,6 @@ def continue_request(request_id: UUID, account_id: Any) -> dict[str, Any] | None
             or decided_automatically(request)
         ):
             return None
-        # Only a person a route authenticated and named can resume or start
-        # a session. A decision from a chat button, a one-time link or a
-        # batch carries no such person: it reaches a waiting caller or is
-        # kept, and starts nothing.
-        user = signed_in_person(context.user)
-        if user is not None and str(user.account_id) != str(request.account_id):
-            user = None
         if not crud_approval_request.claim_continuation(
             db,
             request_id=request.id,
@@ -1917,7 +2162,17 @@ def continue_request(request_id: UUID, account_id: Any) -> dict[str, Any] | None
         ):
             db.refresh(request)
             return stored_receipt(request)
+        chat = getattr(context.user, "_auth_bound_channel_action", False) is True
         try:
+            # Even a valid button can have lost its link while the decision
+            # was in the queue or waiting for the claim.
+            user = (
+                button_actor(db, context, request)
+                if chat
+                else signed_in_person(context.user)
+            )
+            if user is not None and str(user.account_id) != str(request.account_id):
+                user = None
             receipt = _continue_claimed(db, request, user, context)
         except Exception as error:  # noqa: BLE001 - the decision itself stands
             db.rollback()
@@ -1930,6 +2185,8 @@ def continue_request(request_id: UUID, account_id: Any) -> dict[str, Any] | None
                 HOLD, FAILED, reason="Preloop could not continue the work."
             )
         stored = receipt.to_dict()
+        if chat:
+            stored["asking_session_only"] = True
         crud_approval_request.store_continuation(
             db,
             request_id=request.id,
@@ -1950,6 +2207,8 @@ def _continue_claimed(
 
     facts = facts_for_request(db, request, user, decided=True)
     assert facts is not None
+    if getattr(context.user, "_auth_bound_channel_action", False) is True:
+        facts = chat_facts(db, request, user, facts)
     plan = decide(facts)
     try:
         step = plan.choose(context.choice)
@@ -1959,7 +2218,7 @@ def _continue_claimed(
     approved = request.status == "approved"
     waiting = facts.waiting and step.action == REPLY
     granted_until = None
-    if approved and not waiting and not step.record_only:
+    if approved and not waiting and not step.record_only and facts.kind != "mcp":
         granted_until = session_grant.mint(db, request)
         if granted_until is None and joined_by_retry(request):
             # The same call takes the approval, without a separate grant.
@@ -1988,6 +2247,8 @@ def _continue_claimed(
         # The step's reason says first why nothing was started, when
         # something stood in the way, and then what the decision waits for.
         said = kept.reason or facts.hold_reason
+        if facts.kind == "mcp":
+            return said, None
         if facts.kind == "question" and getattr(request, "item_kind", None):
             human_items.deliver_answer(db, request, force=True)
             return said, facts.hold_until
@@ -2035,6 +2296,7 @@ def _continue_claimed(
         metadata=metadata,
         compose=compose,
         continued=again,
+        wake_agent_id=request.managed_agent_id if step.action == PROMPT else None,
     )
     hold_step = _hold(facts, None)
     receipt = carry_out(

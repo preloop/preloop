@@ -13,6 +13,7 @@ from sqlalchemy import (
     ForeignKey,
     Enum as SQLEnum,
     Index,
+    Integer,
     inspect,
     null,
     text,
@@ -102,7 +103,22 @@ class ApprovalRequest(Base):
     timeout_decision: Mapped[str] = mapped_column(
         String(7), nullable=False, default="decline", server_default="decline"
     )
+    wake_state: Mapped[str | None] = mapped_column(String(16))
+    wake_url_encrypted: Mapped[str | None] = mapped_column(Text, deferred=True)
+    wake_attempts: Mapped[int | None] = mapped_column(Integer)
+    wake_next_at: Mapped[datetime | None] = mapped_column(DateTime)
+
     __table_args__ = (
+        Index(
+            "ix_approval_wake_account",
+            "account_id",
+            postgresql_where=text("wake_next_at IS NOT NULL"),
+        ),
+        Index(
+            "ix_approval_wake_due",
+            "wake_next_at",
+            postgresql_where=text("wake_next_at IS NOT NULL AND status <> 'pending'"),
+        ),
         Index(
             "ix_approval_request_account_status_requested",
             "account_id",

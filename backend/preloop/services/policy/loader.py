@@ -1796,6 +1796,8 @@ class PolicyApplier:
                 data["blocking_wait_seconds"] = item.blocking_wait_seconds
             if "close_on_decline" in item.model_fields_set or existing is None:
                 data["close_on_decline"] = item.close_on_decline
+            if "wake_after_approval" in item.model_fields_set or existing is None:
+                data["wake_after_approval"] = item.wake_after_approval
             if "question_defaults_on_timeout" in item.model_fields_set:
                 data["question_defaults_on_timeout"] = item.question_defaults_on_timeout
             elif self.restoring:
@@ -2487,6 +2489,7 @@ def export_current_policy(
             blocking_wait_seconds=getattr(policy, "blocking_wait_seconds", 100),
             timeout_seconds=_export_workflow_timeout(policy),
             close_on_decline=policy.close_on_decline,
+            wake_after_approval=getattr(policy, "wake_after_approval", True),
             question_defaults_on_timeout=policy.question_defaults_on_timeout,
             timeout_decision=policy.timeout_decision or "decline",
             require_reason=policy.require_reason,
