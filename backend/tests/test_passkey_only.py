@@ -788,6 +788,37 @@ class TestPasskeySignIn:
         claims = decode_token(response.json()["access_token"]).claims
         assert claims["amr"] == ["passkey"]
 
+    def test_a_passkey_challenge_signs_in_once(self, api, db_session):
+        """protects=one challenge, one sign-in, also for passkeys without a
+        counter; fails_when=the same answer is accepted again, or a new
+        challenge is refused afterwards;
+        no_claim=real authenticator hardware (a software key signs real data)."""
+        user = _user(db_session)
+        authenticator = Authenticator()
+        _passkey(db_session, user, authenticator)
+
+        def answer() -> dict[str, Any]:
+            authenticator.sign_count = -1  # Synced passkeys always report 0.
+            token = api.post("/api/v1/auth/webauthn/authenticate/options").json()[
+                "challenge_token"
+            ]
+            return {
+                "credential": authenticator.assert_(
+                    decode_challenge(token), user_verified=True
+                ),
+                "challenge_token": token,
+            }
+
+        def verify(body: dict[str, Any]) -> int:
+            return api.post(
+                "/api/v1/auth/webauthn/authenticate/verify", json=body
+            ).status_code
+
+        first = answer()
+        assert verify(first) == 200
+        assert verify(first) == 401
+        assert verify(answer()) == 200
+
 
 def decode_challenge(challenge_token: str) -> bytes:
     """The raw challenge bytes signed into a passkey challenge token."""

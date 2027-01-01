@@ -130,6 +130,17 @@ Preloop implements authentication and multi-tenancy:
   opaque MCP tokens. `/oauth/token` reads the client and the challenge from
   the stored code, never from the request, and the server metadata carries
   `require_pkce`.
+- A client registered with `client_secret_post` or `client_secret_basic` must
+  send its secret to `/oauth/token`, in the form or as HTTP Basic. A client
+  registered with `none`, the default, may leave it out. A secret that is sent
+  must be the one issued to that client (401 `invalid_client` otherwise).
+- A passkey sign-in challenge and the link that starts an upstream MCP sign-in
+  each work once. A start link is used up when the sign-in begins, not when the
+  provider cannot be reached.
+- A passkey-only membership accepts SSO of its own account or of an account
+  above it. SSO of an unrelated account does not open a session by account
+  switch and does not create CLI or MCP grants; a session opened before this
+  rule continues until it expires.
 - Each CLI login (client `cli` at `/oauth/token`) records a `cli_session` row.
   Its access and refresh JWTs carry the row id as `sid`; the refresh token
   also carries a `jti` that must equal `cli_session.refresh_jti`. Rotation

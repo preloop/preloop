@@ -401,6 +401,53 @@ def _oauth_server(db_session, test_user):
     return server
 
 
+def test_oauth_start_link_opens_one_sign_in(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    synthetic_oauth: list,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A used link is refused; a link the provider failed on is not used up."""
+    from preloop.api.endpoints import mcp_servers as endpoint
+    from preloop.models.crud import crud_mcp_server
+    from preloop.services.upstream_mcp_oauth import OAuthError
+
+    server = crud_mcp_server.create(
+        db_session,
+        obj_in={
+            "name": "Example",
+            "account_id": test_user.account_id,
+            "url": "https://ext.example/mcp",
+            "auth_type": "oauth",
+            "auth_config": {"scope": "read"},
+            "status": "active",
+        },
+    )
+    path = f"/api/v1/mcp-servers/{server.id}/oauth"
+
+    def link() -> str:
+        return client.post(path + "/authorize-token").json()["authorize_token"]
+
+    def open_link(code: str) -> int:
+        return client.get(
+            path + "/authorize", params={"code": code}, follow_redirects=False
+        ).status_code
+
+    with monkeypatch.context() as outage:
+
+        async def unavailable(*args: object) -> None:
+            raise OAuthError("Provider unavailable")
+
+        outage.setattr(endpoint, "discover", unavailable)
+        ticket = link()
+        assert open_link(ticket) != 302
+
+    assert open_link(ticket) == 302
+    assert open_link(ticket) == 401
+    assert open_link(link()) == 302
+
+
 def test_oauth_authorize_token_is_short_lived_and_scoped(
     client: TestClient, db_session, test_user
 ):

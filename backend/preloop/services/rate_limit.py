@@ -532,6 +532,34 @@ def transactional_count(
     return crud_rate_limit.peek(db, key=_key(rule, identity), window_start=window_start)
 
 
+def consume_once(db: Any, identity: str, *, started_at: int) -> bool:
+    """Mark a short-lived signed value as used, in the caller's transaction.
+
+    The counter's upsert makes parallel requests take turns, so only one of
+    them is the first. Nothing is used up when the caller rolls back.
+
+    Args:
+        db: Caller session; the caller commits with the work it protects.
+        identity: What is used, hashed before storage.
+        started_at: When the value was issued, in seconds. Its lifetime must
+            not exceed the window of ``AUTH_MFA_CONSUMED``.
+
+    Returns:
+        True for the first use, False for every later one.
+    """
+    return (
+        transactional_count(
+            db,
+            AUTH_MFA_CONSUMED,
+            identity,
+            now=started_at,
+            started_at=started_at,
+            increment=True,
+        )
+        == 1
+    )
+
+
 def _with_fallback(
     rule: Rule, op: str, key: str, window_s: int, now: float
 ) -> tuple[int, float]:

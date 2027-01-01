@@ -1,6 +1,7 @@
 """CRUD operations for OAuthMCPClient model."""
 
 import hashlib
+import hmac
 import secrets
 import time
 from typing import Any, Optional
@@ -63,7 +64,9 @@ class CRUDOAuthMCPClient(CRUDBase[OAuthMCPClient]):
         """Verify a client secret against the stored hash."""
         if not db_client.client_secret_hash:
             return False
-        return db_client.client_secret_hash == self.hash_secret(client_secret)
+        return hmac.compare_digest(
+            db_client.client_secret_hash, self.hash_secret(client_secret)
+        )
 
     def delete_by_client_id(
         self, db: Session, *, client_id: str

@@ -2328,6 +2328,7 @@ def mint_authorize_token(
         {
             "sub": str(current_user.id),
             "purpose": MCP_OAUTH_AUTHORIZE_PURPOSE,
+            "jti": secrets.token_urlsafe(16),
             "server_id": server_id,
             "permission": permission,
             **({"connection_id": str(connection_id)} if connection_id else {}),
@@ -2549,6 +2550,10 @@ async def mcp_server_oauth_authorize(
                 )
                 if key in metadata
             }
+        # The link opens one sign-in. It is used up only here, so a provider
+        # failure above leaves it usable for another try.
+        if not await run_db_off_loop(lambda: _consume_start_link(db, code, payload)):
+            raise HTTPException(401, "This link was already used. Start sign-in again.")
         return await _start_authorization(
             db,
             snapshot,
@@ -2605,6 +2610,21 @@ async def mcp_server_oauth_authorize(
                 headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
             )
         raise HTTPException(400, str(error)) from None
+
+
+def _consume_start_link(db: Session, code: str, payload: dict[str, Any]) -> bool:
+    """Use up a sign-in link; False when it was used before.
+
+    A link issued before links carried an id is known by its signed content.
+    """
+    from preloop.services import rate_limit
+
+    identity = payload.get("jti") or code.rpartition(".")[0]
+    return rate_limit.consume_once(
+        db,
+        f"mcp_oauth_start:{identity}",
+        started_at=int(payload["exp"]) - MCP_OAUTH_AUTHORIZE_TTL_SECONDS,
+    )
 
 
 async def _start_authorization(

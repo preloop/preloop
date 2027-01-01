@@ -13,12 +13,14 @@ Every other client (Claude Desktop) discovers these via /.well-known metadata
 and must use PKCE.
 """
 
+import base64
+import binascii
 import logging
 import os
 import time
 import uuid
 from typing import Any, Optional
-from urllib.parse import urlencode
+from urllib.parse import unquote_plus, urlencode
 
 import jwt as pyjwt
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
@@ -211,6 +213,50 @@ async def authorize(
 # ---------------------------------------------------------------------------
 
 
+def _basic_secret(header: str) -> str:
+    """Return the client secret of an HTTP Basic header, or an empty string."""
+    scheme, _, encoded = header.partition(" ")
+    if scheme.lower() != "basic":
+        return ""
+    try:
+        decoded = base64.b64decode(encoded.strip(), validate=True).decode()
+    except (binascii.Error, UnicodeDecodeError):
+        return ""
+    return unquote_plus(decoded.partition(":")[2])
+
+
+def _client_authentication_error(
+    db: Any, client_id: str, client_secret: str
+) -> Optional[JSONResponse]:
+    """Check the secret of the client a code or refresh token was issued to.
+
+    A client registered without a secret method (``none``, the default) may
+    send no secret. A secret that is sent must be the one issued to it.
+
+    Args:
+        db: Database session.
+        client_id: The stored client, not the one named in the request.
+        client_secret: Secret of the request; empty when it sent none.
+
+    Returns:
+        The ``invalid_client`` response, or None when the client may continue.
+    """
+    from preloop.models.crud.oauth_mcp_client import crud_oauth_mcp_client
+
+    if client_id == CLI_CLIENT_ID:
+        return None
+    client = crud_oauth_mcp_client.get_by_client_id(db, client_id=client_id)
+    if client is None:
+        return None
+    if client_secret:
+        valid = crud_oauth_mcp_client.verify_client_secret(client, client_secret)
+    else:
+        valid = client.token_endpoint_auth_method == "none"
+    if valid:
+        return None
+    return _oauth_error("invalid_client", "Client authentication failed", 401)
+
+
 @router.post("/oauth/token", dependencies=[Depends(limit_by_ip(OAUTH_TOKEN))])
 async def token_exchange(
     grant_type: str = Form(...),
@@ -240,6 +286,8 @@ async def token_exchange(
     logger.info("OAuth token request: grant_type=%s", grant_type)
 
     user_agent = request.headers.get("user-agent") if request is not None else None
+    if not client_secret and request is not None:
+        client_secret = _basic_secret(request.headers.get("authorization", ""))
     if grant_type == "authorization_code":
         return await run_db_off_loop(
             lambda: _handle_authorization_code(
@@ -247,6 +295,7 @@ async def token_exchange(
                 redirect_uri=redirect_uri,
                 client_id=client_id,
                 code_verifier=code_verifier,
+                client_secret=client_secret,
                 user_agent=user_agent,
                 hostname=device_name or None,
             )
@@ -255,6 +304,7 @@ async def token_exchange(
         lambda: _handle_refresh_token(
             refresh_token_str=refresh_token,
             client_id=client_id,
+            client_secret=client_secret,
             user_agent=user_agent,
             hostname=device_name or None,
         )
@@ -266,6 +316,7 @@ def _handle_authorization_code(
     redirect_uri: str,
     client_id: str,
     code_verifier: str,
+    client_secret: str = "",
     user_agent: Optional[str] = None,
     hostname: Optional[str] = None,
 ):
@@ -314,6 +365,9 @@ def _handle_authorization_code(
         if missing := pkce_error(db_code.client_id, db_code.code_challenge):
             logger.warning("Auth code stored without a PKCE challenge")
             return _oauth_error("invalid_grant", missing)
+        refused = _client_authentication_error(db, db_code.client_id, client_secret)
+        if refused is not None:
+            return refused
 
         # Validate redirect_uri matches what was stored in the auth code.
         # Per RFC 6749 §4.1.3: if redirect_uri was included in the
@@ -577,6 +631,7 @@ def _may_become_cli_session(user: Any, token_data: TokenData) -> bool:
 def _handle_refresh_token(
     refresh_token_str: str,
     client_id: str,
+    client_secret: str = "",
     user_agent: Optional[str] = None,
     hostname: Optional[str] = None,
 ):
@@ -606,6 +661,11 @@ def _handle_refresh_token(
                     return _oauth_error(
                         "invalid_grant", "Refresh token client mismatch"
                     )
+                refused = _client_authentication_error(
+                    db, db_refresh.client_id, client_secret
+                )
+                if refused is not None:
+                    return refused
                 from preloop.models.crud import crud_user
                 from preloop.api.auth.identity import require_active_identity
                 from preloop.api.auth.email_verification import enforce_verified_email

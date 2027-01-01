@@ -22,6 +22,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A console or mobile refresh token stops working once the one that replaced
   it is in use. Current sign-ins continue, also when two tabs refresh together
   or a reply is lost.
+- Only a runner's owner or an account administrator can resume it or rotate its
+  token. The audit log records when an administrator does. Without role checks
+  every member counts as an administrator.
+- A passkey-only account accepts single sign-on from itself or from a parent
+  account, not from an unrelated one.
+- OAuth clients registered with a client secret must send it. Passkey
+  challenges and MCP sign-in links work once.
 
 ### Fixed
 

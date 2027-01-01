@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 from preloop.api.auth.jwt import decode_token
 from preloop.api.endpoints.oauth_consent import router as consent_router
 from preloop.api.endpoints.oauth_server import router as oauth_router
+from preloop.models import models
 from preloop.models.crud import crud_cli_session
 from preloop.models.crud.oauth_mcp_client import crud_oauth_mcp_client
 from preloop.models.crud.oauth_mcp_token import crud_oauth_mcp_auth_code
@@ -384,3 +385,92 @@ def test_metadata_says_pkce_is_required(client: TestClient) -> None:
 
     assert body["code_challenge_methods_supported"] == ["S256"]
     assert body["require_pkce"] is True
+
+
+def _with_pkce(client: TestClient, db: Session, user: User, app: dict, **send: Any):
+    """Exchange a PKCE code of a registered client; return it for a refresh."""
+    code = _store_code(
+        db,
+        user,
+        client_id=app["client_id"],
+        redirect_uri=APP_CALLBACK,
+        code_challenge=CHALLENGE,
+    )
+    headers = send.pop("headers", {})
+    return client.post(
+        "/oauth/token",
+        data={
+            "grant_type": "authorization_code",
+            "code": code,
+            "redirect_uri": APP_CALLBACK,
+            "code_verifier": VERIFIER,
+            **send,
+        },
+        headers=headers,
+    )
+
+
+def _renew(client: TestClient, token: str, **fields: str) -> Any:
+    return client.post(
+        "/oauth/token",
+        data={"grant_type": "refresh_token", "refresh_token": token, **fields},
+    )
+
+
+def test_public_client_works_with_and_without_its_secret(
+    client: TestClient, db_session: Session, test_user: User
+) -> None:
+    """Registration issues a secret to everyone; sending it is optional."""
+    app = _register(client)
+
+    first = _with_pkce(client, db_session, test_user, app)
+    assert first.status_code == 200, first.text
+    second = _renew(
+        client, first.json()["refresh_token"], client_secret=app["client_secret"]
+    )
+    assert second.status_code == 200, second.text
+    assert _renew(client, second.json()["refresh_token"]).status_code == 200
+
+
+def test_a_wrong_secret_is_refused_and_uses_nothing_up(
+    client: TestClient, db_session: Session, test_user: User
+) -> None:
+    """The same code and refresh token still work for the right client."""
+    app = _register(client)
+
+    wrong = _with_pkce(client, db_session, test_user, app, client_secret="wrong")
+    assert wrong.status_code == 401
+    assert wrong.json()["error"] == "invalid_client"
+    db_session.query(models.OAuthMCPAuthorizationCode).delete()
+    pair = _with_pkce(client, db_session, test_user, app).json()
+    refused = _renew(client, pair["refresh_token"], client_secret="wrong")
+    assert refused.status_code == 401
+    assert _renew(client, pair["refresh_token"]).status_code == 200
+
+
+@pytest.mark.parametrize("send", ["form", "basic", "missing"])
+def test_client_registered_with_a_secret_must_send_it(
+    client: TestClient, db_session: Session, test_user: User, send: str
+) -> None:
+    """Both ways to send it work, for the code and for the refresh token."""
+    app = _register(client, token_endpoint_auth_method="client_secret_post")
+    fields: dict[str, Any] = {}
+    if send == "form":
+        fields["client_secret"] = app["client_secret"]
+    elif send == "basic":
+        pair = f"{app['client_id']}:{app['client_secret']}".encode()
+        fields["headers"] = {
+            "Authorization": "Basic " + base64.b64encode(pair).decode()
+        }
+
+    response = _with_pkce(client, db_session, test_user, app, **fields)
+
+    if send == "missing":
+        assert response.status_code == 401
+        assert response.json()["error"] == "invalid_client"
+        return
+    assert response.status_code == 200, response.text
+    token = response.json()["refresh_token"]
+    assert _renew(client, token).status_code == 401
+    renewed = _renew(client, token, client_secret=app["client_secret"])
+    assert renewed.status_code == 200
