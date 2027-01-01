@@ -716,3 +716,31 @@ def test_chat_batch_uses_whole_labels_within_budget() -> None:
     ]
     assert f"{30 - len(labels)} distinct amounts not listed" in line
     assert labels[-1] == items[0]["amount"] + " USD"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("delivery", ["webhook", "bot"])
+async def test_complete_slack_requests_keep_full_budget(
+    delivery: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A complete list longer than 1,500 units still fits in Slack."""
+    requests = [
+        {"method": "GET", "path": f"/projects/demo/jobs/{i}", "resolved": True}
+        for i in range(63)
+    ]
+    requests.append({"method": "PUT", "path": "/jobs/final", "resolved": True})
+    message = await render(
+        "slack",
+        delivery,
+        {
+            "tool_name": "execute",
+            "tool_args": {"code": "snippet"},
+            "rule_context": {
+                "code_inspection": {"complete": True, "requests": requests}
+            },
+        },
+        monkeypatch,
+    )
+    visible = body("slack", delivery, message)
+    assert "PUT /jobs/final" in visible
+    assert INCOMPLETE_WARNING not in visible

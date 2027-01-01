@@ -278,7 +278,8 @@ def approval_context(
             lines = [_display(request_label(r)) for r in inspection["requests"]]
             # Reserve the warning even in Mattermost's 1,500-unit field.
             warning = "" if inspection["complete"] else INCOMPLETE_CODE
-            requests = shorten("\n".join(lines), 1499 - len(warning))
+            limit = 1499 - len(warning) if warning else 2900
+            requests = shorten("\n".join(lines), limit)
             if warning:
                 requests = f"{requests}\n{warning}" if requests else warning
             rows.append(("Requests", requests))
