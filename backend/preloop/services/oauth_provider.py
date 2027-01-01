@@ -34,7 +34,10 @@ from preloop.api.auth.jwt import user_auth_generation
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
-from preloop.models.crud.oauth_mcp_client import crud_oauth_mcp_client
+from preloop.models.crud.oauth_mcp_client import (
+    CLI_CLIENT_ID,
+    crud_oauth_mcp_client,
+)
 from preloop.models.crud.oauth_mcp_token import (
     crud_oauth_mcp_access_token,
     crud_oauth_mcp_auth_code,
@@ -49,6 +52,30 @@ logger = logging.getLogger(__name__)
 ACCESS_TOKEN_EXPIRY = 3600  # 1 hour
 REFRESH_TOKEN_EXPIRY = 2592000  # 30 days
 AUTH_CODE_EXPIRY = 300  # 5 minutes
+
+
+def pkce_error(
+    client_id: str, code_challenge: str, code_challenge_method: str = ""
+) -> Optional[str]:
+    """Say why an authorization request does not meet the PKCE requirement.
+
+    Every client except the built-in command line client must send an S256
+    challenge. A challenge without a method is read as S256, which is what the
+    token endpoint checks.
+
+    Args:
+        client_id: Client the request names.
+        code_challenge: Challenge of the request; empty when it sent none.
+        code_challenge_method: Method of the request; empty when it sent none.
+
+    Returns:
+        The OAuth ``error_description``, or None when the request is complete.
+    """
+    if code_challenge_method and code_challenge_method != "S256":
+        return "code_challenge_method must be S256"
+    if client_id != CLI_CLIENT_ID and not code_challenge:
+        return "PKCE is required: send code_challenge with the S256 method"
+    return None
 
 
 def _get_db():
@@ -644,7 +671,12 @@ class PreloopOAuthProvider(OAuthProvider):
         and approves the authorization request.
 
         Returns the raw authorization code (to be included in the redirect).
+
+        Raises:
+            ValueError: A client that must use PKCE sent no challenge.
         """
+        if error := pkce_error(client_id, code_challenge):
+            raise ValueError(error)
         db = _get_db()
         try:
             user = require_session_membership(db, user_id, lock=True)

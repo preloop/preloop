@@ -112,7 +112,14 @@ Preloop implements authentication and multi-tenancy:
   at `MAX_SESSION_DAYS` (default 30). CLI login refresh tokens stay
   long-lived (`CLI_JWT_REFRESH_TOKEN_EXPIRE_DAYS`, default 365); revocation
   is the control for those, not the session cap.
-- Each CLI login (`/oauth/token` without PKCE) records a `cli_session` row.
+- CLI session tokens go only to the built-in OAuth client `cli`, which cannot
+  be registered and returns only to `http://<loopback>:<port>/callback` or the
+  out-of-band address. Every other client must send an S256 `code_challenge`
+  when it asks for authorization (`invalid_request` otherwise) and receives
+  opaque MCP tokens. `/oauth/token` reads the client and the challenge from
+  the stored code, never from the request, and the server metadata carries
+  `require_pkce`.
+- Each CLI login (client `cli` at `/oauth/token`) records a `cli_session` row.
   Its access and refresh JWTs carry the row id as `sid`; the refresh token
   also carries a `jti` that must equal `cli_session.refresh_jti`. Rotation
   swaps the `jti` in one conditional UPDATE, so a refresh token that was

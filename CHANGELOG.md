@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - In the Inbox, Classic approvals list and request pages, use J, K, an arrow
   or a click to focus a request. A approves with Undo or opens Review. D opens
   the reason field. Automatic focus changes leave both letters inactive.
+- OAuth clients that sign members in must use PKCE (`S256`). The server
+  metadata says so. `preloop login` is unchanged.
 
 ### Fixed
 

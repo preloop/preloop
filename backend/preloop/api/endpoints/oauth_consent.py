@@ -35,9 +35,11 @@ from preloop.api.endpoints.effective_access import (
 )
 from preloop.models import models
 from preloop.models.crud import key_governance, tool_sets
+from preloop.models.crud.oauth_mcp_client import CLI_CLIENT_ID
 from preloop.models.db.session import get_db_session
 from preloop.services import key_reveal
 from preloop.services.draft_access import consent_examples
+from preloop.services.oauth_provider import pkce_error
 
 logger = logging.getLogger(__name__)
 
@@ -47,8 +49,10 @@ router = APIRouter(tags=["OAuth Consent"], include_in_schema=False)
 _TEMPLATE_DIR = Path(__file__).resolve().parent.parent.parent / "templates"
 
 
-# Known CLI client_id — allowed to use http://localhost redirect URIs
-_CLI_CLIENT_ID = "cli"
+# Only the released CLI callbacks are accepted for this client_id:
+# http://<loopback>:<port>/callback and the out-of-band redirect.
+_CLI_CLIENT_ID = CLI_CLIENT_ID
+_CLI_CALLBACK_PATH = "/callback"
 _CLI_MANUAL_REDIRECT_URI = "urn:ietf:wg:oauth:2.0:oob"
 _CLI_LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
 # OAuth authorization codes retain the exact registered URI in a VARCHAR(2048).
@@ -88,7 +92,7 @@ def _validate_client_and_redirect(client_id: str, redirect_uri: str) -> dict:
         return {"error": None, "client_name": "Preloop CLI"}
     try:
         parsed = urlparse(redirect_uri)
-        _ = parsed.port
+        port = parsed.port
     except ValueError:
         return {"error": "Invalid redirect_uri", "client_name": ""}
     if (
@@ -102,14 +106,19 @@ def _validate_client_and_redirect(client_id: str, redirect_uri: str) -> dict:
     ):
         return {"error": "Invalid redirect_uri", "client_name": ""}
     if client_id == _CLI_CLIENT_ID:
-        if parsed.hostname not in _CLI_LOOPBACK_HOSTS or parsed.scheme not in {
-            "http",
-            "https",
-        }:
+        if (
+            parsed.scheme != "http"
+            or parsed.hostname not in _CLI_LOOPBACK_HOSTS
+            or not port
+            or parsed.path != _CLI_CALLBACK_PATH
+            or parsed.params
+            or parsed.query
+        ):
             return {
                 "error": (
-                    "Invalid redirect_uri for CLI client "
-                    "(must be localhost or the CLI out-of-band redirect)"
+                    "Invalid redirect_uri for CLI client (must be "
+                    "http://127.0.0.1:<port>/callback or the CLI out-of-band "
+                    "redirect)"
                 ),
                 "client_name": "CLI",
             }
@@ -142,6 +151,19 @@ def _validate_client_and_redirect(client_id: str, redirect_uri: str) -> dict:
         db.close()
 
 
+def _validate_consent(client_id: str, redirect_uri: str, code_challenge: str) -> dict:
+    """Validate the client, its redirect address and its PKCE challenge.
+
+    Returns:
+        The result of :func:`_validate_client_and_redirect`, with ``error`` set
+        when a client that must use PKCE sent no challenge.
+    """
+    validation = _validate_client_and_redirect(client_id, redirect_uri)
+    if validation["error"] is None:
+        validation = {**validation, "error": pkce_error(client_id, code_challenge)}
+    return validation
+
+
 def _manual_code_note(redirect_uri: str) -> str:
     if redirect_uri == _CLI_MANUAL_REDIRECT_URI:
         return (
@@ -167,7 +189,7 @@ async def consent_page(
     authorization flow. The user must enter their Preloop credentials to
     approve the authorization.
     """
-    validation = _validate_client_and_redirect(client_id, redirect_uri)
+    validation = _validate_consent(client_id, redirect_uri, code_challenge)
     if validation["error"]:
         return HTMLResponse(
             content=f"<h1>OAuth Error</h1><p>{html.escape(validation['error'])}</p>",
@@ -237,7 +259,9 @@ def review_consent(
 ) -> dict[str, str]:
     """Resolve the registered client without minting an authorization code."""
     session = key_reveal.require_person(request, current_user)
-    client = _validate_client_and_redirect(payload.client_id, payload.redirect_uri)
+    client = _validate_consent(
+        payload.client_id, payload.redirect_uri, payload.code_challenge
+    )
     if client["error"] or not _reviewed_destination(payload):
         raise HTTPException(400, "Invalid sign-in request")
     response.headers["Cache-Control"] = "no-store"
@@ -279,7 +303,9 @@ def preview_consent(
         draft,
         request.headers.get("X-Console-Review", ""),
     )
-    client = _validate_client_and_redirect(draft.client_id, draft.redirect_uri)
+    client = _validate_consent(
+        draft.client_id, draft.redirect_uri, draft.code_challenge
+    )
     if (
         client["error"]
         or not _reviewed_destination(draft)
@@ -322,7 +348,9 @@ def allow_consent(
         payload,
         request.headers.get("X-Console-Review", ""),
     )
-    client = _validate_client_and_redirect(payload.client_id, payload.redirect_uri)
+    client = _validate_consent(
+        payload.client_id, payload.redirect_uri, payload.code_challenge
+    )
     if client["error"] or not _reviewed_destination(payload):
         raise HTTPException(400, "Invalid sign-in request")
     if not key_governance.claim_consent(db, user=current_user, nonce=nonce):
@@ -347,7 +375,9 @@ def api_oauth_authorize(
     current_user=Depends(get_current_active_user),
 ):
     """Handle OAuth consent from the authenticated frontend SPA."""
-    validation = _validate_client_and_redirect(payload.client_id, payload.redirect_uri)
+    validation = _validate_consent(
+        payload.client_id, payload.redirect_uri, payload.code_challenge
+    )
     if validation["error"]:
         raise HTTPException(status_code=400, detail=validation["error"])
 
@@ -412,7 +442,7 @@ async def consent_submit(
     from preloop.models.crud import crud_user
 
     # Re-validate client_id + redirect_uri on POST (defense in depth)
-    validation = _validate_client_and_redirect(client_id, redirect_uri)
+    validation = _validate_consent(client_id, redirect_uri, code_challenge)
     if validation["error"]:
         return HTMLResponse(
             content=f"<h1>OAuth Error</h1><p>{html.escape(validation['error'])}</p>",

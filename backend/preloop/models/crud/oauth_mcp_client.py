@@ -3,12 +3,17 @@
 import hashlib
 import secrets
 import time
-from typing import Optional
+from typing import Any, Optional
 
 from sqlalchemy.orm import Session
 
 from ..models.oauth_mcp_client import OAuthMCPClient
 from .base import CRUDBase
+
+
+# The command line client. It is built in, never registered, and the only client
+# that receives command line session tokens.
+CLI_CLIENT_ID = "cli"
 
 
 class CRUDOAuthMCPClient(CRUDBase[OAuthMCPClient]):
@@ -28,6 +33,23 @@ class CRUDOAuthMCPClient(CRUDBase[OAuthMCPClient]):
     def hash_secret(secret: str) -> str:
         """Hash a client secret using SHA-256."""
         return hashlib.sha256(secret.encode()).hexdigest()
+
+    def create(self, db: Session, *, obj_in: dict[str, Any]) -> OAuthMCPClient:
+        """Store a registered client.
+
+        Args:
+            db: Database session.
+            obj_in: Column values of the new client.
+
+        Returns:
+            The stored client.
+
+        Raises:
+            ValueError: The client id is the built-in command line client's.
+        """
+        if obj_in.get("client_id") == CLI_CLIENT_ID:
+            raise ValueError("This client_id is reserved")
+        return super().create(db, obj_in=obj_in)
 
     def get_by_client_id(
         self, db: Session, *, client_id: str

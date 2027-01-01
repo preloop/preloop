@@ -7,8 +7,10 @@ Provides:
     POST /oauth/revoke     — Token revocation
 
 The CLI uses /oauth/authorize + /oauth/token with either a loopback redirect
-or an out-of-band copy/paste redirect (no PKCE).
-MCP clients (Claude Desktop) discover these via /.well-known metadata.
+or an out-of-band copy/paste redirect (no PKCE). Its client id is built in and
+it is the only client that receives CLI session tokens.
+Every other client (Claude Desktop) discovers these via /.well-known metadata
+and must use PKCE.
 """
 
 import logging
@@ -24,6 +26,8 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel, ValidationError
 
 from preloop.api.loop_safety import run_db_off_loop
+from preloop.models.crud.oauth_mcp_client import CLI_CLIENT_ID
+from preloop.services.oauth_provider import pkce_error
 from preloop.services.rate_limit import (
     OAUTH_AUTHORIZE,
     OAUTH_REGISTER,
@@ -76,6 +80,9 @@ class AuthorizationServerMetadata(BaseModel):
     grant_types_supported: list[str] = ["authorization_code", "refresh_token"]
     token_endpoint_auth_methods_supported: list[str] = ["client_secret_post", "none"]
     code_challenge_methods_supported: list[str] = ["S256"]
+    # Not in RFC 8414, which allows extra fields: a request without a
+    # code_challenge is refused.
+    require_pkce: bool = True
 
 
 @router.get("/.well-known/oauth-authorization-server")
@@ -124,6 +131,37 @@ async def oauth_protected_resource_metadata():
 # ---------------------------------------------------------------------------
 
 
+def _authorize_error(
+    client_id: str, redirect_uri: str, state: str, description: str
+) -> JSONResponse | RedirectResponse:
+    """Report an invalid authorization request (RFC 6749 section 4.1.2.1).
+
+    The error goes back to the client's own address. It is answered here
+    instead when that address is not registered for the client.
+    """
+    from mcp.server.auth.provider import construct_redirect_uri
+
+    from preloop.api.endpoints.oauth_consent import (
+        _CLI_MANUAL_REDIRECT_URI,
+        _validate_client_and_redirect,
+    )
+
+    if redirect_uri == _CLI_MANUAL_REDIRECT_URI:
+        return _oauth_error("invalid_request", description)
+    invalid = _validate_client_and_redirect(client_id, redirect_uri)["error"]
+    if invalid:
+        return _oauth_error("invalid_request", invalid)
+    return RedirectResponse(
+        url=construct_redirect_uri(
+            redirect_uri,
+            error="invalid_request",
+            error_description=description,
+            state=state or None,
+        ),
+        status_code=302,
+    )
+
+
 @router.get("/oauth/authorize", dependencies=[Depends(limit_by_ip(OAUTH_AUTHORIZE))])
 async def authorize(
     request: "Request",
@@ -140,8 +178,13 @@ async def authorize(
     Both the CLI and MCP clients hit this endpoint. It redirects to the
     consent page where the user authenticates with their Preloop credentials.
     """
-    # Use "cli" as default client_id for the CLI tool
-    effective_client_id = client_id or "cli"
+    # Use the built-in client as default client_id for the CLI tool
+    effective_client_id = client_id or CLI_CLIENT_ID
+    error = pkce_error(effective_client_id, code_challenge, code_challenge_method)
+    if error:
+        return await run_db_off_loop(
+            lambda: _authorize_error(effective_client_id, redirect_uri, state, error)
+        )
 
     # Build redirect to the consent page
     params = {
@@ -183,8 +226,11 @@ async def token_exchange(
     """Exchange an authorization code for access/refresh tokens.
 
     Supports both:
-    - CLI flow (no PKCE): returns JWT tokens usable with the REST API
-    - MCP flow (with PKCE): returns opaque OAuth tokens
+    - CLI flow (client ``cli``, no PKCE): returns JWT tokens usable with the
+      REST API
+    - MCP flow (every other client, PKCE required): returns opaque OAuth tokens
+
+    The stored authorization code decides which one applies.
 
     ``device_name`` is optional and only used by the CLI flow: the host name
     shown in ``preloop auth sessions list``.
@@ -263,6 +309,12 @@ def _handle_authorization_code(
             logger.warning("Auth code expired")
             return _oauth_error("invalid_grant", "Authorization code expired")
 
+        # The stored code decides, never this request: a code approved for
+        # another client is not a CLI login, whatever client_id is sent here.
+        if missing := pkce_error(db_code.client_id, db_code.code_challenge):
+            logger.warning("Auth code stored without a PKCE challenge")
+            return _oauth_error("invalid_grant", missing)
+
         # Validate redirect_uri matches what was stored in the auth code.
         # Per RFC 6749 §4.1.3: if redirect_uri was included in the
         # authorization request, it MUST be required here and match exactly.
@@ -337,7 +389,7 @@ def _handle_authorization_code(
             # MCP flow: issue opaque OAuth tokens
             return _issue_opaque_tokens(db, db_code)
         else:
-            # No PKCE (CLI flow): issue JWT tokens
+            # Only the CLI client reaches this without PKCE: issue JWT tokens
             return _issue_jwt_tokens(
                 db, db_code, user_agent=user_agent, hostname=hostname
             )
