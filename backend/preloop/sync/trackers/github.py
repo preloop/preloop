@@ -9,6 +9,7 @@ Supports two authentication types:
 import re
 from datetime import datetime
 from typing import Any, Dict, List, Literal, Optional, Tuple
+from urllib.parse import quote
 
 import httpx
 from sqlalchemy.orm import Session
@@ -40,6 +41,10 @@ from .base import BaseTracker
 from .utils import (
     request_failure,
     async_retry,
+    check_request_path,
+    require_number,
+    require_reference_number,
+    require_token,
     GITHUB_DEFAULT_PAGE_SIZE,
     HTTP_STATUS_OK,
     HTTP_STATUS_CREATED,
@@ -224,6 +229,7 @@ class GitHubTracker(BaseTracker):
         """
         Make a request to the GitHub API, handling pagination.
         """
+        check_request_path(endpoint)
         if params is None:
             params = {}
         params.setdefault("per_page", GITHUB_DEFAULT_PAGE_SIZE)
@@ -284,6 +290,7 @@ class GitHubTracker(BaseTracker):
         params: Optional[Dict[str, Any]] = None,
     ) -> Tuple[Any, Dict[str, str]]:
         """GET/POST helper that also returns response headers (for Link pagination)."""
+        check_request_path(endpoint)
         url = (
             f"{self.API_BASE_URL}{endpoint}"
             if endpoint.startswith("/")
@@ -356,6 +363,7 @@ class GitHubTracker(BaseTracker):
             TrackerResponseError: On any other error status.
             TrackerConnectionError: On network failure.
         """
+        check_request_path(endpoint)
         url = f"{self.API_BASE_URL}/{endpoint.lstrip('/')}"
         headers = dict(await self._get_auth_headers())
         if etag:
@@ -496,6 +504,7 @@ class GitHubTracker(BaseTracker):
         """
         Make a DELETE request to the GitHub API.
         """
+        check_request_path(endpoint)
         # Get auth headers (may refresh installation token for github_app auth)
         headers = await self._get_auth_headers()
         async with httpx.AsyncClient() as client:
@@ -936,6 +945,7 @@ class GitHubTracker(BaseTracker):
         owner = self.connection_details.get("owner")
         repo = self.connection_details.get("repo")
 
+        issue_id = require_number(issue_id, "issue")
         if not owner or not repo:
             raise TrackerResponseError("Owner/repo not found in connection details")
 
@@ -959,6 +969,7 @@ class GitHubTracker(BaseTracker):
         owner = self.connection_details.get("owner")
         repo = self.connection_details.get("repo")
 
+        issue_id = require_number(issue_id, "issue")
         if not owner or not repo:
             raise TrackerResponseError("Owner/repo not found in connection details")
 
@@ -1061,12 +1072,7 @@ class GitHubTracker(BaseTracker):
             raise TrackerResponseError("Owner/repo not found in connection details")
 
         # Issue ID might be in various formats, so we extract just the number
-        issue_number = issue_id
-        if "/" in issue_id:
-            parts = issue_id.split("/")
-            issue_number = parts[-1]
-        if "#" in issue_number:
-            issue_number = issue_number.split("#")[-1]
+        issue_number = require_reference_number(issue_id, "issue")
 
         # Build the request body
         body = {}
@@ -1110,12 +1116,7 @@ class GitHubTracker(BaseTracker):
             raise TrackerResponseError("Owner/repo not found in connection details")
 
         # Issue ID might be in various formats, so we extract just the number
-        issue_number = issue_id
-        if "/" in issue_id:
-            parts = issue_id.split("/")
-            issue_number = parts[-1]
-        if "#" in issue_number:
-            issue_number = issue_number.split("#")[-1]
+        issue_number = require_reference_number(issue_id, "issue")
 
         # Build the request body
         body = {
@@ -1163,19 +1164,9 @@ class GitHubTracker(BaseTracker):
             Whether the operation was successful.
         """
         # Issue IDs might be in various formats, so we extract just the numbers
-        issue_number = issue_id
-        if "/" in issue_id:
-            parts = issue_id.split("/")
-            issue_number = parts[-1]
-        if "#" in issue_number:
-            issue_number = issue_number.split("#")[-1]
+        issue_number = require_reference_number(issue_id, "issue")
 
-        related_issue_number = related_issue_id
-        if "/" in related_issue_id:
-            parts = related_issue_id.split("/")
-            related_issue_number = parts[-1]
-        if "#" in related_issue_number:
-            related_issue_number = related_issue_number.split("#")[-1]
+        related_issue_number = require_reference_number(related_issue_id, "issue")
 
         # Format the relation as a comment
         comment = f"This issue {relation_type} #{related_issue_number}"
@@ -2393,6 +2384,7 @@ class GitHubTracker(BaseTracker):
         """
         owner = self.connection_details.get("owner")
         repo = self.connection_details.get("repo")
+        pr_number = require_number(pr_number, "pull request")
         if not owner or not repo:
             raise TrackerResponseError("Owner/repo not found in connection details")
         prefix = f"repos/{owner}/{repo}"
@@ -2508,7 +2500,9 @@ class GitHubTracker(BaseTracker):
         if not owner or not repo:
             raise TrackerResponseError("Owner/repo not found in connection details")
         try:
-            await self._request("GET", f"/repos/{owner}/{repo}/git/ref/heads/{branch}")
+            await self._request(
+                "GET", f"/repos/{owner}/{repo}/git/ref/heads/{quote(branch)}"
+            )
         except TrackerResponseError as error:
             if getattr(error, "status_code", None) == 404:
                 return False
@@ -2650,12 +2644,7 @@ class GitHubTracker(BaseTracker):
             raise TrackerResponseError("Owner/repo not found in connection details")
 
         # Extract PR number from various formats
-        pr_number = pr_identifier
-        if "/" in pr_identifier:
-            parts = pr_identifier.split("/")
-            pr_number = parts[-1]
-        if "#" in pr_number:
-            pr_number = pr_number.split("#")[-1]
+        pr_number = require_reference_number(pr_identifier, "pull request")
 
         try:
             # Build update payload
@@ -2969,12 +2958,7 @@ class GitHubTracker(BaseTracker):
             raise TrackerResponseError("Owner/repo not found in connection details")
 
         # Extract PR number from various formats
-        pr_num = pr_number
-        if "/" in pr_number:
-            parts = pr_number.split("/")
-            pr_num = parts[-1]
-        if "#" in pr_num:
-            pr_num = pr_num.split("#")[-1]
+        pr_num = require_reference_number(pr_number, "pull request")
 
         # Helper to clean string values that may have extra quotes from AI output
         # e.g., "'REQUEST_CHANGES'" -> "REQUEST_CHANGES"
@@ -3137,12 +3121,9 @@ class GitHubTracker(BaseTracker):
             raise TrackerResponseError("Owner/repo not found in connection details")
 
         # Extract PR number from various formats
-        pr_num = pr_number
-        if "/" in pr_number:
-            parts = pr_number.split("/")
-            pr_num = parts[-1]
-        if "#" in pr_num:
-            pr_num = pr_num.split("#")[-1]
+        pr_num = require_reference_number(pr_number, "pull request")
+
+        review_id = require_number(review_id, "review")
 
         try:
             comments_path = (
@@ -3298,6 +3279,7 @@ class GitHubTracker(BaseTracker):
         """
         owner = self.connection_details["owner"]
         repo = self.connection_details["repo"]
+        pr_number = int(require_number(pr_number, "pull request"))
         comments = await self._make_request(
             f"/repos/{owner}/{repo}/issues/{pr_number}/comments", max_pages=3
         )
@@ -3435,12 +3417,7 @@ class GitHubTracker(BaseTracker):
             raise TrackerResponseError("Owner/repo not found in connection details")
 
         # Extract PR number from various formats
-        pr_num = pr_number
-        if "/" in pr_number:
-            parts = pr_number.split("/")
-            pr_num = parts[-1]
-        if "#" in pr_num:
-            pr_num = pr_num.split("#")[-1]
+        pr_num = require_reference_number(pr_number, "pull request")
 
         all_comments: List[Dict[str, Any]] = []
 
@@ -3539,6 +3516,7 @@ class GitHubTracker(BaseTracker):
         owner = self.connection_details.get("owner")
         repo = self.connection_details.get("repo")
 
+        comment_id = require_number(comment_id, "comment")
         if not owner or not repo:
             raise TrackerResponseError("Owner/repo not found in connection details")
 
@@ -3600,6 +3578,7 @@ class GitHubTracker(BaseTracker):
         owner = self.connection_details.get("owner")
         repo = self.connection_details.get("repo")
 
+        comment_id = require_number(comment_id, "comment")
         if not owner or not repo:
             raise TrackerResponseError("Owner/repo not found in connection details")
 
@@ -3657,6 +3636,8 @@ class GitHubTracker(BaseTracker):
         owner = self.connection_details.get("owner")
         repo = self.connection_details.get("repo")
 
+        pr_number = require_number(pr_number, "pull request")
+        comment_id = require_number(comment_id, "comment")
         if not owner or not repo:
             raise TrackerResponseError("Owner/repo not found in connection details")
 
@@ -4038,6 +4019,7 @@ class GitHubTracker(BaseTracker):
         owner = self.connection_details.get("owner")
         repo = self.connection_details.get("repo")
 
+        issue_number = require_number(issue_number, "issue")
         if not owner or not repo:
             raise TrackerResponseError(
                 "Owner and repo are required for GitHub reactions"
@@ -4080,6 +4062,8 @@ class GitHubTracker(BaseTracker):
         """Delete the reaction returned by a successful create, including for App tokens."""
         owner = self.connection_details["owner"]
         repo = self.connection_details["repo"]
+        issue_number = require_number(issue_number, "issue")
+        reaction_id = int(require_number(reaction_id, "reaction"))
         url = f"{self.API_BASE_URL}/repos/{owner}/{repo}/issues/{issue_number}/reactions/{reaction_id}"
         async with httpx.AsyncClient() as client:
             response = await client.delete(
@@ -4113,6 +4097,7 @@ class GitHubTracker(BaseTracker):
         owner = self.connection_details.get("owner")
         repo = self.connection_details.get("repo")
 
+        issue_number = require_number(issue_number, "issue")
         if not owner or not repo:
             raise TrackerResponseError(
                 "Owner and repo are required for GitHub reactions"
@@ -4287,6 +4272,7 @@ class GitHubTracker(BaseTracker):
                 "Owner and repo are required for GitHub commit status"
             )
 
+        sha = require_token(sha, "commit")
         url = f"{self.API_BASE_URL}/repos/{owner}/{repo}/statuses/{sha}"
         logger.info(
             f"[CommitStatus] GitHub API call: POST {url} "

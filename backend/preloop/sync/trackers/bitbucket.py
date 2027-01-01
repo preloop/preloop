@@ -82,7 +82,12 @@ from ..exceptions import (
 from preloop.services.tracker_probe import probe_httpx_timeout
 
 from .base import BaseTracker
-from .utils import HTTP_STATUS_NOT_MODIFIED, ConditionalResponse, parse_retry_after
+from .utils import (
+    HTTP_STATUS_NOT_MODIFIED,
+    ConditionalResponse,
+    check_request_path,
+    parse_retry_after,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -304,6 +309,7 @@ class BitbucketTracker(BaseTracker):
             TrackerConnectionError: On network failure.
             ValueError: When asked to merge or decline a pull request.
         """
+        check_request_path(path)
         bare_path = path.split("?", 1)[0].rstrip("/")
         if bare_path.endswith(_FORBIDDEN_SUFFIXES):
             raise ValueError(

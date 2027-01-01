@@ -72,6 +72,16 @@ class TrackerResponseError(TrackerError):
         self.retry_after = retry_after
 
 
+class InvalidTrackerIdError(TrackerResponseError):
+    """An id or path cannot name a provider object, so no request was sent.
+
+    Sending it again cannot help, so retries skip this error.
+    """
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, status_code=400)
+
+
 class TrackerPermissionError(TrackerResponseError):
     """Provider explicitly denied permission, excluding throttling/auth failures."""
 

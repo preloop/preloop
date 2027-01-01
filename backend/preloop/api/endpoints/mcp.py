@@ -88,6 +88,8 @@ from preloop.models.models.project import Project
 from preloop.models.models.tracker import TrackerType
 from preloop.models.models.issue_compliance_result import IssueComplianceResult
 from preloop.api.auth.jwt import get_user_from_token_if_valid
+from preloop.sync.exceptions import InvalidTrackerIdError
+from preloop.sync.trackers.utils import require_number, require_token
 from fastmcp.server.dependencies import get_http_request
 
 
@@ -944,6 +946,26 @@ def _tracker_not_found(
             f"access to it. {error}"
         ),
     )
+
+
+def _tracker_id(check: Callable[[object, str], str], value: object, what: str) -> str:
+    """Check an id before it is used in a tracker request.
+
+    Args:
+        check: Rule for this kind of id.
+        value: Id as the caller passed it.
+        what: Name of the object, used in the error.
+
+    Returns:
+        The id.
+
+    Raises:
+        HTTPException: 400 when the id is not valid.
+    """
+    try:
+        return check(value, what)
+    except InvalidTrackerIdError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 async def _run_bitbucket(
@@ -2790,6 +2812,9 @@ async def add_comment(
             except IssueNotFoundError as exc:
                 raise HTTPException(404, str(exc)) from exc
 
+    if pr_mr_number:
+        _tracker_id(require_number, pr_mr_number, "pull or merge request")
+
     # Handle PR/MR comments separately
     if is_pull_request or is_merge_request or (project_path and pr_mr_number):
         # Find the project
@@ -2895,6 +2920,12 @@ async def add_comment(
             elif tracker_client.tracker_type.lower() == "gitlab":
                 platform = "gitlab"
 
+        if in_reply_to:
+            in_reply_to = _tracker_id(
+                require_number if platform == "github" else require_token,
+                in_reply_to,
+                "comment",
+            )
         target_id = pr_mr_number
 
         try:
@@ -4642,6 +4673,7 @@ async def update_comment(
             status_code=400,
             detail="Could not parse project path from target identifier.",
         )
+    _tracker_id(require_number, pr_mr_number, "pull or merge request")
 
     if gitlab_target:
         project_obj = _find_pr_project(db, current_user, gitlab_target, target)
@@ -4705,6 +4737,13 @@ async def update_comment(
                 thread_id=thread_id,
             ),
         )
+
+    # A GitHub node id is enough to find a thread, so only an edit needs the
+    # number. Check before the first write, to avoid doing half of a request.
+    if body is not None:
+        comment_id = _tracker_id(require_number, comment_id, "comment")
+    if thread_id and platform != "github":
+        thread_id = _tracker_id(require_token, thread_id, "thread")
 
     # Determine platform from tracker if not yet known
     if platform is None:

@@ -4,13 +4,15 @@ Utility functions for tracker implementations.
 
 import asyncio
 import logging
+import re
 import time
 from dataclasses import dataclass, field
 from email.utils import parsedate_to_datetime
 from functools import wraps
 from typing import Any, Callable, List, Mapping, Optional, Type, Union
+from urllib.parse import unquote
 
-from ..exceptions import TrackerResponseError
+from ..exceptions import InvalidTrackerIdError, TrackerResponseError
 
 logger = logging.getLogger(__name__)
 
@@ -174,6 +176,83 @@ def is_conflict_error(error: Exception) -> bool:
     return is_http_error(error, HTTP_STATUS_CONFLICT)
 
 
+def require_number(value: object, what: str) -> str:
+    """Return an id that is a positive whole number, as path text.
+
+    Args:
+        value: Id as the caller passed it.
+        what: Name of the object, used in the error.
+
+    Returns:
+        The digits, safe to place in a request path.
+
+    Raises:
+        InvalidTrackerIdError: The value is anything else.
+    """
+    text = "" if isinstance(value, bool) else str(value).strip()
+    if not re.fullmatch(r"[1-9][0-9]*", text):
+        raise InvalidTrackerIdError(f"The {what} id must be a number.")
+    return text
+
+
+def require_reference_number(reference: object, what: str) -> str:
+    """Return the number of ``12``, ``#12``, ``owner/repo#12`` or an issue URL.
+
+    Args:
+        reference: Reference as the caller passed it.
+        what: Name of the object, used in the error.
+
+    Returns:
+        The digits, safe to place in a request path.
+
+    Raises:
+        InvalidTrackerIdError: The reference does not end in a number.
+    """
+    return require_number(str(reference).split("/")[-1].split("#")[-1], what)
+
+
+def require_token(value: object, what: str) -> str:
+    """Return an id made only of letters, digits, ``-`` and ``_``.
+
+    Args:
+        value: Id as the caller passed it.
+        what: Name of the object, used in the error.
+
+    Returns:
+        The id, safe to place in a request path.
+
+    Raises:
+        InvalidTrackerIdError: The value has any other character.
+    """
+    text = str(value).strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", text):
+        raise InvalidTrackerIdError(f"The {what} id is not valid.")
+    return text
+
+
+def check_request_path(path: str) -> None:
+    """Refuse a request path that would not reach the address it spells.
+
+    HTTP clients fold ``..`` away and cut the path at ``#`` before sending, so
+    such a path names a different object than the one the caller built.
+
+    Args:
+        path: Path, or absolute URL, with an optional query string.
+
+    Raises:
+        InvalidTrackerIdError: The path is ambiguous.
+    """
+    plain = path.split("?", 1)[0]
+    decoded = unquote(plain)
+    if (
+        "#" in plain
+        or "\\" in decoded
+        or any(ord(character) < 32 for character in decoded)
+        or any(part in (".", "..") for part in decoded.split("/"))
+    ):
+        raise InvalidTrackerIdError("The request path is not valid.")
+
+
 def async_retry(
     max_attempts: int = MAX_RETRY_ATTEMPTS,
     delay: float = DEFAULT_RETRY_DELAY,
@@ -201,7 +280,7 @@ def async_retry(
             for attempt in range(max_attempts):
                 try:
                     return await func(*args, **kwargs)
-                except non_retryable:
+                except (InvalidTrackerIdError, *non_retryable):
                     raise
                 except exceptions as e:
                     last_exception = e

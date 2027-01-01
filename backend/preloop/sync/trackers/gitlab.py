@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from ..config import logger
 from ..exceptions import (
+    InvalidTrackerIdError,
     TrackerAuthenticationError,
     TrackerConnectionError,
     TrackerPermissionError,
@@ -27,6 +28,8 @@ from .utils import (
     request_failure,
     is_not_found_error,
     async_retry,
+    require_number,
+    require_token,
     HTTP_STATUS_UNAUTHORIZED,
     HTTP_STATUS_NOT_FOUND,
     HTTP_STATUS_CONFLICT,
@@ -237,6 +240,10 @@ class GitLabTracker(BaseTracker):
         """
         Execute a GitLab API request with error handling in a separate thread.
         """
+        # python-gitlab escapes an id but leaves dots alone, and the HTTP client
+        # folds a bare ".." into the parent path.
+        if any(value in (".", "..") for value in args if isinstance(value, str)):
+            raise InvalidTrackerIdError("The id is not valid.")
         try:
             # Run the synchronous method in a thread pool
             result = await asyncio.to_thread(method, *args, **kwargs)
@@ -354,6 +361,10 @@ class GitLabTracker(BaseTracker):
         Execute a GitLab API request without retry logic.
         Used for operations where we want to immediately handle specific errors like 404.
         """
+        # python-gitlab escapes an id but leaves dots alone, and the HTTP client
+        # folds a bare ".." into the parent path.
+        if any(value in (".", "..") for value in args if isinstance(value, str)):
+            raise InvalidTrackerIdError("The id is not valid.")
         try:
             # Run the synchronous method in a thread pool
             result = await asyncio.to_thread(method, *args, **kwargs)
@@ -2445,6 +2456,8 @@ class GitLabTracker(BaseTracker):
         Raises:
             TrackerResponseError: If project ID not found or API call fails.
         """
+        mr_iid = require_number(mr_iid, "merge request")
+        note_id = require_number(note_id, "comment")
         project_id = self.connection_details.get("project_id")
         if not project_id:
             raise TrackerResponseError("Project ID not found in connection details")
@@ -2492,6 +2505,8 @@ class GitLabTracker(BaseTracker):
         Raises:
             TrackerResponseError: If project ID not found or API call fails.
         """
+        mr_iid = require_number(mr_iid, "merge request")
+        discussion_id = require_token(discussion_id, "discussion")
         project_id = self.connection_details.get("project_id")
         if not project_id:
             raise TrackerResponseError("Project ID not found in connection details")
@@ -2638,6 +2653,8 @@ class GitLabTracker(BaseTracker):
         Raises:
             TrackerResponseError: If project ID not found or API call fails.
         """
+        mr_iid = require_number(mr_iid, "merge request")
+        discussion_id = require_token(discussion_id, "discussion")
         project_id = self.connection_details.get("project_id")
         if not project_id:
             raise TrackerResponseError("Project ID not found in connection details")

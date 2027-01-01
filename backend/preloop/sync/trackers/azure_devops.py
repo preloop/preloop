@@ -98,7 +98,7 @@ from ..exceptions import (
     TrackerResponseError,
 )
 from .base import BaseTracker
-from .utils import parse_retry_after
+from .utils import check_request_path, parse_retry_after
 
 from preloop.utils.azure_devops_review import (
     SUMMARY_MARKER,
@@ -221,6 +221,7 @@ class AzureDevOpsTracker(BaseTracker):
             TrackerResponseError: On other error statuses.
             TrackerConnectionError: On network failure.
         """
+        check_request_path(path)
         query = {"api-version": AZURE_DEVOPS_API_VERSION, **(params or {})}
         headers = {"Accept": "application/json"}
         if json is not None:
