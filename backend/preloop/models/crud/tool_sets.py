@@ -985,10 +985,20 @@ def _callers(account_id: UUID) -> Any:
     return union_all(*queries).subquery()
 
 
-def export_policy_sets(db: Session, account_id: UUID) -> list[dict[str, Any]]:
+def export_policy_sets(
+    db: Session, account_id: UUID, *, hidden: set[UUID] | None = None
+) -> list[dict[str, Any]]:
     """Serialize portable names and exclude all assignments."""
     # The internal revocation ceiling cannot be edited or restored by policy import.
-    rows = [row for row in list_sets(db, account_id) if not row.protected_empty]
+    rows = [
+        row
+        for row in list_sets(db, account_id)
+        if not row.protected_empty
+        and not (
+            hidden
+            and any(item.mcp_server_id in hidden for item in [*row.members, *row.rules])
+        )
+    ]
     if not rows:
         return []
     names = dict(
@@ -1029,14 +1039,34 @@ def export_policy_sets(db: Session, account_id: UUID) -> list[dict[str, Any]]:
 
 
 def apply_policy_sets(
-    db: Session, account_id: UUID, actor: UUID | None, sets: list["PolicyToolSet"]
+    db: Session,
+    account_id: UUID,
+    actor: UUID | None,
+    sets: list["PolicyToolSet"],
+    *,
+    private_owner: UUID | None = None,
 ) -> None:
     """Upsert sets in the containing policy transaction, including pre-scan names."""
-    ids = {row.slug: row.id for row in list_sets(db, account_id)}
+    from .server_access import private_sql
+
+    rows = list_sets(db, account_id)
+    ids = {row.slug: row.id for row in rows}
+    s = models.MCPServer
+    hidden = private_sql(s)
+    if private_owner:
+        hidden = hidden & (s.owner_user_id.is_distinct_from(private_owner))
+    unavailable = set(
+        db.scalars(select(s.id).where(s.account_id == account_id, hidden))
+    )
+    for row in rows:
+        if row.slug in {item.slug for item in sets} and any(
+            item.mcp_server_id in unavailable for item in [*row.members, *row.rules]
+        ):
+            raise ValueError("Tool set unavailable")
     servers = dict(
         db.execute(
             select(models.MCPServer.name, models.MCPServer.id).where(
-                models.MCPServer.account_id == account_id
+                ~hidden, models.MCPServer.account_id == account_id
             )
         ).all()
     )
@@ -1097,6 +1127,7 @@ def directory(
     account_id: UUID,
     *,
     callers: bool,
+    hidden: set[UUID] | None = None,
     set_id: UUID | None,
     query: str,
     state: str,
@@ -1114,6 +1145,10 @@ def directory(
         stmt = select(caller, key.label("id"), ts.name.label("assigned")).outerjoin(
             ts, (ts.id == c.tool_set_id) & (ts.account_id == account_id)
         )
+        if hidden:
+            stmt = stmt.where(
+                or_(c.tool_set_id.is_(None), c.tool_set_id.not_in(hidden))
+            )
         if set_id:
             stmt = stmt.where(c.tool_set_id == set_id)
         base = stmt.subquery()
@@ -1153,7 +1188,11 @@ def directory(
             .outerjoin(selection, selection.c.tool_set_id == ts.id)
             .where(ts.account_id == account_id)
         )
-        base = select(ts.id).where(ts.account_id == account_id).subquery()
+        scope = ts.account_id == account_id
+        if hidden:
+            scope = scope & ts.id.not_in(hidden)
+            stmt = stmt.where(scope)
+        base = select(ts.id).where(scope).subquery()
         if set_id:
             stmt = stmt.where(ts.id == set_id)
         if state:
@@ -1527,7 +1566,7 @@ def project_assignment(
             server.status == "active",
             # An account administrator previewing another caller's ceiling
             # must not receive a private route as the blocked example.
-            or_(server.transport != "runner", server.runner_shared),
+            or_((server.transport != "runner") & ~server.only_me, server.runner_shared),
             tool.shadowed.is_(False),
         )
         .order_by(server.id, tool.name, tool.id)

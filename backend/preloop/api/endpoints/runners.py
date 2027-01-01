@@ -632,8 +632,11 @@ def register_runner_mcp(
         raise HTTPException(403, "Runner owner and local consent required")
     if (runner.capabilities or {}).get("mcp_proxy_version") != 1:
         raise HTTPException(409, "Upgrade the runner for MCP v1.")
+    from .mcp_servers import require_private
+
+    require_private(db, current_user)
     if crud_mcp_server.get_by_name(
-        db, str(current_user.account_id), body.name
+        db, str(current_user.account_id), body.name, owner_id=current_user.id
     ) or crud_mcp_server.get(db, id=body.id):
         raise HTTPException(409, "MCP server already registered")
     server = crud_mcp_server.create(

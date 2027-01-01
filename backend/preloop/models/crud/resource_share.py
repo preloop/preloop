@@ -176,7 +176,7 @@ class CRUDResourceShare:
             or resource.account_id != owner
             or (
                 isinstance(resource, models.MCPServer)
-                and resource.transport == "runner"
+                and (resource.transport == "runner" or resource.only_me)
             )
         ):
             raise ShareConflictError("resource not found in owning account")
@@ -293,6 +293,16 @@ class CRUDResourceShare:
         """H3 hot path: materialized recipient index, never tree traversal."""
         if not sharing_enabled() or resource_type not in RESOURCE_MODELS:
             return []
+        filters = []
+        if resource_type == "mcp_server":
+            server = models.MCPServer
+            filters.append(
+                models.ResourceShareRecipient.resource_id.in_(
+                    select(server.id).where(
+                        ~server.only_me, server.transport != "runner"
+                    )
+                )
+            )
         return list(
             db.scalars(
                 select(models.ResourceShareRecipient.resource_id)
@@ -300,6 +310,7 @@ class CRUDResourceShare:
                     models.ResourceShareRecipient.recipient_account_id
                     == _id(account_id),
                     models.ResourceShareRecipient.resource_type == resource_type,
+                    *filters,
                 )
                 .distinct()
             )
@@ -317,7 +328,10 @@ class CRUDResourceShare:
             return None
         if row.account_id == _id(account_id):
             return row
-        if not sharing_enabled():
+        if not sharing_enabled() or (
+            isinstance(row, models.MCPServer)
+            and (row.only_me or row.transport == "runner")
+        ):
             return None
         shared = db.scalar(
             select(models.ResourceShareRecipient.id).where(
@@ -814,7 +828,10 @@ class CRUDResourceShare:
                 (kind, row.id): row
                 for kind, model in RESOURCE_MODELS.items()
                 for row in db.scalars(select(model).where(model.account_id == owner.id))
-                if not (isinstance(row, models.MCPServer) and row.transport == "runner")
+                if not (
+                    isinstance(row, models.MCPServer)
+                    and (row.transport == "runner" or row.only_me)
+                )
             }
             # Permit share rules are standing intent: tagged resources join or
             # leave without requiring an endpoint write for each resource.

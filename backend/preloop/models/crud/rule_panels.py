@@ -8,6 +8,7 @@ from sqlalchemy import String, and_, cast, delete, func, or_, select, true, tupl
 from sqlalchemy.orm import Session, defer
 
 from preloop.models import models
+from .server_access import visible_sql, private_sql
 from preloop.schemas.access_rule import AccessRuleDefinition
 from preloop.models.crud.access_rule import _managed_ids
 from preloop.models.crud.tool_sets import _callers
@@ -18,6 +19,7 @@ def directory(
     account: models.Account,
     kind: str,
     *,
+    viewer: models.User | None = None,
     q: str = "",
     state: str = "",
     sort: str = "",
@@ -37,6 +39,14 @@ def directory(
     if kind == "registry":
         table = models.ToolRegistryEntry
         owner = models.MCPServer
+        conditions.append(
+            or_(
+                owner.id.is_(None),
+                visible_sql(owner, viewer)
+                if viewer is not None
+                else ~private_sql(owner),
+            )
+        )
         source = func.coalesce(owner.name, table.server_label, "")
         base = (
             select(table)

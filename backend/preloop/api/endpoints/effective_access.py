@@ -486,6 +486,16 @@ def _proposal(
             _check_key_agent(db, user, UUID(str(payload.subject.id)))
     if payload.tool_set_id is None:
         return None
+    from preloop.models.crud import server_access
+
+    server_access.check_selection(
+        db,
+        user,
+        payload.tool_set_id,
+        [*payload.proposed.members, *payload.proposed.rules]
+        if payload.proposed
+        else [],
+    )
     if payload.proposed is not None:
         members: set[tool_sets.Member] = {
             (m.mcp_server_id, m.tool_name) for m in payload.proposed.members
@@ -595,6 +605,8 @@ def inspect_executor(
         server_id, name = parse_tool_id(payload.tool_id)
         if server_id is None:
             raise PreviewNotFoundError()
+        if not agent_access.visible_servers(db, user, {server_id}):
+            raise PreviewNotFoundError()
         agent_access.server_metadata(db, user.account_id, server_id)
         tool = crud_mcp_tool.get_by_server_and_name(db, server_id=server_id, name=name)
         if tool is None or tool.shadowed:
@@ -631,6 +643,9 @@ def preview(
     subject, issued_key = _subject(db, user, request, payload)
     validate_call(db, user, payload)
     try:
+        selected, _ = parse_tool_id(payload.tool_id)
+        if selected and not agent_access.visible_servers(db, user, {selected}):
+            raise PreviewNotFoundError("Tool not found")
         proposal = _proposal(db, user, payload)
         result = preview_access(
             db,

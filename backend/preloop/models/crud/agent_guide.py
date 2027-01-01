@@ -220,6 +220,8 @@ def setup_counts(db: Session, account_id: UUID) -> dict[str, int]:
     at its bound. Agents and flows are counted by ``account_inventory``, the
     way the console lists them.
     """
+    from .server_access import private_sql, visible_rule_sql
+
     kinds: dict[str, tuple[Any, list[Any]]] = {
         "trackers": (models.Tracker, [models.Tracker.is_deleted.is_(False)]),
         "github": (
@@ -227,11 +229,17 @@ def setup_counts(db: Session, account_id: UUID) -> dict[str, int]:
             [models.OAuthAppInstallation.provider == "github"],
         ),
         "models": (models.AIModel, []),
-        "servers": (models.MCPServer, [models.MCPServer.status != "disabled"]),
+        "servers": (
+            models.MCPServer,
+            [models.MCPServer.status != "disabled", ~private_sql(models.MCPServer)],
+        ),
         "chat": (models.ChatConnection, [models.ChatConnection.enabled.is_(True)]),
         "runners": (models.FlowRunner, [models.FlowRunner.retired_at.is_(None)]),
         "budgets": (models.BudgetPolicy, []),
-        "rules": (models.ToolAccessRule, [models.ToolAccessRule.is_enabled.is_(True)]),
+        "rules": (
+            models.ToolAccessRule,
+            [models.ToolAccessRule.is_enabled.is_(True), visible_rule_sql()],
+        ),
     }
     return {
         name: int(

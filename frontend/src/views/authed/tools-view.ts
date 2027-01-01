@@ -1,4 +1,8 @@
 import '../../components/answer-window';
+import {
+  matchesAudience,
+  type Audience,
+} from '../../components/server-audience';
 import { approvalRouteLabel } from '../../utils/approval-route-label';
 import { observeToolLabels } from '../../utils/tool-label';
 import { EditorSession } from '../../utils/editor-session';
@@ -403,6 +407,7 @@ function reviewedServer(
 
 @customElement('tools-view')
 export class ToolsView extends LitElement {
+  @state() private audience: Audience = 'visible';
   private checkingSignIns?: number;
   private readonly signInCurrent = watchPendingSignIns(
     this,
@@ -4511,9 +4516,19 @@ export class ToolsView extends LitElement {
   }
 
   private _renderMcpEditor(detail?: MCPServer) {
+    const shown = detail
+      ? [detail]
+      : this.visibleServers.filter((row) =>
+          matchesAudience(row, this.audience)
+        );
+    const ids = new Set(shown.map((row) => row.id));
     const tools = detail
       ? this._getServerTools(detail.id)
-      : this._getFilteredTools();
+      : this._getFilteredTools().filter((tool) =>
+          tool.source === 'mcp' && tool.source_id
+            ? ids.has(tool.source_id)
+            : ['visible', 'team'].includes(this.audience)
+        );
     return html`
       <tools-editor-component
         @runner-changed=${() => void this.loadData()}
@@ -4577,7 +4592,7 @@ export class ToolsView extends LitElement {
         .tools=${tools}
         .toolStats=${Object.fromEntries(this._getToolStatsMap())}
         .canManageDiscovery=${this.memberAccess?.can_manage === true && !this.toolsContextLoading && !this.refreshing}
-        .mcpServers=${detail ? [detail] : this.visibleServers}
+        .mcpServers=${shown}
         .serverStatusLoading=${!isNewConsole() && this.toolsContextLoading}
         .approvalPolicies=${this.approvalPolicies}
         .features=${this.features}
@@ -4696,6 +4711,11 @@ export class ToolsView extends LitElement {
         server you add.
       </p>
       ${this.personalConnections()} ${this._renderSummaryStrip()}
+      <server-audience
+        .audience=${this.audience}
+        @audience-change=${(e: CustomEvent<Audience>) => (this.audience = e.detail)}
+        @servers-changed=${() => void this.loadData()}
+      ></server-audience>
       ${this._renderMcpToolbar()} ${this._renderMcpEditor()}
     `;
   }

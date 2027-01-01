@@ -896,18 +896,31 @@ class PolicyApplier:
         account_id: Union[str, UUID],
         actor_id: Optional[Union[str, UUID]] = None,
         restoring: bool = False,
-    ):
+        viewer: Any = None,
+    ) -> None:
         """Initialize the policy applier.
 
         Args:
             db: SQLAlchemy database session.
             account_id: The account ID to apply the policy to.
             actor_id: The person applying it.
+            viewer: Signed-in member allowed to reference their personal routes.
             restoring: The document is a stored snapshot with its credentials,
                 so a channel is restored exactly instead of keeping values the
                 document leaves out.
         """
+        from preloop.services.runner_mcp import personal_id
+
         self.restoring = restoring
+        member = personal_id(viewer)
+        self.private_owner = (
+            member
+            if member
+            and str(member) == str(actor_id)
+            and str(viewer.account_id) == str(account_id)
+            and not restoring
+            else None
+        )
         self.db = db
         self.account_id = str(account_id)
         self.actor_id = str(actor_id) if actor_id is not None else None
@@ -1024,6 +1037,7 @@ class PolicyApplier:
                     UUID(self.account_id),
                     UUID(self.actor_id) if self.actor_id else None,
                     policy.tool_sets,
+                    private_owner=self.private_owner,
                 )
 
             if policy.approval_workflows:
@@ -1100,6 +1114,14 @@ class PolicyApplier:
 
         return self._result
 
+    def _permitted_server(self, server: Any) -> bool:
+        """Scope policy references before name resolution or suggestions."""
+        from preloop.services.runner_mcp import private
+
+        return not private(server) or bool(
+            self.private_owner and server.owner_user_id == self.private_owner
+        )
+
     def _resolve_server_labels(self, policy: PolicyDocument) -> PolicyDocument:
         """Resolve local server IDs in exports, retaining portable names on import."""
         from preloop.models.crud import crud_mcp_server
@@ -1109,12 +1131,19 @@ class PolicyApplier:
             for item in [*(policy.tools or []), *(policy.mcp_servers or [])]
         ):
             return policy
+        rows = crud_mcp_server.get_all_by_account(self.db, account_id=self.account_id)
         names = {
-            server.id: server.name
-            for server in crud_mcp_server.get_all_by_account(
-                self.db, account_id=self.account_id
-            )
+            server.id: server.name for server in rows if self._permitted_server(server)
         }
+        if self.restoring:
+            ids = {
+                item.server_id
+                for item in [*(policy.tools or []), *(policy.mcp_servers or [])]
+            }
+            from preloop.services.runner_mcp import private
+
+            if any(server.id in ids and private(server) for server in rows):
+                raise ValueError("This version includes an unavailable server.")
         updates = {}
         if policy.mcp_servers:
             updates["mcp_servers"] = [
@@ -1178,6 +1207,7 @@ class PolicyApplier:
         existing_servers = crud_mcp_server.get_active_by_account(
             self.db, account_id=self.account_id
         )
+        existing_servers = [s for s in existing_servers if self._permitted_server(s)]
         server_auth_configs = {s.name.lower(): s.auth_config for s in existing_servers}
         server_auth_configs.update(
             {s.name.lower(): s.auth_config for s in policy.mcp_servers or []}
@@ -1198,7 +1228,7 @@ class PolicyApplier:
             servers = crud_mcp_server.get_all_by_account(
                 self.db, account_id=self.account_id
             )
-            server_names = {s.name for s in servers} | {
+            server_names = {s.name for s in servers if self._permitted_server(s)} | {
                 s.name for s in policy.mcp_servers or []
             }
             for item in policy.tool_sets:
@@ -1443,6 +1473,7 @@ class PolicyApplier:
                 for server in crud_mcp_server.get_active_visible_by_account(
                     self.db, account_id=self.account_id
                 )
+                if self._permitted_server(server)
             }
         messages: List[str] = []
         for owner, server_name in unknown:
@@ -1516,7 +1547,10 @@ class PolicyApplier:
         for server_def in servers:
             # Check if server exists by name
             existing = crud_mcp_server.get_by_name(
-                self.db, account_id=self.account_id, name=server_def.name
+                self.db,
+                account_id=self.account_id,
+                name=server_def.name,
+                owner_id=self.private_owner,
             )
 
             if server_def.transport == "runner" and (
@@ -1918,7 +1952,10 @@ class PolicyApplier:
                     from preloop.models.crud import crud_mcp_server
 
                     server = crud_mcp_server.get_by_name(
-                        self.db, account_id=self.account_id, name=tool_def.source
+                        self.db,
+                        account_id=self.account_id,
+                        name=tool_def.source,
+                        owner_id=self.private_owner,
                     )
                     if server:
                         mcp_server_id = server.id
@@ -2333,7 +2370,7 @@ def export_current_policy(
         db: SQLAlchemy database session.
         account_id: The account ID to export from.
         policy_name: Name for the exported policy.
-        viewer: Filter private runner servers from interactive exports.
+        viewer: Include private routes only for their signed-in owner.
         origins: Collect the original rows in exported condition order when supplied.
         include_mcp_servers: Whether to include MCP server definitions.
             When True, servers are included but credentials are redacted by default.
@@ -2356,6 +2393,11 @@ def export_current_policy(
     )
 
     account_id_str = str(account_id)
+    from preloop.services.runner_mcp import can_use, private
+
+    def exportable(server: Any) -> bool:
+        """Account snapshots never stand in for the owning member."""
+        return not private(server) if viewer is None else can_use(server, viewer)
 
     # Export MCP servers (if requested)
     server_defs: Optional[List[MCPServerDefinition]] = None
@@ -2367,13 +2409,10 @@ def export_current_policy(
         )
         server_defs = []
         for server in mcp_servers:
+            if not exportable(server):
+                continue
             if server.transport == "runner" and not server.runner_id:
                 continue
-            if viewer is not None:
-                from preloop.services.runner_mcp import can_use
-
-                if not can_use(server, viewer):
-                    continue
             if include_credentials and server.connection_mode != "per_member":
                 # Include actual credentials (for internal snapshots/versioning)
                 auth_config = server.auth_config
@@ -2403,14 +2442,12 @@ def export_current_policy(
                 )
             )
     # Inactive servers still own tool configurations and retain their route names.
-    from preloop.services.runner_mcp import can_use
-
     all_servers = crud_mcp_server.get_all_by_account(db, account_id=account_id_str)
     hidden = {
         server.id
         for server in all_servers
         if (server.transport == "runner" and not server.runner_id)
-        or (viewer is not None and not can_use(server, viewer))
+        or not exportable(server)
     }
     server_name_map = {str(server.id): server.name for server in all_servers}
 
@@ -2587,19 +2624,7 @@ def export_current_policy(
     if account:
         from preloop.models.crud import tool_sets
 
-        sets = tool_sets.export_policy_sets(db, UUID(account_id_str))
-        if hidden:
-            # Omit whole selections. Exporting a partial set could remove a
-            # deny rule when the policy is applied.
-            hidden_names = {server_name_map[str(key)] for key in hidden}
-            sets = [
-                selection
-                for selection in sets
-                if not any(
-                    route.get("server") in hidden_names
-                    for route in [*selection["members"], *selection["rules"]]
-                )
-            ]
+        sets = tool_sets.export_policy_sets(db, UUID(account_id_str), hidden=hidden)
         if sets:
             document_fields["tool_sets"] = sets
         resource_shares = share_section(db, UUID(account_id_str))

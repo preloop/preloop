@@ -51,12 +51,14 @@ def restore_warnings(
     names = {route.server for _, route in [*routes, *exceptions]} | {
         name for _, name in excluded
     }
+    from preloop.services.runner_mcp import private
+
     servers = {
         server.id: server
         for server in crud_mcp_server.get_active_visible_by_account(
             db, account_id=account_id
         )
-        if server.name in names
+        if not private(server) and server.name in names
     }
     tools: dict[str, dict[str, tuple[dict[str, Any], bool]]] = {}
     for row in crud_mcp_tool.get_definitions(db, server_ids=list(servers)):

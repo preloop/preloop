@@ -901,6 +901,7 @@ async def test_gateway_read(
         )
     assert context and context.tool_surface and context.user_id is None
     assert context.runtime_principal_id == issued["agent_id"]
+    assert context.private_member_id == test_user.id
     assert client.get(path).json()["state"] == "waiting"
     sid = UUID(draft["reads"][0].split("/")[0])
     assert context.tool_surface.decision(sid, "lookup", {})[0] == "allow"
@@ -914,6 +915,8 @@ async def test_gateway_read(
     server = models.MCPServer(
         id=sid,
         account_id=test_user.account_id,
+        owner_user_id=test_user.id,
+        only_me=True,
         name="Payments",
         tool_prefix="pay",
         url="https://example.com/mcp",
@@ -937,7 +940,8 @@ async def test_gateway_read(
     )
     audit = MagicMock()
     with monkeypatch.context() as scoped:
-        scoped.setattr(gateway, "get_db", lambda: iter([MagicMock()]))
+        scoped.setattr(gateway, "get_db", lambda: iter([db_session]))
+        scoped.setattr(db_session, "close", lambda: None)
         scoped.setattr(gateway.crud_account, "get", lambda *a, **kw: None)
         scoped.setattr(gateway.kill_switch_service, "tools_halted", lambda *a: False)
         scoped.setattr(
@@ -1007,6 +1011,28 @@ async def test_gateway_read(
     assert totals["tool_calls"] == 1 and totals["estimated_cost"] is None
     replace = {k: issued[k] for k in ("revision", "credential_id")}
     assert client.post(path + "/replace", json=replace).status_code == 409
+
+    from preloop.models.crud import crud_managed_agent_credential, server_access
+
+    second, _ = crud_api_key.issue(
+        db_session,
+        obj_in=dict(
+            account_id=test_user.account_id,
+            user_id=test_user.id,
+            name="Second",
+            scopes=["mcp:read", "mcp:write"],
+        ),
+    )
+    crud_managed_agent_credential.create_for_agent(
+        db_session,
+        account_id=test_user.account_id,
+        agent_id=issued["agent_id"],
+        api_key_id=second.id,
+        created_by_user_id=test_user.id,
+        name="Additional credential",
+    )
+    assert server_access.key_member(db_session, context) is None
+    assert not server_access.dispatch_allowed(db_session, server, context)
 
 
 def test_cross_account(

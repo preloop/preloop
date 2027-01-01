@@ -878,11 +878,17 @@ def prune_policy_tools(
     db: Session, account_id: str, kept: set[tuple[str, str]], *, dry_run: bool
 ) -> int:
     """Remove omitted account-wide routes in the policy apply transaction."""
+    from .server_access import private_sql
+
     config = models.ToolConfiguration
     rows = db.execute(
         select(config, models.MCPServer.name)
         .outerjoin(models.MCPServer, models.MCPServer.id == config.mcp_server_id)
-        .where(config.account_id == account_id, config.managed_agent_id.is_(None))
+        .where(
+            config.account_id == account_id,
+            config.managed_agent_id.is_(None),
+            config.mcp_server_id.is_(None) | ~private_sql(models.MCPServer),
+        )
         .with_for_update(of=config)
     )
     removed = 0

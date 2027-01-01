@@ -50,9 +50,14 @@ negotiation with the local app is unavailable.
    Check its machine and online state. Save a tool prefix if needed.
 2. Select **Scan tools**. Review the published schemas and access rules.
    Disable tools you do not need. Require approval for sensitive actions.
-3. Connect an agent to Preloop with your own OAuth sign-in. Private servers
-   are visible to you. Keys, managed agents and other members cannot use
-   your private tools, including through tool sets.
+3. Runner servers start private. Use your own OAuth sign-in, personal
+   MCP client key or an agent connected exclusively for you through Agent
+   Access. The [Only me](external-mcp.md) checks apply at the gateway and
+   the runner checks your membership and machine consent on each call.
+   Shared keys, shared agents, flows and other members cannot use a private
+   server, even through a tool set. For a shared provider where everyone
+   needs a separate sign-in, use [Each member signs in](member-connections.md)
+   on a remote server instead.
 4. To let the account use the server, the owner with permission to manage
    MCP servers chooses **Share with whole account** and confirms the warning.
    **Members and their agents can then run calls on your computer with your

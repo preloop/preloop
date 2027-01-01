@@ -2,6 +2,8 @@ import { presetStyles } from './read-only-preset';
 import { unreachableSentence } from '../utils/server-contact';
 import type { ConsoleColumn } from './console-windowed-list';
 import { sortChoices } from './page-filters';
+import './server-audience';
+import type { Audience } from './server-audience';
 import './page-filters';
 import '@shoelace-style/shoelace/dist/components/divider/divider.js';
 import { pageCrumb } from './page-crumb';
@@ -460,6 +462,7 @@ function recentToolCall(tool: ToolRoute, cases: CaseLink[]): unknown {
 
 @customElement('server-inventory')
 export class ServerInventory extends LitElement {
+  @state() private audience: Audience = 'visible';
   static styles = [
     presetStyles,
     ...toolsStyles,
@@ -813,6 +816,7 @@ export class ServerInventory extends LitElement {
     const filters: Record<string, string> = {
       ...shared,
       ...(tools ? { outcome, kind } : {}),
+      ...(!this.server && !single ? { audience: this.audience } : {}),
       server_id: single,
       sort: allowed.includes(sort.replace(/^-/, '')) ? sort : 'name',
     };
@@ -2139,6 +2143,22 @@ export class ServerInventory extends LitElement {
                 <summary>Use a local MCP server</summary>
                 ${runnerSetup}
               </details>`
+            : nothing
+        }
+        ${
+          !this.server
+            ? html`<server-audience
+                .audience=${this.audience}
+                @audience-change=${(e: CustomEvent<Audience>) => {
+                  this.audience = e.detail;
+                  this.reload();
+                }}
+                @servers-changed=${() => {
+                  invalidateTools(this.session.cache);
+                  this.reload();
+                  this.requestUpdate();
+                }}
+              ></server-audience>`
             : nothing
         }
         <slot name="connection-status"></slot>

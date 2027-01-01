@@ -14,6 +14,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from preloop.models import models
+from .server_access import private_sql, visible_sql
 
 
 @dataclass(frozen=True)
@@ -133,7 +134,7 @@ def tool_choices(db: Session, account_id: UUID) -> list[tuple[UUID, str, str]]:
         db.execute(
             select(server.id, server.name, tool.name)
             .join(tool, tool.mcp_server_id == server.id)
-            .where(server.account_id == account_id)
+            .where(server.account_id == account_id, ~private_sql(server))
             .order_by(server.name, tool.name, server.id)
         ).tuples()
     )
@@ -150,6 +151,7 @@ def tool_schema(
         .where(
             server.account_id == account_id,
             server.id == server_id,
+            ~private_sql(server),
             tool.name == name,
         )
     ).first()
@@ -157,14 +159,20 @@ def tool_schema(
     return (row[0] or {}) if row is not None else None
 
 
-def inventory(db: Session, account_id: UUID) -> list[InventoryTool]:
+def inventory(
+    db: Session, account_id: UUID, *, viewer: models.User | None = None
+) -> list[InventoryTool]:
     """Discovered tools on the account's active servers, in stable order."""
     server = models.MCPServer
     tool = models.MCPTool
     rows = db.execute(
         select(server.id, server.name, server.tool_prefix, tool.name, tool.annotations)
         .join(tool, tool.mcp_server_id == server.id)
-        .where(server.account_id == account_id, server.status == "active")
+        .where(
+            server.account_id == account_id,
+            server.status == "active",
+            visible_sql(server, viewer) if viewer is not None else ~private_sql(server),
+        )
         .order_by(server.name, server.id, tool.name)
     ).all()
     return [

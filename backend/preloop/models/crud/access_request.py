@@ -13,6 +13,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from preloop.models import models
+from .server_access import hidden_sets
 from preloop.models.crud import tool_sets
 from preloop.models.crud.identity_directory import identity_directory
 
@@ -105,6 +106,10 @@ def refusal(
             config.tool_name == case.tool_name,
         )
     ).first()
+    from preloop.services.runner_mcp import can_use
+
+    if route and not can_use(route[0], user):
+        raise LookupError("Refusal unavailable")
     binding = None
     if case.api_key_id:
         key = models.ApiKey
@@ -253,12 +258,14 @@ def tool_reach(
     db: Session, account: UUID, rows: dict[UUID, models.ToolSet]
 ) -> Callable[[list[UUID]], int]:
     """Count discovered tools that survive every set, before rules and credentials."""
+    from .server_access import private_sql
+
     tool, server = models.MCPTool, models.MCPServer
     inventory = set(
         db.execute(
             select(tool.mcp_server_id, tool.name)
             .join(server, server.id == tool.mcp_server_id)
-            .where(server.account_id == account)
+            .where(server.account_id == account, ~private_sql(server))
         )
     )
     allowed = {}
@@ -351,6 +358,8 @@ def review(
             bound_id=target.binding,
         )
         ids.update(s.tool_set_id for s in extra)
+    if ids & hidden_sets(db, actor):
+        raise LookupError("Tool set unavailable")
     sets = (
         select(models.ToolSet)
         .where(models.ToolSet.account_id == account_id, models.ToolSet.id.in_(ids))

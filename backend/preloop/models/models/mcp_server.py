@@ -40,6 +40,9 @@ class MCPServer(Base):
         UUID(as_uuid=True), ForeignKey("user.id", ondelete="SET NULL"), nullable=True
     )
 
+    only_me: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false"
+    )
     runner_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("flow_runner.id", ondelete="SET NULL")
     )

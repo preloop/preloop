@@ -7,6 +7,8 @@ import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/input/input.js';
 
 export interface RunnerSummary {
+  only_me?: boolean;
+  hidden?: boolean;
   runner_name?: string;
   runner_owner?: boolean;
   runner_online?: boolean;
@@ -73,6 +75,40 @@ export class RunnerServer extends LitElement {
     this.saving = true;
     try {
       if (access) {
+        let revision: string | undefined;
+        if (!shared) {
+          const preview = await fetchWithAuth(
+            REST_API_PREFIX +
+              '/mcp-servers/' +
+              encodeURIComponent(server.id) +
+              '/audience'
+          );
+          if (!preview.ok) throw new Error();
+          const review = await preview.json();
+          revision = review.revision;
+          if (
+            !(await confirmDialog({
+              title: 'Make ' + server.name + ' private?',
+              message:
+                'Other members, shared keys, shared agents and flows will lose access. Rules stay attached. ' +
+                ['Rules', 'Tool sets', 'Flows', 'Agents']
+                  .map(
+                    (label, i) =>
+                      label +
+                      ' · ' +
+                      ([review.rules, review.sets, review.flows, review.agents][
+                        i
+                      ].join(', ') || 'None')
+                  )
+                  .join('. '),
+              confirmLabel: 'Make private',
+              variant: 'danger',
+            })) ||
+            !this.isConnected ||
+            this.server !== server
+          )
+            return;
+        }
         const response = await fetchWithAuth(
           REST_API_PREFIX +
             '/mcp-servers/' +
@@ -86,6 +122,7 @@ export class RunnerServer extends LitElement {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               shared,
+              revision,
               acknowledge_machine_access: shared,
             }),
           }
