@@ -103,6 +103,10 @@ def find_names(
             if kind == "flow"
             else model.account_id == user.account_id
         )
+        if kind == "server":
+            from .server_access import visible_sql
+
+            scope = scope & visible_sql(model, user)
         label = normalized(name)
         statement = (
             select(model)

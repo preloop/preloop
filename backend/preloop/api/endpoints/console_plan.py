@@ -309,6 +309,7 @@ def _personal_samples(
     show_rules = can("view_policies")
     samples = preview_samples(
         db,
+        viewer=user,
         account_id=user.account_id,
         subject_kind="member",
         subject_id=str(user.id),

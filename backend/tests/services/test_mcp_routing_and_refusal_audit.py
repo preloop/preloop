@@ -96,7 +96,7 @@ def _proxied_setup(monkeypatch, user_context, proxied_rows):
         f"{MOD}.crud_tool_configuration.get_multi_by_account", lambda *a, **k: []
     )
 
-    def resolve(db, account_id, tool_name):
+    def resolve(db: object, account_id: str, tool_name: str, caller: object) -> object:
         matches = [s for s, t in proxied_rows() if t.name == tool_name]
         return matches[-1] if matches else None
 

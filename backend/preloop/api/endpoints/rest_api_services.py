@@ -121,6 +121,10 @@ def create_rest_api(
     try:
         document = from_thread.run(rest_api.load_document, payload)
         _impact(db, current_user, payload.name, payload.tool_prefix, lock=True)
+        if payload.only_me:
+            from .mcp_servers import require_private
+
+            require_private(db, current_user)
         server = rest_api.create(
             db,
             request=payload,
@@ -175,11 +179,14 @@ def read_rest_api(
     db: Session = Depends(get_db_session),
 ) -> RestApiRead:
     """List every known operation, which are published, and what changed."""
+    from preloop.services.runner_mcp import can_use
+
     server = crud_mcp_server.get(
         db, id=server_id, account_id=str(current_user.account_id)
     )
     if (
         server is None
+        or not can_use(server, current_user)
         or server.transport != REST_TRANSPORT
         or not filter_viewable(db, current_user, VISIBLE_MCP_SERVER, [server])
     ):

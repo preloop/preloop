@@ -283,6 +283,7 @@ def create(
         obj_in={
             "account_id": account_id,
             "owner_user_id": user_id,
+            "only_me": request.only_me,
             "name": request.name.strip(),
             "url": normalize_base_url(request.base_url),
             "transport": REST_TRANSPORT,

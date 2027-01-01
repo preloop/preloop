@@ -3313,13 +3313,17 @@ def _agent_tool_limit(
     may_see = has_permission(user, "view_tools", db)
     visible: set[UUID] = set()
     if may_see:
-        inventory = access_samples.inventory(db, agent.account_id)
+        inventory = access_samples.inventory(db, agent.account_id, viewer=user)
         visible = agent_access.visible_servers(
             db, user, {row.server_id for row in inventory}
         )
     try:
         limit = agent_tool_limit(
-            db, agent.account_id, agent.id, lambda server: server in visible
+            db,
+            agent.account_id,
+            agent.id,
+            lambda server: server in visible,
+            viewer=user,
         )
     except LookupError:
         return None, True

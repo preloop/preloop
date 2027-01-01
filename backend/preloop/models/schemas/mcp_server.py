@@ -316,6 +316,8 @@ class MCPServerCreate(MCPServerBase):
     name: str
     url: str
 
+    only_me: bool = False
+
 
 class ReviewedMCPServerCreate(MCPServerCreate, extra="forbid"):
     """Require the sign-in choices confirmed in the guided server review."""
@@ -423,6 +425,8 @@ class MCPServerResponse(MCPServerBase):
     runner_name: str | None = None
     runner_owner: bool | None = None
     runner_online: bool | None = None
+    hidden: bool = False
+    only_me: bool | None = False
     runner_shared: bool | None = None
     added_by: str | None = Field(None, description="Recorded server creator")
     connection_state: ConnectionState | None = Field(

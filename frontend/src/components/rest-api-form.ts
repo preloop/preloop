@@ -1,3 +1,4 @@
+import { audienceChoice } from './server-audience';
 import { LitElement, css, html, nothing } from 'lit';
 import { customElement, property, query, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
@@ -57,6 +58,7 @@ const value = (event: Event): string =>
  */
 @customElement('rest-api-form')
 export class RestApiForm extends LitElement {
+  @state() private onlyMe = false;
   /** The saved service, or nothing to add one. */
   @property({ attribute: false }) server: SavedServer | null = null;
   /** Only account administrators may let each member sign in. */
@@ -532,6 +534,7 @@ export class RestApiForm extends LitElement {
     const { server } = await createRestApi(
       {
         name: this.name.trim(),
+        ...(this.onlyMe ? { only_me: true } : {}),
         base_url: this.baseUrl.trim(),
         tool_prefix: this.toolPrefix.trim() || null,
         connection_mode: this.mode,
@@ -726,6 +729,7 @@ export class RestApiForm extends LitElement {
           this.canManageDiscovery || this.mode === 'per_member'
             ? html`<sl-select
                 label="Whose credential"
+                ?disabled=${this.onlyMe}
                 name="connection_mode"
                 .value=${this.mode}
                 @sl-change=${(e: Event) => {
@@ -733,7 +737,9 @@ export class RestApiForm extends LitElement {
                   this.secret = '';
                 }}
               >
-                <sl-option value="shared">One shared credential</sl-option>
+                <sl-option value="shared"
+                  >${this.onlyMe || this.server?.only_me ? 'My credential' : 'One shared credential'}</sl-option
+                >
                 <sl-option value="per_member">Each member’s own</sl-option>
               </sl-select>`
             : nothing
@@ -967,6 +973,18 @@ export class RestApiForm extends LitElement {
         .value=${this.baseUrl}
         @sl-input=${(e: Event) => (this.baseUrl = value(e))}
       ></sl-input>
+      ${
+        this.server
+          ? html`<p>
+              Who can use this server ·
+              ${this.server.only_me ? 'Only me' : 'Everyone in the account'}.
+              Change this in Tools → Manage servers.
+            </p>`
+          : audienceChoice(this.onlyMe, (mine) => {
+              this.onlyMe = mine;
+              if (mine) this.mode = 'shared';
+            })
+      }
       ${this.renderHosts()} ${this.renderSignIn()} ${this.renderOperations()}
     `;
   }

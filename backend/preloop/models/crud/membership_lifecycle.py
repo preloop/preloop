@@ -106,6 +106,9 @@ def offboard_record(
         record_capacity_change(db, str(account_id))
     now = datetime.now(UTC)
     user.is_active = False
+    from .server_access import revoke_private
+
+    revoke_private(db, account_id, user_id)
     user.auth_generation += 1
     from preloop.models.crud.auth_revocation import stage_revocation
 

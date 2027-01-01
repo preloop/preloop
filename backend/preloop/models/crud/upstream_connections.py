@@ -424,6 +424,10 @@ def resolve(
     """Choose one grant, never inheriting a machine creator's identity."""
     if caller is None or str(server.account_id) != str(caller.account_id):
         raise ConnectionUnavailableError("No upstream connection.")
+    from preloop.services.runner_mcp import can_use, private
+
+    if private(server) and not can_use(server, caller):
+        raise ConnectionUnavailableError("No upstream connection.")
     agent = caller.managed_agent_id
     if caller.runtime_principal_type == "managed_agent":
         if not caller.runtime_principal_id or (
@@ -469,6 +473,8 @@ def resolve(
             if assignment
             else None
         )
+        if private(server) and row and row.user_id != server.owner_user_id:
+            raise ConnectionUnavailableError("No upstream connection.")
         if row and row.user_id:
             member(db, server, row.user_id)
         reason = machine_reason(

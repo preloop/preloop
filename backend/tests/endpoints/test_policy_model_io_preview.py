@@ -102,7 +102,7 @@ async def test_preview_matches_import_and_scopes_state_to_current_account(
         file=upload(), account=account, current_user=user, db=db
     )
     exported.assert_called_once_with(
-        db, account_id=account_id, policy_name="Current Configuration"
+        db, account_id=account_id, policy_name="Current Configuration", viewer=user
     )
     result = await policies.upload_policy(
         file=upload(),

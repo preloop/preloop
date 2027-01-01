@@ -1113,7 +1113,7 @@ async def test_connected_member_uses_current_introspection_on_every_call(
     monkeypatch.setattr(
         gateway,
         "_resolve_proxied_tool_server",
-        lambda db, account, name: crud_mcp_server.get(
+        lambda db, account, name, caller: crud_mcp_server.get(
             db, id=server_id, account_id=account
         ),
     )

@@ -594,7 +594,11 @@ def _resolve_runtime_session_tool_restrictions(
         active_servers = crud_mcp_server.get_active_by_account(
             db, account_id=str(account_id)
         )
-        active_server_by_name = {server.name: server for server in active_servers}
+        from preloop.services.runner_mcp import private
+
+        active_server_by_name = {
+            server.name: server for server in active_servers if not private(server)
+        }
         missing_servers = [
             server_name
             for server_name in normalized_server_names

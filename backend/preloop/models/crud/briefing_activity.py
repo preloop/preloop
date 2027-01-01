@@ -28,6 +28,7 @@ from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 
 from preloop.models.crud.member_display import member_label, member_name
 from preloop.models import models
+from .server_access import visible_sql
 from preloop.models.crud import audit_events, console_inbox
 from preloop.models.crud import overview_pulse as pulse
 from preloop.models.crud.api_usage import internal_purpose_condition
@@ -217,6 +218,7 @@ def _unreachable_servers(read: Read, rows: list[Any]) -> dict[str, str]:
                 server,
                 and_(
                     server.account_id == log.account_id,
+                    visible_sql(server, read.user),
                     server.id.cast(String)
                     == log.details["upstream_identity"]["owner_id"].astext,
                 ),

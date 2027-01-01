@@ -46,9 +46,13 @@ def server_for_member(
     """Read the visible server under the connection lifecycle lock."""
     try:
         server = connections.locked_server(db, server_id, current_user.account_id)
-    except connections.ConnectionUnavailableError as error:
-        raise HTTPException(404, str(error)) from None
-    if not filter_viewable(db, current_user, VISIBLE_MCP_SERVER, [server]):
+    except connections.ConnectionUnavailableError:
+        raise HTTPException(404, "Server unavailable.") from None
+    from preloop.services.runner_mcp import can_use
+
+    if not can_use(server, current_user) or not filter_viewable(
+        db, current_user, VISIBLE_MCP_SERVER, [server]
+    ):
         raise HTTPException(404, "Server unavailable.")
     return server
 
@@ -111,7 +115,11 @@ def list_connections(
         )
     admin = tool_sets.can_manage(db, current_user)
     result = []
+    from preloop.services.runner_mcp import can_use
+
     for server in filter_viewable(db, current_user, VISIBLE_MCP_SERVER, servers):
+        if not can_use(server, current_user):
+            continue
         if server.connection_mode == "per_member" and server.status != "disabled":
             result.append(
                 {

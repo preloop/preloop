@@ -22,6 +22,7 @@ from sqlalchemy.orm import aliased
 from preloop.models.crud.model_alias import usage_alias
 from preloop.models.crud.member_display import member_label
 from preloop.models import models
+from .server_access import visible_sql
 from preloop.models.crud import (
     account_inventory,
     discovery_progress,
@@ -78,6 +79,7 @@ def enabled_tools(read: Read) -> Any:
         .where(
             read.resource(server, account_hooks.VISIBLE_MCP_SERVER),
             server.status == "active",
+            visible_sql(server, read.user),
             tool.shadowed.is_(False),
             ~select(cfg.id)
             .where(

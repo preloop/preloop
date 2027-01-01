@@ -42,7 +42,12 @@ def generation(token_hash: str) -> str:
 
 
 def personal_id(caller: Any) -> UUID | None:
-    """Keep account and managed credentials out of personal grants."""
+    """Use a verified member binding, never a credential creator alone."""
+    if getattr(caller, "is_active", True) is False:
+        return None
+    if getattr(caller, "api_key_id", None):
+        bound = getattr(caller, "private_member_id", None)
+        return bound if isinstance(bound, UUID) else None
     if getattr(caller, "runtime_principal_type", None) not in (
         None,
         "mcp_oauth",
@@ -66,14 +71,21 @@ def personal_id(caller: Any) -> UUID | None:
         return None
 
 
+def private(server: Any) -> bool:
+    """Local consent and remote visibility have the same audience."""
+    if getattr(server, "transport", None) == "runner":
+        return not server.runner_shared
+    return getattr(server, "only_me", False) is True
+
+
 def can_use(server: Any, caller: Any) -> bool:
-    """Filter after resolving collisions, including in cached catalogues."""
-    if getattr(server, "transport", None) != "runner":
+    """Require the same active account and personal identity on every transport."""
+    if not private(server) and getattr(server, "transport", None) != "runner":
         return True
     return bool(
         server.owner_user_id
         and str(server.account_id) == str(getattr(caller, "account_id", None))
-        and (server.runner_shared or server.owner_user_id == personal_id(caller))
+        and (not private(server) or server.owner_user_id == personal_id(caller))
     )
 
 
@@ -89,12 +101,15 @@ def binding(
         or (not server.runner_shared and server.owner_user_id != user_id)
     ):
         return None
+    from preloop.models.crud.server_access import allowed
+
     owner = crud_user.get(db, id=server.owner_user_id)
     runner = crud_flow_runner.get(db, id=server.runner_id, account_id=str(account_id))
     if (
         not owner
         or not owner.is_active
         or owner.account_id != account_id
+        or (private(server) and not allowed(db, owner))
         or not runner
         or runner.registered_by_user_id != owner.id
         or not runner.token_hash

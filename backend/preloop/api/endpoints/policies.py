@@ -540,8 +540,10 @@ async def validate_policy(
             existing_servers = crud_mcp_server.get_active_by_account(
                 db, account_id=str(account.id)
             )
+            from preloop.services.runner_mcp import can_use
+
             all_available_servers = policy_servers | {
-                s.name.lower() for s in existing_servers
+                s.name.lower() for s in existing_servers if can_use(s, current_user)
             }
 
         missing_server_seen = False
@@ -566,7 +568,7 @@ async def validate_policy(
 
         if check_server_references and policy.tool_sets:
             servers = crud_mcp_server.get_all_by_account(db, account_id=str(account.id))
-            names = {s.name for s in servers} | {
+            names = {s.name for s in servers if can_use(s, current_user)} | {
                 s.name for s in policy.mcp_servers or []
             }
             for idx, tool_set in enumerate(policy.tool_sets or []):
@@ -882,7 +884,9 @@ async def upload_policy(
         await _require_timeout_workflow_permission(current_user=current_user, db=db)
 
     # Apply the policy
-    applier = PolicyApplier(db, account_id=account.id, actor_id=current_user.id)
+    applier = PolicyApplier(
+        db, account_id=account.id, actor_id=current_user.id, viewer=current_user
+    )
     with handle_policy_contention():
         result = await run_in_threadpool(
             applier.apply,
@@ -1483,7 +1487,10 @@ async def diff_policy(
 
     # Export current configuration as a policy document
     current_policy = export_current_policy(
-        db, account_id=account.id, policy_name="Current Configuration"
+        db,
+        account_id=account.id,
+        policy_name="Current Configuration",
+        viewer=current_user,
     )
 
     # Compute diff
