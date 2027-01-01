@@ -96,6 +96,8 @@ async def test_a_correction_moves_to_the_rule_s_route(
 async def test_an_owner_denial_still_wins(
     shop: Shop, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(dynamic_fastmcp, "_shared_tool_ceiling", lambda *_, **__: "deny")
+    monkeypatch.setattr(
+        dynamic_fastmcp, "_shared_tool_ceiling", lambda *_, **__: "deny"
+    )
     result = await asyncio.wait_for(shop.call(), 15)
     assert result.is_error and shop.sent == []

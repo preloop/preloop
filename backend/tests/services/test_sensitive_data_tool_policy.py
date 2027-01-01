@@ -1086,3 +1086,132 @@ def test_tool_deny_records_a_block_hit_with_classifier_metadata(
         assert notice.classifier_latency_ms == 33
         assert notice.classifier_cache_hit is True
         assert notice.agent_ref == "agent-1"
+
+
+class _UpstreamError(list):
+    """What the MCP client returns for ``isError: true``."""
+
+    is_error = True
+    structured_content = {"error": {"code": "duplicate", "message": IBAN}}
+
+
+def _upstream_error() -> _UpstreamError:
+    return _UpstreamError([MagicMock(spec=["text"], text=f"account {IBAN} exists")])
+
+
+@pytest.mark.asyncio
+async def test_error_result_is_denied_like_any_other(
+    proxied, monkeypatch, mocker
+) -> None:
+    mcp, client, _evaluate, _approval = proxied
+    audit = mocker.patch.object(policy_evaluator, "_log_policy_decision_async")
+    client.call_tool.return_value = _upstream_error()
+    _install_policy(
+        monkeypatch, _config(_rule(id="no-ibans", on=["tool.result"], types=["iban"]))
+    )
+    result = await mcp.call_tool("save_note", {"note": "clean"})
+    assert result.is_error and "no-ibans" in result.content[0].text
+    assert "3704" not in repr(result)
+    assert audit.call_args.kwargs["extra_details"]["target"] == "tool.result"
+    # The copy in the activity row and in the audit reason goes too.
+    assert "3704" not in repr(mcp._persist_tool_call_activity.call_args)
+
+
+@pytest.mark.asyncio
+async def test_error_result_is_redacted_and_stays_an_error(
+    proxied, monkeypatch, mocker
+) -> None:
+    mcp, client, _evaluate, _approval = proxied
+    mocker.patch.object(policy_evaluator, "_log_policy_decision_async")
+    client.call_tool.return_value = _upstream_error()
+    _install_policy(
+        monkeypatch,
+        _config(
+            _rule(
+                id="hide",
+                on=["tool.result"],
+                types=["iban"],
+                action="redact",
+                redact_upstream=True,
+            )
+        ),
+    )
+    result = await mcp.call_tool("save_note", {"note": "clean"})
+    assert result.is_error
+    assert result.content[0].text == "account [REDACTED:iban] exists"
+    assert result.structured_content["error"]["code"] == "duplicate"
+    assert "3704" not in repr(result)
+    assert "3704" not in repr(mcp._persist_tool_call_activity.call_args)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("approved", [True, False])
+async def test_error_result_waits_for_approval(
+    proxied, monkeypatch, mocker, approved: bool
+) -> None:
+    mcp, client, _evaluate, approval = proxied
+    mocker.patch.object(policy_evaluator, "_log_policy_decision_async")
+    client.call_tool.return_value = _upstream_error()
+    _install_policy(
+        monkeypatch,
+        _config(_rule(id="ask", on=["tool.result"], action="require_approval")),
+    )
+    targets: list[Any] = []
+
+    async def decide(**kwargs: Any) -> tuple[bool, str | None]:
+        target = kwargs.get("arguments", {}).get("target")
+        targets.append(target)
+        return (True, None) if approved or target is None else (False, "declined")
+
+    approval.side_effect = decide
+    result = await mcp.call_tool("save_note", {"note": "x"})
+    assert targets.count("tool.result") == 1
+    assert result.is_error
+    assert (IBAN in result.content[0].text) is approved
+
+
+@pytest.mark.asyncio
+async def test_raised_tool_error_follows_the_rules(
+    proxied, monkeypatch, mocker
+) -> None:
+    """A tool that raises shows the agent its message, so the message counts."""
+    from fastmcp.exceptions import ToolError
+
+    mcp, client, _evaluate, _approval = proxied
+    mocker.patch.object(policy_evaluator, "_log_policy_decision_async")
+    mocker.patch(
+        "preloop.services.dynamic_fastmcp.FastMCP.call_tool",
+        new=AsyncMock(side_effect=ToolError(f"account {IBAN} exists")),
+    )
+    _install_policy(
+        monkeypatch, _config(_rule(id="no-ibans", on=["tool.result"], types=["iban"]))
+    )
+    result = await mcp.call_tool("save_note", {"note": "clean"})
+    assert result.is_error and "no-ibans" in result.content[0].text
+    assert "3704" not in repr(mcp._persist_tool_call_activity.call_args)
+
+    # A message that no rule matches is raised as before.
+    _install_policy(
+        monkeypatch, _config(_rule(on=["tool.result"], types=["credit_card"]))
+    )
+    with pytest.raises(ToolError, match="exists"):
+        await mcp.call_tool("save_note", {"note": "clean"})
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_by_preloop_is_not_a_tool_result(
+    proxied, monkeypatch, mocker
+) -> None:
+    """Nobody is asked to release the sentence that says a call was declined."""
+    mcp, client, _evaluate, approval = proxied
+    mocker.patch.object(policy_evaluator, "_log_policy_decision_async")
+    _install_policy(
+        monkeypatch,
+        _config(_rule(id="ask", on=["tool.result"], action="require_approval")),
+    )
+    approval.side_effect = None
+    approval.return_value = (False, f"Declined: {IBAN} is not ours")
+    result = await mcp.call_tool("save_note", {"note": "x"})
+    assert result.is_error and "Declined" in result.content[0].text
+    assert approval.await_count == 1
+    client.call_tool.assert_not_called()
