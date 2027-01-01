@@ -750,3 +750,67 @@ def test_large_literal_boundaries_preserve_writes(literal: str) -> None:
     result = code_binding(source, PROFILE)
     assert result["writes"] and not result["read_only"]
     assert [r["method"] for r in result["requests"]] == ["GET", "PUT"]
+
+
+@pytest.mark.parametrize("client", ["client.request({path:'/a',", "fetch('/a',{"])
+@pytest.mark.parametrize("helper", [False, True])
+@pytest.mark.parametrize(
+    "option",
+    [
+        "headers:value",
+        "headers:{'X-HTTP-Method-Override':value}",
+        "headers:{'x-http-method':'DELETE'}",
+        "headers:{'X-Method-OVERRIDE':'POST'}",
+        "headers:{'x-HTTP-method-Override':'PUT'}",
+        "headers:[['X-HTTP-Method','PATCH']]",
+        "headers:{label:value}",
+        "headers:{query:{id:value}}",
+        "body:value",
+        "body:{query:{id:value}}",
+        "foo:value",
+        "foo:{body:{id:value}}",
+    ],
+)
+def test_untrusted_read_options_are_incomplete(
+    client: str, helper: bool, option: str
+) -> None:
+    """Check each option in its request context, even inside a helper."""
+    from preloop.services.code_call_inspection import code_binding
+
+    source = client + "method:'GET'," + option + "})"
+    if helper:
+        source = f"const run=value=>{source}; run(input)"
+    result = code_binding(source, PROFILE)
+    assert not result["complete"] and result["writes"] and not result["read_only"], (
+        result
+    )
+
+
+@pytest.mark.parametrize("client", ["client.request({path:'/a',", "fetch('/a',{"])
+@pytest.mark.parametrize(
+    "options",
+    [
+        "method:'GET',query:input",
+        "method:'GET',query:{filter:{id:input}}",
+        "method:'POST',body:input",
+        "method:'POST',body:{variables:{id:input}}",
+    ],
+)
+def test_external_values_in_query_or_write_body(client: str, options: str) -> None:
+    """Allow opaque data only where the request permits it."""
+    from preloop.services.code_call_inspection import code_binding
+
+    result = code_binding(client + options + "})", PROFILE)
+    assert result["complete"] and result["read_only"] == ("GET" in options), result
+
+
+def test_recheck_shared_option_for_each_use() -> None:
+    """An object checked as query data has no special privileges as headers."""
+    from preloop.services.code_call_inspection import code_binding
+
+    result = code_binding(
+        "const fields={item:input}; fetch('/a',{query:fields});"
+        "fetch('/b',{headers:fields})",
+        PROFILE,
+    )
+    assert result["writes"] and not result["complete"]

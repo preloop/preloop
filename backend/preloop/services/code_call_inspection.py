@@ -143,6 +143,9 @@ DATA_METHODS = {
     "toReversed",
 }
 READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+METHOD_OVERRIDE_HEADERS = frozenset(
+    {"x-http-method-override", "x-http-method", "x-method-override"}
+)
 VERB_MEMBERS = frozenset(
     {"get", "head", "options", "post", "put", "delete", "patch", "trace", "connect"}
 )
@@ -601,19 +604,49 @@ class Inspection:
             raise UnreadableError("Unknown property value")
         return value
 
-    def request_options(self, value: Any) -> None:
-        """Protect the entire literal tree, including aliased headers and query."""
+    def check_headers(self, headers: Any) -> None:
+        """Check names in both a header record and a list of name/value pairs."""
+        if not isinstance(headers, Local):
+            self.uncertain("Unknown request headers")
+            return
+        for key, entry in headers.fields.items():
+            self.budget.step()
+            name: Any = key
+            if headers.array:
+                if not isinstance(entry, Local) or not entry.array:
+                    self.uncertain("Unknown header pair")
+                    return
+                name = entry.fields.get("0")
+            if not isinstance(name, str) or len(name) > MAX_PATH or UNKNOWN in name:
+                self.uncertain("Unknown header name")
+            elif name.strip().lower() in METHOD_OVERRIDE_HEADERS:
+                self.uncertain("HTTP method override")
+
+    def request_options(
+        self, value: Any, *, method: str | None = None, allow_external: bool = False
+    ) -> None:
+        """Check every use. The same object may be a query and later be headers."""
+        self.budget.step()
+        if value is EXTERNAL and not allow_external:
+            self.uncertain("Unknown request option")
         if value is PROJECTION:
             raise UnreadableError("Indirect request options")
         if isinstance(value, Form):
             value.submitted = True
-        if isinstance(value, Local) and not value.options:
-            self.budget.step()
+        if isinstance(value, Local):
             if value.modified or value.aliased:
                 raise UnreadableError("Modified or aliased request options")
             value.options = True
-            for child in value.fields.values():
-                self.request_options(child)
+            for key, child in value.fields.items():
+                # Only a top-level option confers permission on its descendants.
+                allowed = allow_external
+                if method is not None:
+                    if key == "headers":
+                        self.check_headers(child)
+                    allowed = key == "query" or (
+                        key == "body" and bool(method) and method not in READ_METHODS
+                    )
+                self.request_options(child, allow_external=allowed)
 
     @staticmethod
     def property_name(prop: Any) -> str:
@@ -826,6 +859,7 @@ class Inspection:
             self.uncertain("Response callback uses the client")
         path: Any = None
         method: Any = None
+        option_trees: list[Any] = []
         if (
             callee.type == "Identifier"
             and callee.name == "fetch"
@@ -833,7 +867,7 @@ class Inspection:
         ):
             options = args[1] if len(args) == 2 else Local({})
             if len(args) in (1, 2) and isinstance(options, Local) and not options.array:
-                self.request_options(options)
+                option_trees = [options]
                 path = args[0]
                 method = options.fields.get(
                     "method", "GET" if isinstance(path, str) else None
@@ -852,15 +886,14 @@ class Inspection:
                 and isinstance(args[0], Local)
                 and not args[0].array
             ):
-                self.request_options(args[0])
+                option_trees = args
                 fields = args[0].fields
                 method = fields.get("method", self.profile.request_default)
                 keys = [k for k in self.profile.path_keys if k in fields]
                 if len(keys) == 1:
                     path = fields[keys[0]]
             elif self.profile.verbs and prop in VERB_MEMBERS and args:
-                for arg in args[1:]:
-                    self.request_options(arg)
+                option_trees = args[1:]
                 method, path = prop.upper(), args[0]
             else:
                 self.uncertain("Unknown client call")
@@ -878,6 +911,8 @@ class Inspection:
         )
         if not method:
             self.uncertain("Unknown HTTP method")
+        for tree in option_trees:
+            self.request_options(tree, method=method)
         path = self.string(path)
         # Exclude query strings and fragments from the approval and audit.
         if len(path) > MAX_PATH or any(not c.isprintable() for c in path):

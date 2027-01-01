@@ -154,6 +154,10 @@ determine a method or path. It also checks calls inside `FormData.append`
 and `new Blob(...)` when building an upload. A PUT upload and a
 `POST /graphql` both count as writes, even for a GraphQL query document.
 
+An external value can supply query data or part of the body of a known
+write. An unknown header or a header that can override the HTTP method
+requires review, even when the code says GET.
+
 Keep request options in a separate, unchanged literal. Changing options
 through an alias, using a computed call, passing results to an unknown
 function or shadowing a built-in requires review. The inspector also holds
