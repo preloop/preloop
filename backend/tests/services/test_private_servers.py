@@ -9,7 +9,13 @@ from sqlalchemy.orm import Session
 
 from tests.models.crud.test_runner_share import _user
 from preloop.models import models
-from preloop.models.crud import crud_mcp_server, tool_inventory
+from preloop.models.crud import (
+    crud_account,
+    crud_mcp_server,
+    rule_panels,
+    tool_inventory,
+    tool_registry,
+)
 from preloop.services.runner_mcp import can_use
 
 
@@ -489,3 +495,38 @@ def test_preview_only_for_owner(db_session: Session, test_user: models.User) -> 
         assert [row.server_name for row in rows] == (
             ["Personal"] if viewer == subject else []
         )
+
+
+def test_registry_counts_hide_private_routes(
+    db_session: Session, test_user: models.User
+) -> None:
+    """Totals must not reveal what the same person cannot list."""
+    db = db_session
+    other = _user(db, test_user.account_id, "Jane Doe")
+    private = crud_mcp_server.create(
+        db,
+        obj_in=dict(
+            name="Reports",
+            url="https://example.com/mcp",
+            account_id=test_user.account_id,
+            owner_user_id=test_user.id,
+            only_me=True,
+        ),
+    )
+    for server_id, label in ((private.id, None), (None, "billing")):
+        tool_registry.get_or_create_seen(
+            db,
+            account_id=test_user.account_id,
+            source="mcp",
+            server_label=label,
+            server_id=server_id,
+            agent_id=None,
+            tool_name="lookup",
+        )
+    account = crud_account.get(db, id=test_user.account_id)
+    assert account
+    for viewer, seen in ((test_user, 2), (other, 1), (None, 1)):
+        counts = rule_panels.directory(
+            db, account, "registry", viewer=viewer, count=True
+        )
+        assert counts == {"matched": seen, "total": seen, "pending": seen}

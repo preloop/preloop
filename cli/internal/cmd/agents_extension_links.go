@@ -14,8 +14,8 @@ package cmd
 //
 // An entry that is itself a link (a skill directory or command file linked in
 // from a kit such as ~/kit) may point anywhere in the scanned root, the home or
-// the project, except into a hidden top-level directory; inside the agent's
-// own directory only its skills, commands and agents directories. It is read there, read-only, and listed with its origin. An
+// the project, except into hidden directories outside the named
+// extension trees below. It is read there and listed with its origin. An
 // entry link that leads anywhere else is listed without content (hash status
 // unreadable); only that extension is incomplete.
 
@@ -183,38 +183,49 @@ func (r *extensionRoot) readLinked(path string) []byte {
 	return r.read(path)
 }
 
-// resolveEntryLink resolves an extension entry that is itself a link: a skill
-// directory or a command file linked in from a kit checkout. Such a target may
-// lie anywhere in the scanned root (the home or the project), except in a
-// hidden top-level directory other than the agent's own, such as ~/.ssh. Links
-// inside the target are then followed only within the target itself. It
-// returns the symlink-free root-relative path, or a refusal reason.
-func (r *extensionRoot) resolveEntryLink(path, base string) (string, string) {
-	if resolved, _, reason := extensionRealPath(r.root, path, base); reason == "" {
-		return resolved, ""
+// sharedSkillOrigin names installer and agent skill trees, never arbitrary
+// hidden folders. Only the fixed name goes on the wire, never the path.
+func sharedSkillOrigin(path string) string {
+	parts := splitRootPath(path)
+	if len(parts) < 3 || parts[1] != "skills" {
+		return ""
 	}
+	switch parts[0] {
+	case ".agents", ".agent", ".claude", ".codex", ".cursor":
+		return parts[0]
+	}
+	return ""
+}
+
+// resolveEntryLink checks the final target, including intermediate symlinks.
+// Only skill entries can cross into another agent's named skill tree.
+func (r *extensionRoot) resolveEntryLink(path, base string) (string, string) {
 	resolved, _, reason := extensionRealPath(r.root, path, ".")
 	if reason != "" {
 		return "", reason
 	}
 	parts := splitRootPath(resolved)
-	first := parts[0]
-	if resolved == "" || first == "." || (strings.HasPrefix(first, ".") && first != splitRootPath(base)[0]) {
+	if resolved == "" || resolved == "." {
 		return "", linkOutsideRoot
 	}
-	// Inside the agent's own directory only its extension directories may be
-	// linked: the rest holds credentials (.credentials.json, auth.json) and
-	// settings.
-	if strings.HasPrefix(first, ".") {
-		if len(parts) < 3 {
-			return "", linkOutsideRoot
-		}
-		claudeSharedSkill := base == filepath.Join(".claude", "skills") && parts[1] == "shared"
-		if !extensionLinkSubtrees[parts[1]] && !claudeSharedSkill {
+	for _, part := range parts[1:] {
+		if strings.HasPrefix(part, ".") {
 			return "", linkOutsideRoot
 		}
 	}
-	return resolved, ""
+	if !strings.HasPrefix(parts[0], ".") {
+		return resolved, ""
+	}
+	if filepath.Base(base) == "skills" && sharedSkillOrigin(resolved) != "" {
+		return resolved, ""
+	}
+	if len(parts) >= 3 && parts[0] == splitRootPath(base)[0] {
+		claudeSharedSkill := base == filepath.Join(".claude", "skills") && parts[1] == "shared"
+		if extensionLinkSubtrees[parts[1]] || claudeSharedSkill {
+			return resolved, ""
+		}
+	}
+	return "", linkOutsideRoot
 }
 
 // extensionLinkSubtrees are the directories of an agent's own hidden

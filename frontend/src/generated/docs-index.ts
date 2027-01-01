@@ -1587,6 +1587,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
     section: 'Sessions, search and audit',
     url: 'https://docs.preloop.ai/guide/agent-discovery-reporting/',
     headings: [
+      'Check the skills on your computer',
       'Reporting during onboarding',
       'Turn off collection for the account',
       'Turning it on for discovery',
@@ -1610,7 +1611,6 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Read full content locally',
       'Content hashes',
       'Pinned approvals',
-      'Extension content',
     ],
     excerpt:
       'preloop agents discover scans the local machine for known agent tools (Claude Code, Cursor, Codex CLI and the rest). By default the scan stays on the machine: it only reads GET /api/v1/agents to mark which agents are…',

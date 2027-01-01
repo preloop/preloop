@@ -1,8 +1,10 @@
 import { pressConsoleLink } from '../console-transition';
 import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
-import { customElement, property } from 'lit/decorators.js';
+import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
-import type { InboxRow } from '../console-inbox-item';
+import { fetchWithAuth } from '../api';
+import { REST_API_PREFIX } from '../api-path';
+import { INBOX_CHANGED_EVENT, type InboxRow } from '../console-inbox-item';
 import './short-hash';
 import { isHash } from './short-hash';
 import consoleStyles from '../styles/console-styles.css?inline';
@@ -60,6 +62,26 @@ export function extensionDetailHref(row: InboxRow): string {
   return extensionPath(e) + (e.review_id ? '?' + reviewQuery(e) : '');
 }
 
+interface InventoryItem {
+  name: string;
+  extension_kind: string;
+  extension_id: string;
+  review_id: string;
+  content_hash?: string;
+  devices: number;
+  versions: string[];
+  sources: string[];
+  ready: boolean;
+  blocked: boolean;
+  check: { risk?: string };
+  text: { state: string };
+}
+
+interface Preview {
+  token: string;
+  items: InventoryItem[];
+}
+
 @customElement('inbox-discovery')
 export class InboxDiscovery extends LitElement {
   @property({ attribute: false }) row?: InboxRow;
@@ -72,6 +94,14 @@ export class InboxDiscovery extends LitElement {
         display: block;
         min-width: 0;
         overflow-wrap: anywhere;
+      }
+      .inventory {
+        max-height: 45vh;
+        overflow: auto;
+        padding-inline-start: var(--sl-spacing-large);
+      }
+      .inventory li {
+        padding: var(--sl-spacing-x-small) 0;
       }
       .meta {
         margin: 0;
@@ -280,10 +310,129 @@ export class InboxDiscovery extends LitElement {
     return html`New, first seen${when}`;
   }
 
+  @state() private preview?: Preview;
+  @state() private busy = false;
+  @state() private feedback = '';
+  @state() private saved = false;
+
+  protected willUpdate(changed: Map<PropertyKey, unknown>): void {
+    if (changed.has('row')) {
+      this.preview = undefined;
+      this.feedback = '';
+      this.saved = false;
+      this.busy = false;
+    }
+  }
+
+  private async inventoryRequest(row: InboxRow, token?: string): Promise<void> {
+    if (this.busy || !row.eligible || !row.evidence.review_id) return;
+    this.busy = true;
+    this.feedback = '';
+    try {
+      const url =
+        REST_API_PREFIX +
+        '/console/inbox/inventory/' +
+        encodeURIComponent(String(row.evidence.review_id));
+      const response = await fetchWithAuth(
+        url,
+        token
+          ? {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ token }),
+            }
+          : {}
+      );
+      if (!response.ok) throw new Error();
+      const result = await response.json();
+      if (this.row !== row || !this.isConnected) return;
+      if (!token) this.preview = result;
+      else {
+        this.saved = true;
+        this.feedback = 'Approved ' + result.approved + ' items.';
+        this.preview = undefined;
+        window.dispatchEvent(new CustomEvent(INBOX_CHANGED_EVENT));
+      }
+    } catch {
+      if (this.row === row) {
+        this.preview = undefined;
+        this.feedback =
+          'Could not confirm the inventory. Review the current list again.';
+      }
+    } finally {
+      if (this.row === row) this.busy = false;
+    }
+  }
+
+  private inventory(row: InboxRow): unknown {
+    if (this.compact)
+      return html`<a href="/console/inbox?kind=discoveries"
+        >Review inventory</a
+      >`;
+    const preview = this.preview;
+    const ready = preview?.items.filter((item) => item.ready).length ?? 0;
+    const held = preview?.items.filter((item) => item.blocked).length ?? 0;
+    return html`
+      <p class="meta">${row.detail}</p>
+      ${this.feedback ? html`<p role="status">${this.feedback}</p>` : nothing}
+      ${
+        !this.saved && row.eligible
+          ? html`<sl-button
+              size="small"
+              ?disabled=${this.busy}
+              @click=${() => (preview ? (this.preview = undefined) : void this.inventoryRequest(row))}
+              >${preview ? 'Close list' : 'Review inventory'}</sl-button
+            >`
+          : nothing
+      }
+      ${
+        preview
+          ? html`
+              <p>
+                ${held ? `Your rule blocks calls to ${held} of these items until approved.` : 'Nothing is blocked by this review.'}
+                Approval covers only the versions listed here, across the
+                account.
+              </p>
+              <ol class="inventory" tabindex="0" aria-label="Reported versions">
+                ${preview.items.map((item) => {
+                  const target = extensionReviewHref({
+                    ...row,
+                    evidence: { ...item, agent_kind: row.evidence.agent_kind },
+                  });
+                  return html`<li>
+                    <a href=${target}>${visibleText(item.name)}</a> ·
+                    ${nounOf(item.extension_kind)} ·
+                    ${item.versions.join(', ') || 'Version not reported'}
+                    ${item.content_hash ? html`<short-hash label="content" .value=${item.content_hash}></short-hash>` : nothing}
+                    ${item.blocked ? ' · Blocked' : ''}
+                    ${item.check.risk ? ' · Risk ' + item.check.risk : ''}
+                    ${item.extension_kind !== 'agent' && item.text.state !== 'full' ? ' · Full text unavailable' : ''}
+                    ${item.ready ? '' : ' · Review separately'}
+                  </li>`;
+                })}
+              </ol>
+              ${ready < preview.items.length ? html`<p>Items without a single verifiable version stay open for individual review.</p>` : nothing}
+              ${
+                ready
+                  ? html`<sl-button
+                      variant="primary"
+                      ?loading=${this.busy}
+                      @click=${() => void this.inventoryRequest(row, preview.token)}
+                      >${ready === preview.items.length ? 'Approve all ' : 'Approve '}${ready}</sl-button
+                    >`
+                  : nothing
+              }
+            `
+          : nothing
+      }
+    `;
+  }
+
   render(): unknown {
     const e = this.evidence,
       row = this.row;
     if (!row || !e) return nothing;
+    if (e.extension_kind === 'inventory') return this.inventory(row);
     const canReview =
       mayDecideExtensions() && row.eligible && row.state === 'waiting';
     if (e.extension_kind === 'device') {

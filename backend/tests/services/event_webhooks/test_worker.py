@@ -1,5 +1,8 @@
 """Delivery worker: signing on the wire, outcome classification, write-back."""
 
+from collections.abc import Callable
+from sqlalchemy.orm import Session
+from preloop.models import models
 import json
 import time
 import uuid
@@ -532,3 +535,18 @@ async def test_run_once_checks_target_before_opening_socket(
     row = db_session.get(WebhookDelivery, delivery_id)
     assert row.status == DELIVERY_PENDING
     assert "Webhook target blocked: loopback" in row.last_error
+
+
+def test_suspended_delivery_waits_for_reactivation(
+    db_session: "Session", account: "models.Account", make_endpoint: "Callable"
+) -> None:
+    """Leave pending deliveries unclaimed until the account returns."""
+    make_endpoint()
+    delivery = _enqueue(db_session, account)
+    account.is_active = False
+    db_session.flush()
+    assert not worker.claim_batch(db_session)
+    assert delivery.claimed_at is None
+    account.is_active = True
+    db_session.flush()
+    assert len(worker.claim_batch(db_session)) == 1

@@ -277,15 +277,20 @@ async def _can_poll_approval(
                     and request.managed_agent_id
                     and context.get("mcp_execution") == "poll"
                 ):
+                    from preloop.services.approval_wake import secret_url
                     from preloop.services.mcp_approval_session import asking_session
 
+                    sent = {"request_id": str(request.id)}
+                    # The hook reported the call with the URL that dispatch removed.
+                    if url := secret_url.get():
+                        sent["wake_url"] = url
                     found = await asking_session(
                         db,
                         account_id=caller.account_id,
                         managed_agent_id=request.managed_agent_id,
                         ctx=ctx,
                         tool_name="get_approval_status",
-                        arguments={"request_id": str(request.id)},
+                        arguments=sent,
                     )
                     if found == request.runtime_session_id:
                         continue

@@ -12,6 +12,7 @@ from sqlalchemy.orm import Query, Session, SessionTransaction, attributes
 
 from preloop.models import models
 
+from .account import active_account
 from .base import CRUDBase
 from .upstream_connections import clear_keys
 
@@ -301,6 +302,14 @@ class CRUDApiKey(CRUDBase[ApiKey]):
             db.flush()
         return db_obj, token_value
 
+    def get_for_runtime(self, db: Session, *, key_id: str) -> ApiKey | None:
+        """Resolve an already-minted runtime key only for a live account."""
+        return db.scalar(
+            select(ApiKey)
+            .where(ApiKey.id == key_id, active_account(ApiKey.account_id))
+            .execution_options(populate_existing=True)
+        )
+
     def get_by_key(
         self,
         db: Session,
@@ -318,7 +327,9 @@ class CRUDApiKey(CRUDBase[ApiKey]):
         key_prefix = self.build_key_prefix(key)
 
         query = db.query(ApiKey).filter(
-            ApiKey.key_prefix == key_prefix, ApiKey.key_hash == key_hash
+            active_account(ApiKey.account_id),
+            ApiKey.key_prefix == key_prefix,
+            ApiKey.key_hash == key_hash,
         )
         if account_id:
             query = query.filter(ApiKey.account_id == account_id)

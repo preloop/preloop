@@ -662,7 +662,21 @@ class CRUDBilling:
         new_generation: bool = False,
     ) -> str | None:
         """Queue a mutation generation or CAS-clear only the processed generation."""
-        account = self.lock_account(db, account_id)
+        return self._seat_sync(
+            self.lock_account(db, account_id),
+            pending,
+            expected_generation,
+            new_generation,
+        )
+
+    @staticmethod
+    def _seat_sync(
+        account: models.Account,
+        pending: bool,
+        expected_generation: str | None = None,
+        new_generation: bool = False,
+    ) -> str | None:
+        """Update the already locked account without refreshing pending writes."""
         generation = account.billing_seat_sync_generation
         if pending:
             if (
@@ -824,7 +838,7 @@ class CRUDBilling:
         db.query(models.User).filter(models.User.account_id == account_id).update(
             {"is_active": False}
         )
-        self.set_seat_sync_pending(db, account_id, True, new_generation=True)
+        self._seat_sync(account, True, new_generation=True)
         db.commit()
 
     def mark_seat_sync_attempt(self, db: Session, account_id: str) -> None:

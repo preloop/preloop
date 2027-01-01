@@ -12,6 +12,7 @@ from preloop.models.crud.member_display import named_users
 from preloop.models import models
 from preloop.models.models.flow_runner import INVENTORY_ONLY_SOURCE
 
+from .account import active_account
 from .base import CRUDBase
 
 FlowRunner = models.FlowRunner
@@ -473,10 +474,35 @@ class CRUDFlowRunner(CRUDBase[FlowRunner]):
             db.add(assignment)
         db.commit()
 
+    def get(
+        self,
+        db: Session,
+        id: Any,
+        *,
+        account_id: str | None = None,
+        for_connection: bool = False,
+    ) -> FlowRunner | None:
+        """Recheck the runner and account on admission and each socket frame."""
+        if not for_connection:
+            return super().get(db, id, account_id=account_id)
+        query = db.query(FlowRunner).filter(
+            FlowRunner.id == id, active_account(FlowRunner.account_id)
+        )
+        if account_id is not None:
+            query = query.filter(FlowRunner.account_id == account_id)
+        return query.populate_existing().first()
+
     def get_by_token_hash(
         self, db: Session, *, token_hash: str
     ) -> Optional[FlowRunner]:
-        return db.query(FlowRunner).filter(FlowRunner.token_hash == token_hash).first()
+        return (
+            db.query(FlowRunner)
+            .filter(
+                FlowRunner.token_hash == token_hash,
+                active_account(FlowRunner.account_id),
+            )
+            .first()
+        )
 
     def list_for_account(
         self,
@@ -533,6 +559,8 @@ class CRUDFlowRunner(CRUDBase[FlowRunner]):
         pool = (pool or "").strip()
         query = db.query(FlowRunner).filter(
             _runner_visibility_clause(db, account_id),
+            active_account(FlowRunner.account_id),
+            active_account(account_id),
             # Inventory-only runners (#2866) are never offered work.
             FlowRunner.enrollment_source != INVENTORY_ONLY_SOURCE,
             # Retired runners take no new leases (work_39).

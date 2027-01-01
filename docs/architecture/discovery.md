@@ -353,15 +353,29 @@ Review reads only metadata. Under the discovery writer lock, a save checks the
 decision revision and observed evidence, then records the chosen hashes, pin
 changes and replay receipt in one transaction.
 
+The first inventory for a computer and agent sets a receipt time in
+`discovery_start`, even when the list is empty. The unruled Inbox and pending
+deliveries use the same test for later additions and changes. For older
+installations the first receipt on that computer and agent provides the
+starting point, including rows later marked absent. This creates no decision.
+
 An opt-in discovery rule routes new identities, changed content and reported
 releases to Inbox. The rule revision, backlog selection, reviews and Inbox
 notices commit together. Both runtime evaluators share the predicate for
 supported refusals. Assigning a repair leaves the gap open until fresh evidence
 matches the device, policy revision and expected settings.
 
+The Inbox groups first-scan reviews by computer and agent before counting or
+paging. Individual review records still control refusals. A reviewer opens
+the list and confirms its digest. Under the discovery writer lock the server
+rechecks the route, current evidence and decisions before pinning versions.
+A reported hash without uploaded files is marked as lacking text. Withheld
+or unverified uploads, mixed hashes and missing versions require a separate
+decision.
+
 The Inbox lists what waits newest first by the date of the change
 (`discovered_extension.content_changed_at`, written when a reported hash
-differs from the stored one). Changes from before that column existed have no
+differs or a release changes without a hash). Changes from before that column existed have no
 recorded date. They sort by the last decision, and the console says "after"
 that date. Items of one marketplace, plugin or publisher, or with the same
 content, are served next to each other at the place of the newest one, so a
@@ -382,8 +396,8 @@ seconds, so Undo means that nothing was sent.
 
 ### Risk check of extension text
 
-A model can read the stored text of what waits and say what it found. It
-advises; no code path from a check to a decision exists. `extension_risk_check`
+A model can check stored text from the inventory or the Inbox. A check
+never changes a decision. `extension_risk_check`
 holds one row per account, kind, hash, approved hash and check version, so the
 same comparison is never paid for twice. The rows are also the queue: a worker
 claims one with `SKIP LOCKED`, at most two of one account run at a time, and a
@@ -414,6 +428,12 @@ text for a hash drops its result, and deleting the text deletes it.
   group actions leave it out too; a group of such rows can only be denied. The counts of the
   overview add up to the waiting items: agent types and items with several open
   versions are `no_version`.
+- **Inventory.** The preview reads present versions independently of review
+  state, groups copies by kind and hash and prices the distinct readable
+  versions without decrypting them. A manual request carries the exact version
+  keys and a digest of the estimate. The server checks them again before
+  queueing. The worker verifies the confirmed destination against the models
+  the requester can still use. Removing or redirecting it stops the check.
 - **Consent and cost.** Nothing is sent until a person starts it. The first
   press names the model, the number of items and the estimate, and can turn on
   checks of new changes (`Account.meta_data["extension_risk"]`, permission

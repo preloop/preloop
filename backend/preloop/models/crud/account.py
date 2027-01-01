@@ -13,6 +13,15 @@ from ..models.account import Account
 from .base import CRUDBase
 
 
+def active_account(account_id: Any) -> Any:
+    """Check current account state in the same statement that admits work."""
+    return (
+        select(Account.id)
+        .where(Account.id == account_id, Account.is_active.is_(True))
+        .exists()
+    )
+
+
 class CRUDAccount(CRUDBase[Account]):
     """CRUD operations for Account model."""
 

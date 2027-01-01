@@ -122,3 +122,23 @@ class DiscoveredExtension(Base):
     last_observation_id: Mapped[UUID | None] = mapped_column(
         ForeignKey("discovery_observation.id", ondelete="SET NULL"), index=True
     )
+
+
+class DiscoveryStart(Base):
+    """First inventory per machine and agent, including empty reports."""
+
+    __tablename__ = "discovery_start"
+    __table_args__ = (
+        UniqueConstraint(
+            "account_id",
+            "workstation_fingerprint",
+            "agent_kind",
+            name="uq_discovery_start",
+        ),
+    )
+    account_id: Mapped[UUID] = mapped_column(
+        ForeignKey("account.id", ondelete="CASCADE")
+    )
+    workstation_fingerprint: Mapped[str] = mapped_column(String(128))
+    agent_kind: Mapped[str] = mapped_column(String(64))
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

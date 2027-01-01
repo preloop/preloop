@@ -3622,7 +3622,7 @@ class FlowTriggerService:
         """
         from preloop.models.crud import crud_event
 
-        flow = crud_flow.get(self.db, id=str(flow_id))
+        flow = crud_flow.get(self.db, id=str(flow_id), active_only=True)
         if not flow or flow.trigger_event_source != "schedule":
             logger.warning(
                 f"Scheduled tick for flow {flow_id} ignored - flow missing or "
@@ -3994,7 +3994,7 @@ class FlowTriggerService:
         # Get the flow
         flow_id_str = str(flow_id)
         # Use CRUD layer without account filtering for test mode
-        flow = crud_flow.get(self.db, id=flow_id_str)
+        flow = crud_flow.get(self.db, id=flow_id_str, active_only=True)
 
         if not flow:
             raise ValueError(f"Flow {flow_id} not found")
@@ -4468,7 +4468,7 @@ class FlowTriggerService:
                 f"got {len(matrix)}"
             )
 
-        flow = crud_flow.get(self.db, id=str(flow_id))
+        flow = crud_flow.get(self.db, id=str(flow_id), active_only=True)
         if not flow:
             raise ValueError(f"Flow {flow_id} not found")
         if getattr(flow, "agent_type", None) == "mcp_code":

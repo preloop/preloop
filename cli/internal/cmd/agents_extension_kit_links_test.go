@@ -104,7 +104,7 @@ func TestSkillLinkedOutsideTheHomeIsListedButNotRead(t *testing.T) {
 	if err := writeExtensionTables(&out, groups, codes); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"skill review-plan links to " + outside + ", outside the home and project: not read"} {
+	for _, want := range []string{"skill review-plan links to " + outside + ", not read: outside the allowed extension locations"} {
 		if !strings.Contains(out.String(), want) {
 			t.Fatalf("listing misses %q:\n%s", want, out.String())
 		}
@@ -170,5 +170,79 @@ func TestSkillLinkedToTheAgentDirectoryIsNotRead(t *testing.T) {
 				t.Fatalf("a link to the agent's own directory was read: %+v", skill)
 			}
 		})
+	}
+}
+
+func TestSharedSkillRoots(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks need privileges on Windows")
+	}
+	for _, dir := range []string{".agents", ".agent", ".cursor", ".codex", ".claude"} {
+		t.Run(dir, func(t *testing.T) {
+			home := t.TempDir()
+			for _, root := range []string{home, filepath.Join(home, "app")} {
+				target := filepath.Join(dir, "skills", "original")
+				writeInventoryFixture(t, root, filepath.Join(target, "SKILL.md"), linkedSkillBody)
+				base := filepath.Join(root, ".claude", "skills")
+				if err := os.MkdirAll(base, 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(filepath.Join("..", "..", target), filepath.Join(base, "linked")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			scan := newExtensionScan(home, "claude-code", "salt", true)
+			scan.localDisplay = true
+			exts, _ := scan.collect(false, filepath.Join(home, "app"))
+			seen := map[string]string{}
+			for _, ext := range exts {
+				if ext.ID != "linked" {
+					continue
+				}
+				if ext.HashStatus != contentHashOK || ext.ContentHash == "" || ext.Local.LinkOrigin == "" || ext.Details.SkillOrigin != dir {
+					t.Fatalf("shared skill missing hash or origin: %+v", ext)
+				}
+				seen[ext.Scope] = ext.ContentHash
+			}
+			if len(seen) != 2 || seen["user"] != seen["project"] {
+				t.Fatal(seen)
+			}
+		})
+	}
+}
+
+func TestSharedSkillBoundary(t *testing.T) {
+	for _, path := range []string{".aws/skills/example", ".config/skills/example", ".other/skills/example", ".agents/skills", ".agents/skills-old/example", ".agents/skills/.hidden/example", "kit/.hidden/example"} {
+		t.Run(path, func(t *testing.T) {
+			home := kitLinkedHome(t, path)
+			exts, _ := collectDisplayExtensions(home, "claude-code", "salt", true)
+			if ext := findExtension(t, exts, "skill", "review-plan"); ext.HashStatus != contentHashUnreadable || ext.ContentHash != "" {
+				t.Fatal(ext)
+			}
+		})
+	}
+}
+
+func TestSharedSkillStoredOncePerAgentAndCaptured(t *testing.T) {
+	home := kitLinkedHome(t, ".agents/skills/review-plan")
+	if err := os.MkdirAll(filepath.Join(home, ".codex", "skills"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../../.agents/skills/review-plan", filepath.Join(home, ".codex", "skills", "review-plan")); err != nil {
+		t.Fatal(err)
+	}
+	var digest string
+	for _, agent := range []string{"claude-code", "codex-cli"} {
+		extensions, _ := collectInventoryExtensions(home, agent, "salt", true)
+		skill := findExtension(t, extensions, "skill", "review-plan")
+		if len(extensions) != 1 || skill.ContentHash == "" || (digest != "" && digest != skill.ContentHash) {
+			t.Fatalf("%s: %+v", agent, extensions)
+		}
+		digest = skill.ContentHash
+	}
+	capture := newContentCapture(home, []contentPair{{Kind: "skill", ContentHash: digest}}, nil)
+	collectExtensionsWith(capture, home, "claude-code", "salt", true, false)
+	if file := fileByPath(capture.items[contentPair{Kind: "skill", ContentHash: digest}])["SKILL.md"]; file.Text == nil || *file.Text != linkedSkillBody {
+		t.Fatal("shared skill text missing")
 	}
 }

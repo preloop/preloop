@@ -27,12 +27,15 @@ from preloop.models.crud import (
     crud_audit_log,
     crud_extension_risk_check,
 )
+from preloop.models.crud.extension_risk_check import Target
 from preloop.models.db.session import get_db_session
 from preloop.plugins.account_hooks import AuthorizationContext, authorize
 from preloop.schemas.discovered_extension import HASH_PATTERN
 from preloop.schemas.extension_content import ContentKind
 from preloop.schemas.extension_risk import (
     RiskCounts,
+    RiskInventory,
+    RiskInventoryRequest,
     RiskFinding,
     RiskModelOption,
     RiskOverview,
@@ -108,6 +111,33 @@ def read_risk_overview(
     return result
 
 
+@router.post("/agents/extension-risk/inventory", response_model=RiskInventory)
+@require_permission(READ_PERMISSION)
+def preview_inventory_risk(
+    payload: RiskInventoryRequest,
+    response: Response,
+    account: Annotated[models.Account, Depends(get_account_for_user)],
+    current_user: models.User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+    budget_enforcer: Any = Depends(get_budget_enforcer),
+) -> RiskInventory:
+    """Preview present text and model prices. Only resume already confirmed jobs."""
+    ensure_permission_in_oss(db, current_user, READ_PERMISSION)
+    response.headers["Cache-Control"] = "no-store"
+    selection = (
+        None
+        if payload.selection is None
+        else {
+            (item.agent_kind, item.extension_kind, item.extension_id)
+            for item in payload.selection
+        }
+    )
+    plan = jobs.inventory_plan(db, account, current_user, selection=selection)
+    if any(entry.check.status in ("waiting", "running") for entry in plan.entries):
+        jobs.start(account.id, budget_enforcer)
+    return plan
+
+
 @router.post(
     "/agents/extension-risk/checks",
     response_model=RiskOverview,
@@ -125,7 +155,7 @@ def start_risk_checks(
     db: Session = Depends(get_db_session),
     budget_enforcer: Any = Depends(get_budget_enforcer),
 ) -> RiskOverview:
-    """Check waiting items that have text and no result.
+    """Check confirmed inventory versions or waiting Inbox items.
 
     The calls run as this person, under the account's budgets. An item that
     has a result is never checked again.
@@ -138,7 +168,38 @@ def start_risk_checks(
     if payload.auto_check and not _may_turn_on(db, current_user):
         raise HTTPException(403, "Automatic checks need the policy permission")
     account = crud_account.lock_for_update(db, account_id=account.id)
-    model = jobs.resolve_model(db, account).model
+    only = (
+        None
+        if payload.items is None
+        else [
+            (item.extension_kind, item.content_hash, item.baseline_hash or "")
+            for item in payload.items
+        ]
+    )
+    if payload.inventory:
+        if not only or payload.auto_check or not payload.confirmation:
+            raise HTTPException(422, "Confirm specific inventory versions and a model.")
+        plan = jobs.inventory_plan(db, account, current_user, only=set(only))
+        choice = next(
+            (option for option in plan.models if option.id == payload.model_id), None
+        )
+        if (
+            plan.problem
+            or choice is None
+            or choice.confirmation != payload.confirmation
+            or len(plan.items) != len(only)
+        ):
+            raise HTTPException(409, "The estimate changed. Review it again.")
+        model = next(
+            (
+                m
+                for m in jobs.manual_models(db, current_user)
+                if m.id == payload.model_id
+            ),
+            None,
+        )
+    else:
+        model = jobs.resolve_model(db, account).model
     if model is None or model.id != payload.model_id:
         raise HTTPException(
             409,
@@ -147,17 +208,17 @@ def start_risk_checks(
                 "message": "The model changed. Read the estimate again.",
             },
         )
-    queued = jobs.request_checks(
-        db,
-        account,
-        current_user,
-        only=None
-        if payload.items is None
-        else [
-            (item.extension_kind, item.content_hash, item.baseline_hash or "")
-            for item in payload.items
-        ],
-    )
+    if payload.inventory and only:
+        queued = crud_extension_risk_check.enqueue(
+            db,
+            account_id=account.id,
+            targets=[Target(key, "") for key in only],
+            user_id=current_user.id,
+            retry_failed=True,
+            destination=jobs.destination(model),
+        )
+    else:
+        queued = jobs.request_checks(db, account, current_user, only=only, model=model)
     turned_on = payload.auto_check and not jobs.resolve(account.meta_data).auto_check
     if turned_on:
         crud_account.save_metadata(

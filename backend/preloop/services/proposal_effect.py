@@ -454,9 +454,15 @@ def tool_effect(live: PolicyDocument, patch: PolicyDocument) -> Json:
         (w.name for w in live.approval_workflows or [] if w.is_default), None
     )
     for tool in patch.tools or []:
-        before, old, old_approval = tool_outcome(
-            prior.get((tool.source, tool.name)), live.defaults, default_route
-        )
+        previous = prior.get((tool.source, tool.name))
+        # An absent override inherits the default. A one-time MCP approval
+        # depends on discovery state that the policy document cannot show.
+        if previous is None and (
+            tool.source in ("builtin", "agent")
+            or not (live.defaults and live.defaults.require_approval_for_new_tools)
+        ):
+            previous = ToolDefinition(name=tool.name, source=tool.source)
+        before, old, old_approval = tool_outcome(previous, live.defaults, default_route)
         decision, new, approval = tool_outcome(tool, live.defaults, default_route)
         actions.add(decision)
         if approval:

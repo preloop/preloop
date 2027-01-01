@@ -27,10 +27,21 @@ FALLBACK = "Use a timer and get_approval_status with the same request_id."
 
 
 def owns(caller: Any, row: models.ApprovalRequest) -> bool:
-    """Require the original principal in addition to the poll authorization."""
+    """Require the original principal in addition to the poll authorization.
+
+    The durable key of an agent names no session. The poll authorization has
+    then already matched the harness metadata to the asking session.
+    """
     if str(row.execution_id) != str(getattr(caller, "flow_execution_id", None)):
         return False
+    proven = bool(
+        row.managed_agent_id
+        and row.execution_id is None
+        and getattr(caller, "runtime_session_id", None) is None
+    )
     for name in ("managed_agent_id", "runtime_session_id"):
+        if name == "runtime_session_id" and proven:
+            continue
         if str(getattr(caller, name, None)) != str(getattr(row, name)):
             return False
     if row.api_key_id:

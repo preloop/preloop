@@ -114,6 +114,8 @@ def validate_detail_text(value: str) -> str:
 
 
 SCHEMA5_DETAIL_FIELDS = (
+    "skill_origin",
+    "read_problem",
     "marketplace",
     "homepage_host",
     "repository_host",
@@ -133,6 +135,10 @@ class ExtensionDetails(BaseModel):
     """Bounded descriptive metadata; bodies and command strings are forbidden."""
 
     model_config = ConfigDict(extra="forbid")
+    skill_origin: Literal[
+        "", ".agent", ".agents", ".claude", ".cursor", ".codex", "claude_shared", "kit"
+    ] = ""
+    read_problem: Literal["", "dangling", "outside_root", "other_device", "loop"] = ""
     name: DetailText = ""
     description: DetailText = ""
     description_withheld: bool = False

@@ -7,7 +7,7 @@ from uuid import UUID
 
 from sqlalchemy import String, and_, case, cast, func, literal, or_, select, tuple_
 from sqlalchemy.dialects.postgresql import JSONPATH
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from preloop.models import models
 from preloop.schemas.discovery_evidence import DiscoveryEvidence
@@ -57,6 +57,35 @@ def identity_preloop_managed() -> Any:
 SAMPLE_LIMIT = 20
 
 
+def after_inventory() -> Any:
+    """Identify later installations and changes, even for pre-upgrade reports.
+
+    A removed installation is still evidence of an earlier scan. The marker
+    also covers empty scans, which leave no installation behind.
+    """
+    d, start = models.DiscoveredExtension, models.DiscoveryStart
+    earlier = aliased(d)
+    return or_(
+        d.content_changed_at > d.first_seen_at,
+        select(start.id)
+        .where(
+            start.account_id == d.account_id,
+            start.workstation_fingerprint == d.workstation_fingerprint,
+            start.agent_kind == d.agent_kind,
+            start.received_at < d.first_seen_at,
+        )
+        .exists(),
+        select(earlier.id)
+        .where(
+            earlier.account_id == d.account_id,
+            earlier.workstation_fingerprint == d.workstation_fingerprint,
+            earlier.agent_kind == d.agent_kind,
+            earlier.first_seen_at < d.first_seen_at,
+        )
+        .exists(),
+    )
+
+
 class CRUDDiscoveredExtension:
     """Persist bounded reports and expose joined inventory for console and plugins."""
 
@@ -86,6 +115,7 @@ class CRUDDiscoveredExtension:
         for app in evidence.applications:
             if app.extensions is not None:
                 contexts[(app.profile_ref or "current", app.agent_kind)].append(app)
+        initial: dict[str, bool] = {}
         for (profile_ref, agent_kind), apps in contexts.items():
             rows = list(
                 db.scalars(
@@ -100,10 +130,12 @@ class CRUDDiscoveredExtension:
             # Stored source windows, not client-controlled receipt times, determine
             # whether this report is newer than the current context snapshot.
             observation = models.DiscoveryObservation
-            latest = db.scalar(
-                select(func.max(observation.ended_at)).where(
+            previous = db.execute(
+                select(observation.ended_at, observation.received_at)
+                .where(
                     observation.account_id == account_id,
                     observation.workstation_fingerprint == workstation_fingerprint,
+                    observation.id != observation_id,
                     observation.evidence.contains(
                         {
                             "applications": [
@@ -118,7 +150,10 @@ class CRUDDiscoveredExtension:
                         }
                     ),
                 )
-            )
+                .order_by(observation.ended_at.desc(), observation.received_at.desc())
+                .limit(1)
+            ).first()
+            latest = previous.ended_at if previous else None
             if (
                 latest is not None
                 and (
@@ -129,6 +164,37 @@ class CRUDDiscoveredExtension:
                 > evidence.ended_at
             ):
                 continue
+            if agent_kind not in initial:
+                start = models.DiscoveryStart
+                marker = db.scalar(
+                    select(start.id).where(
+                        start.account_id == account_id,
+                        start.workstation_fingerprint == workstation_fingerprint,
+                        start.agent_kind == agent_kind,
+                    )
+                )
+                initial[agent_kind] = False
+                if marker is None:
+                    prior = db.scalar(
+                        select(model.first_seen_at)
+                        .where(
+                            model.account_id == account_id,
+                            model.workstation_fingerprint == workstation_fingerprint,
+                            model.agent_kind == agent_kind,
+                        )
+                        .order_by(model.first_seen_at)
+                        .limit(1)
+                    )
+                    initial[agent_kind] = prior is None and latest is None
+                    db.add(
+                        start(
+                            account_id=account_id,
+                            workstation_fingerprint=workstation_fingerprint,
+                            agent_kind=agent_kind,
+                            received_at=prior
+                            or (previous.received_at if previous else received),
+                        )
+                    )
             existing = {
                 (
                     row.extension_kind,
@@ -149,18 +215,24 @@ class CRUDDiscoveredExtension:
                     )
                     seen.add(key)
                     row = existing.get(key)
-                    if legacy and (
-                        row is None or row.content_hash != extension.content_hash
-                    ):
+                    changed = (
+                        row is None
+                        or row.content_hash != extension.content_hash
+                        or (
+                            not extension.content_hash
+                            and row.version != extension.version
+                        )
+                    )
+                    if legacy and not initial[agent_kind] and changed:
                         # A second device seeing the same version is not a new review.
                         known = select(model.id).where(
                             model.account_id == account_id,
                             model.agent_kind == agent_kind,
                         )
-                        if not db.scalar(known.limit(1)):
-                            publish(
-                                db, account_id, f"agent:{agent_kind}", "agent_review"
-                            )
+                        phase = extension.content_hash or "unknown"
+                        if not extension.content_hash and extension.version:
+                            known = known.where(model.version == extension.version)
+                            phase = f"version:{extension.version}"
                         if not db.scalar(
                             known.where(
                                 model.extension_kind == extension.kind,
@@ -173,7 +245,7 @@ class CRUDDiscoveredExtension:
                                 account_id,
                                 f"discovery:{agent_kind}:{extension.kind}:{extension.id}",
                                 "review",
-                                phase=extension.content_hash or "unknown",
+                                phase=phase,
                             )
                     if row is None:
                         row = model(
@@ -190,7 +262,7 @@ class CRUDDiscoveredExtension:
                         )
                         db.add(row)
                         existing[key] = row
-                    elif row.content_hash != extension.content_hash:
+                    elif changed:
                         row.content_changed_at = received
                     for field in (
                         "version",
@@ -746,6 +818,7 @@ class CRUDDiscoveredExtension:
         person_id: UUID | None = None,
         approval_mode: str | None = None,
         verdict: str | None = None,
+        inbox_only: bool = False,
     ) -> tuple[list[dict[str, Any]], str | None]:
         """Return presence, raw approvals and content-pinned effective state.
 
@@ -764,6 +837,12 @@ class CRUDDiscoveredExtension:
         model, approval = models.DiscoveredExtension, models.ExtensionApproval
         approval_state = func.coalesce(approval.approval_state, "unknown")
         filters = [model.account_id == account_id, model.present == present]
+        if inbox_only:
+            # An explicit pin that no longer matches is actionable even when
+            # this is the first time we have seen this machine.
+            filters.append(
+                or_(after_inventory(), approval.approval_state == "approved")
+            )
         for column, value in (
             (model.workstation_fingerprint, fingerprint),
             (model.agent_kind, agent_kind),

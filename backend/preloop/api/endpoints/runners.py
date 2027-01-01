@@ -1279,7 +1279,7 @@ def _org_runner_offboarding(db: Session, runner: FlowRunner) -> bool:
 
 
 def _authenticate_runner(db: Session, runner_id: UUID, token: str) -> FlowRunner:
-    row = crud_flow_runner.get(db, id=runner_id)
+    row = crud_flow_runner.get(db, id=runner_id, for_connection=True)
     if not row or not hmac.compare_digest(
         str(row.token_hash or ""), hash_runner_token(token)
     ):
@@ -1649,7 +1649,7 @@ def _check_runner_connection(
     Returns:
         The current runner row, or None and why the session ends.
     """
-    runner = crud_flow_runner.get(db, id=runner_id)
+    runner = crud_flow_runner.get(db, id=runner_id, for_connection=True)
     if not runner:
         return None, "gone"
     if authenticated_hash is not None and not hmac.compare_digest(
