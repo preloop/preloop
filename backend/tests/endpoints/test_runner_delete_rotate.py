@@ -21,11 +21,13 @@ from preloop.models.crud import (
     crud_api_key,
     crud_flow,
     crud_flow_execution,
+    crud_user,
 )
 from preloop.models.crud.flow_runner import crud_flow_runner
 from preloop.models.db.session import get_db_session as get_db
 from preloop.models.schemas.flow import FlowCreate
 from preloop.models.schemas.flow_execution import FlowExecutionCreate
+from tests.permission_helpers import grant_permission
 
 
 pytestmark = pytest.mark.usefixtures("shared_runner_session")
@@ -390,3 +392,134 @@ def test_delete_and_rotate_need_the_same_permission_as_the_other_runner_writes(
     assert seen["delete_runner"] == seen["register_runner"]
     assert seen["rotate_runner_token"] == seen["register_runner"]
     assert seen["get_runner"] == "view_flows"
+
+
+@pytest.fixture
+def role_checks(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Members hold only granted permissions, as with the roles plugin."""
+    monkeypatch.setattr(
+        "preloop.utils.permissions.members_have_full_access", lambda: False
+    )
+
+
+def _member(db: Session, owner: models.User, *permissions: str) -> models.User:
+    """Another active member of the owner's account."""
+    name = f"member-{uuid4().hex[:8]}"
+    user = crud_user.create(
+        db,
+        obj_in={
+            "account_id": owner.account_id,
+            "username": name,
+            "email": f"{name}@example.test",
+            "is_active": True,
+            "email_verified": True,
+            "hashed_password": "unused",
+            "user_source": "local",
+        },
+    )
+    for permission in ("execute_flows", *permissions):
+        grant_permission(db, user, permission)
+    return user
+
+
+def _resume(client: TestClient, runner_id: str) -> Any:
+    return client.post(
+        "/api/v1/runners/register", json={"name": "other", "runner_id": runner_id}
+    )
+
+
+def _rotate(client: TestClient, runner_id: str) -> Any:
+    return client.post(f"/api/v1/runners/{runner_id}/token")
+
+
+def _audited(db: Session, runner_id: str) -> list[models.AuditLog]:
+    return (
+        db.query(models.AuditLog)
+        .filter(
+            models.AuditLog.resource_id == runner_id,
+            models.AuditLog.action.in_(["runner_resumed", "runner_token_rotated"]),
+        )
+        .all()
+    )
+
+
+@pytest.mark.parametrize("request_token", [_resume, _rotate])
+def test_another_member_cannot_get_the_runners_token(
+    db_session: Session, test_user: models.User, role_checks: None, request_token: Any
+) -> None:
+    """The machine keeps its token and its name."""
+    runner_id, token = _register(_client(db_session, test_user))
+    member = _member(db_session, test_user)
+
+    response = request_token(_client(db_session, member), runner_id)
+
+    assert response.status_code == 403
+    row = crud_flow_runner.get(
+        db_session, id=runner_id, account_id=str(test_user.account_id)
+    )
+    assert row.token_hash == runners.hash_runner_token(token)
+    assert row.name == "build-host"
+    assert _audited(db_session, runner_id) == []
+
+
+@pytest.mark.parametrize("request_token", [_resume, _rotate])
+def test_an_administrator_can_get_the_runners_token_and_it_is_audited(
+    db_session: Session, test_user: models.User, role_checks: None, request_token: Any
+) -> None:
+    """The audit entry names who received it and whose runner it is."""
+    runner_id, _ = _register(_client(db_session, test_user))
+    admin = _member(db_session, test_user, "manage_account")
+
+    response = request_token(_client(db_session, admin), runner_id)
+
+    assert response.status_code == 200, response.text
+    [entry] = _audited(db_session, runner_id)
+    assert entry.user_id == admin.id
+    assert entry.details["owner_user_id"] == str(test_user.id)
+
+
+@pytest.mark.parametrize("request_token", [_resume, _rotate])
+def test_a_runner_without_an_owner_keeps_working(
+    db_session: Session, test_user: models.User, role_checks: None, request_token: Any
+) -> None:
+    """Its owner left the account, so the endpoint's permission decides."""
+    runner_id, _ = _register(_client(db_session, test_user))
+    row = crud_flow_runner.get(
+        db_session, id=runner_id, account_id=str(test_user.account_id)
+    )
+    row.registered_by_user_id = None
+    db_session.flush()
+    member = _member(db_session, test_user)
+
+    response = request_token(_client(db_session, member), runner_id)
+
+    assert response.status_code == 200, response.text
+    assert len(_audited(db_session, runner_id)) == 1
+
+
+def test_a_member_still_resumes_and_rotates_their_own_runner(
+    db_session: Session, test_user: models.User, role_checks: None
+) -> None:
+    """A released runner that restarts under the same sign-in resumes."""
+    member = _member(db_session, test_user)
+    client = _client(db_session, member)
+    runner_id, _ = _register(client)
+
+    resumed = _resume(client, runner_id)
+
+    assert resumed.status_code == 200, resumed.text
+    assert resumed.json()["id"] == runner_id
+    assert _audited(db_session, runner_id) == []
+    assert _rotate(client, runner_id).status_code == 200
+
+
+def test_deleting_another_members_runner_stays_allowed(
+    db_session: Session, test_user: models.User, role_checks: None
+) -> None:
+    """Deleting hands out nothing and keeps its permission."""
+    runner_id, _ = _register(_client(db_session, test_user))
+    member = _member(db_session, test_user)
+
+    response = _client(db_session, member).delete(f"/api/v1/runners/{runner_id}")
+
+    assert response.status_code == 200

@@ -48231,7 +48231,12 @@ paths:
       tags:
       - Runners
       summary: Register Runner
-      description: Register a new runner or resume an existing one for this account.
+      description: 'Register a new runner or resume an existing one for this account.
+
+
+        Resuming returns a new token, so it needs the runner''s owner or an account
+
+        administrator.'
       operationId: register_runner_api_v1_runners_register_post
       requestBody:
         content:
@@ -48692,6 +48697,9 @@ paths:
       - Runners
       summary: Rotate Runner Token
       description: 'Mint a new runner token; the previous one is rejected immediately.
+
+
+        Needs the runner''s owner or an account administrator.
 
 
         The new token is in this response and nowhere else. A socket
