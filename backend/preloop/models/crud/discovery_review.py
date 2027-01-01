@@ -21,9 +21,13 @@ from sqlalchemy.orm import Session
 from preloop.models import models
 from preloop.models.crud import discovery_facts, discovery_rule
 from preloop.models.crud import extension_risk_check as checks
-from preloop.models.crud.discovered_extension import after_inventory
+from preloop.models.crud.discovered_extension import after_inventory, needs_decision_sql
 from preloop.models.crud.expected_device import crud_expected_device
-from preloop.models.crud.extension_approval import effective_state
+from preloop.models.crud.extension_approval import (
+    approval_join,
+    effective_state,
+    effective_state_sql,
+)
 from preloop.schemas.discovery_rule import DiscoveryRuleDraft
 
 Subject = tuple[str, str, str]
@@ -804,18 +808,26 @@ def notice_facts(
     ]
     if keys:
         d = models.DiscoveredExtension
-        for device in db.scalars(
-            select(d.workstation_fingerprint)
+        live = set()
+        for device, agent, kind, name in db.execute(
+            select(
+                d.workstation_fingerprint,
+                d.agent_kind,
+                d.extension_kind,
+                d.extension_id,
+            )
+            .outerjoin(models.ExtensionApproval, approval_join())
             .where(
                 d.account_id == account,
                 d.present,
                 tuple_(d.agent_kind, d.extension_kind, d.extension_id).in_(keys),
-                after_inventory(),
+                needs_decision_sql(account, effective_state_sql(), inbox_only=True),
             )
             .distinct()
         ):
             devices.add(device)
-        kinds.extend(key[1] for key in keys)
+            live.add((agent, kind, name))
+        kinds.extend(key[1] for key in live)
     names = [computer_name(db, account, device) for device in sorted(devices)[:3]]
     if len(devices) > 3:
         names.append(f"{len(devices) - 3} other computers")

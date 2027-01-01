@@ -237,7 +237,7 @@ export class ExtensionDefinition extends LitElement {
         <div class="line">
           <div>${definition(r, false)}</div>
           <span class="verdict"
-            >${!r.approval ? html`<sl-badge variant="warning" pill>Review</sl-badge>` : nothing}</span
+            >${!r.approval && r.needs_decision !== false ? html`<sl-badge variant="warning" pill>Review</sl-badge>` : nothing}</span
           >
         </div>
         <div class="line">

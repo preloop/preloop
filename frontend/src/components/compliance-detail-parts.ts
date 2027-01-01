@@ -37,12 +37,14 @@ export function stateChip(state: string | null | undefined): TemplateResult {
     return html`<sl-badge class="chip" variant="danger" pill
       >Not allowed</sl-badge
     >`;
+  if (state !== 'content_changed' && state !== 'content_unverified')
+    return html`<sl-badge class="chip" variant="neutral" pill
+      >Unreviewed</sl-badge
+    >`;
   const label =
     state === 'content_changed'
       ? 'Changed since approval'
-      : state === 'content_unverified'
-        ? 'Content could not be checked'
-        : 'Needs a decision';
+      : 'Content could not be checked';
   return html`<sl-badge class="chip" variant="warning" pill
     >${label}</sl-badge
   >`;

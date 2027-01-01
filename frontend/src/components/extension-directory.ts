@@ -352,9 +352,7 @@ export class ExtensionDirectory extends AgentCollection<Row> {
       s = this.fleet;
     // The same height as a notice, so the list below stays where it is.
     if (!n && !s?.failed && !s?.missing)
-      return html`<div class="notice quiet">
-        No extension waits for a decision.
-      </div>`;
+      return html`<div class="notice quiet">No decisions pending.</div>`;
     return html`<aside class="notice">
       <sl-icon name="exclamation-triangle"></sl-icon
       ><span
@@ -437,6 +435,11 @@ export class ExtensionDirectory extends AgentCollection<Row> {
       this.panel = '';
     }
   }
+  private toggleSelection(): void {
+    this.selecting = !this.selecting;
+    this.selected = new Map();
+    this.excluded = 0;
+  }
   private more(): unknown {
     return html`<sl-dropdown hoist placement="bottom-end">
       <sl-button slot="trigger" size="small" caret>More</sl-button>
@@ -444,9 +447,7 @@ export class ExtensionDirectory extends AgentCollection<Row> {
         @sl-select=${(e: CustomEvent) => {
           const v = e.detail.item.value;
           if (v === 'select') {
-            this.selecting = !this.selecting;
-            this.selected = new Map();
-            this.excluded = 0;
+            this.toggleSelection();
           } else if (v === 'decisions')
             this.change(
               'view',
@@ -790,12 +791,20 @@ export class ExtensionDirectory extends AgentCollection<Row> {
       >
         <div class="actions" slot="main-column">
           ${this.more()}
-          <sl-button
-            size="small"
-            variant="primary"
-            href=${inventory + '?state=waiting'}
-            >Review discoveries</sl-button
-          >
+          ${
+            this.waiting
+              ? html`<sl-button
+                  size="small"
+                  variant="primary"
+                  href=${inventory + '?state=waiting'}
+                  >Review discoveries</sl-button
+                >`
+              : this.waiting === 0 && !empty && this.can('manage_agents')
+                ? html`<sl-button size="small" @click=${this.toggleSelection}
+                    >${this.selecting ? 'Cancel selection' : 'Select to review'}</sl-button
+                  >`
+                : nothing
+          }
         </div>
       </view-header>
       ${this.strip()}

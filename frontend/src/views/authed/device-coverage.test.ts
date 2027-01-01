@@ -229,7 +229,7 @@ describe('Devices coverage (new console)', () => {
       stripParts({ missing: 1, missing_device: fp(4), definitions: 2 })?.review
     ).to.equal('/console/devices/' + fp(4) + '?tab=evidence');
     expect(stripParts({ definitions: 2 })?.review).to.equal(
-      '/console/settings/compliance?tab=needs-decision'
+      '/console/agents/extensions?state=waiting_on_devices'
     );
     // A hostname is never turned into a device link.
     expect(

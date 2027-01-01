@@ -19,7 +19,11 @@ from preloop.schemas.extension_capabilities import extension_capabilities
 from preloop.utils.permissions import user_holds_permission
 
 from .agent_directory import _agent_scope, _page
-from .discovered_extension import EXTENSION_VERDICT_STATES, crud_discovered_extension
+from .discovered_extension import (
+    EXTENSION_VERDICT_STATES,
+    crud_discovered_extension,
+    needs_decision_sql,
+)
 from .extension_approval import (
     approval_join,
     effective_state_sql,
@@ -27,6 +31,9 @@ from .extension_approval import (
 )
 from .extension_receipt import runner_match, snapshot_match
 from .extension_review import _digest, matches
+
+
+WAITING_STATES = ("waiting", "waiting_on_devices", "waiting_reported")
 
 
 def _key(m: Any) -> tuple[Any, ...]:
@@ -88,6 +95,11 @@ def _inventory(
             func.min(d.first_seen_at).label("first_seen_at"),
             func.max(d.last_seen_at).label("last_seen_at"),
             func.bool_or(d.id_hashed).label("hidden"),
+            (
+                func.bool_or(needs_decision_sql(account, state))
+                if q.state in WAITING_STATES
+                else literal(False)
+            ).label("waiting"),
             (array_agg(aggregate_order_by(name, d.last_seen_at.desc(), d.id.desc())))[
                 1
             ].label("name"),
@@ -174,6 +186,7 @@ def _inventory(
             loads.c.first_load,
             loads.c.sessions,
             reported.label("evidence_only"),
+            rows.c.waiting,
             direct.c.observed.label("direct"),
             case(
                 (direct.c.observed.is_not(None), "direct"),
@@ -250,13 +263,22 @@ def _definitions(
                 ),
             )
         )
-    if q.state in ("waiting", "waiting_on_devices", "waiting_reported"):
+    if q.state in WAITING_STATES:
         if q.state != "waiting":
             only_reported = q.state == "waiting_reported"
             filters.append(c.evidence_only.is_(only_reported))
         filters.extend(
             [
-                c.effective_state.in_(EXTENSION_VERDICT_STATES["needs_decision"]),
+                # Report-only definitions have no installation or first scan.
+                or_(
+                    c.waiting,
+                    and_(
+                        c.evidence_only,
+                        c.effective_state.in_(
+                            EXTENSION_VERDICT_STATES["needs_decision"]
+                        ),
+                    ),
+                ),
                 c.decidable,
             ]
         )
@@ -381,6 +403,7 @@ def _definitions(
         return page
     telemetry = crud_extension_load_evidence.has_any(db, account_id=account)
     for row in page["items"]:
+        del row["waiting"]
         row["verification_reason"] = (
             "Missing content hash"
             if row["effective_state"] == "content_unverified"

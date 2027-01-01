@@ -690,11 +690,11 @@ ExtensionVerdict = Literal["needs_decision", "not_allowed", "approved"]
 
 
 class DeviceExtensionCounts(BaseModel):
-    """One device's present extensions, counted by Compliance verdict."""
+    """One device's present extensions, including actionable decisions."""
 
     fingerprint: str
     total: int
-    #: Undecided, changed since approval, or content that could not be checked.
+    #: Actionable items only. An unruled first scan can still reveal a stale pin.
     needs_decision: int
     not_allowed: int
     #: Content changed since approval; also counted in ``needs_decision``.

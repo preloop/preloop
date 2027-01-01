@@ -406,8 +406,8 @@ export type Verdict = 'needs_decision' | 'approved' | 'not_allowed';
 export const VERDICTS: { key: Verdict; label: string; empty: string }[] = [
   {
     key: 'needs_decision',
-    label: 'Needs a decision',
-    empty: 'Nothing is waiting for a decision.',
+    label: 'Unreviewed or unverified',
+    empty: 'No unreviewed, changed or unverified items.',
   },
   {
     key: 'not_allowed',

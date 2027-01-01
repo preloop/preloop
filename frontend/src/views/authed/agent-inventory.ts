@@ -187,7 +187,7 @@ export function connectionWords(
   return active ? 'Key only' : 'Not connected';
 }
 
-const decisions = '/console/settings/compliance?tab=needs-decision';
+const decisions = '/console/agents/extensions?state=waiting_on_devices';
 const connections = '/console/agents/connections';
 const typeReview = (kind: string): string =>
   '/console/agents?reviewType=' + encodeURIComponent(kind);

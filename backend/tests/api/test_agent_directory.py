@@ -117,7 +117,7 @@ def test_grouped_and_flat_union(
     keys = client.get("/api/v1/agents/connections?kind=key&state=expired").json()
     assert len(keys["items"]) == 1
     assert "key_hash" not in str(keys) and "key_prefix" not in str(keys)
-    assert client.get("/api/v1/agents/discovery-summary").json()["types"] == ["custom"]
+    assert client.get("/api/v1/agents/discovery-summary").json()["types"] == []
 
 
 def test_tools_only_setup(
