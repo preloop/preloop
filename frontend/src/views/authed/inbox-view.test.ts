@@ -3931,6 +3931,20 @@ describe('Inbox, the routed queue', () => {
     setConsoleSession(null);
   });
 
+  it('opens discovery notification links inside Classic', async () => {
+    const original = location.href;
+    setNewConsoleForTest(false);
+    history.replaceState(null, '', '/console/inbox?kind=discoveries');
+    try {
+      const legacy = await fixture<HTMLElement>(
+        html`<attention-view></attention-view>`
+      );
+      await waitUntil(() => legacy.shadowRoot!.querySelector('inbox-view'));
+    } finally {
+      history.replaceState(null, '', original);
+    }
+  });
+
   it('keeps the legacy page in the old frame and with classic=1', () => {
     setNewConsoleForTest(false);
     expect(unifiedInboxKnownOff('')).to.equal(true);

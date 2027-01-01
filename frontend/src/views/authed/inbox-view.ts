@@ -4091,6 +4091,13 @@ export class InboxView extends LitElement {
         >${label}</sl-button
       >`;
     if (row.kind === 'discoveries') {
+      if (e.extension_kind === 'inventory')
+        return html`<sl-button
+          size="small"
+          class="open-row"
+          @click=${() => void this.openRow(row)}
+          >View inventory</sl-button
+        >`;
       if (e.extension_kind === 'device')
         return /^[0-9a-f]{64}$/.test(String(e.fingerprint))
           ? link(

@@ -630,6 +630,7 @@ __all__ = [
     "DeliveryReportPolicySetting",
     "EntitlementEnforcementSetting",
     "DiscoveredExtension",
+    "DiscoveryStart",
     "ExtensionApproval",
     "ExtensionApprovalPin",
     "ExtensionDecisionEvent",
@@ -689,7 +690,7 @@ from .entitlement_enforcement import EntitlementEnforcementSetting
 from .managed_bundle import RegisteredBundleRevision, ControlExpectation
 from .mfa import UserMfaFactor, UserMfaRecoveryCode
 
-from .discovered_extension import DiscoveredExtension
+from .discovered_extension import DiscoveredExtension, DiscoveryStart
 from .extension_approval import ExtensionApproval
 from .extension_approval_pin import ExtensionApprovalPin
 from .extension_decision_event import ExtensionDecisionEvent

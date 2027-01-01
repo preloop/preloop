@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 from preloop.models import models
 from preloop.models.crud import discovery_facts, discovery_rule
 from preloop.models.crud import extension_risk_check as checks
+from preloop.models.crud.discovered_extension import after_inventory
 from preloop.models.crud.expected_device import crud_expected_device
 from preloop.models.crud.extension_approval import effective_state
 from preloop.schemas.discovery_rule import DiscoveryRuleDraft
@@ -42,8 +43,9 @@ def inventory(
         models.ExtensionApprovalPin,
     )
     found: dict[str, dict[str, Any]] = {}
+    first: dict[tuple[str, str], list[dict[str, Any]]] = {}
     query = (
-        select(d, a)
+        select(d, a, after_inventory())
         .outerjoin(
             a,
             (a.account_id == d.account_id)
@@ -99,7 +101,7 @@ def inventory(
             ),
             set(),
         ).add(prior.facts["identity"])
-    for row, decision in db.execute(query):
+    for row, decision, later in db.execute(query):
         state = effective_state(
             row,
             decision,
@@ -167,6 +169,10 @@ def inventory(
                 named_at=None,
             ),
         )
+        if not later and not item["machines"] and not decision:
+            first.setdefault((row.workstation_fingerprint, row.agent_kind), []).append(
+                item
+            )
         # The newest report names it, as in the inventory.
         if item["named_at"] is None or row.last_seen_at > item["named_at"]:
             details = row.details or {}
@@ -243,9 +249,17 @@ def inventory(
                     change="new",
                 ),
             )
+            machine = (candidate.workstation_fingerprint, candidate.agent_kind)
+            if machine in first and not item["machines"] and not policy:
+                first[machine].append(item)
             item["machines"].add(candidate.workstation_fingerprint)
             item["first_seen_at"] = min(item["first_seen_at"], candidate.first_seen_at)
             item["last_seen_at"] = max(item["last_seen_at"], candidate.last_seen_at)
+    for (device, agent), items in first.items():
+        if len(items) > 1:
+            for item in items:
+                item["inventory_device"] = device
+                item["inventory_key"] = discovery_rule.digest(device, agent)
     for key, item in found.items():
         item["identity"] = key
         item.pop("named_at", None)
@@ -362,7 +376,14 @@ def refresh(
                 pending.add(identity)
             close(row, "superseded" if rule.enabled else "withdrawn", actor)
         elif identity in current:
-            row.facts = current.pop(identity)
+            updated = current.pop(identity)
+            # Later heartbeats and a second machine must not move pending
+            # decisions between the groups a reviewer was shown.
+            for field in ("inventory_device", "inventory_key"):
+                updated.pop(field, None)
+                if field in row.facts:
+                    updated[field] = row.facts[field]
+            row.facts = updated
         elif row.state == "waiting":
             if actor and row.kind != "agent":
                 a = models.ExtensionApproval
@@ -470,6 +491,23 @@ def require_waiting(
     return row
 
 
+def computer_name(db: Session, account: UUID, device: str) -> str:
+    """Use a reported name, with a short local reference for unnamed computers."""
+    c = models.DiscoveredAgentCandidate
+    hostname = db.scalar(
+        select(c.hostname)
+        .where(
+            c.account_id == account,
+            c.workstation_fingerprint == device,
+            c.hostname.is_not(None),
+            c.hostname != "",
+        )
+        .order_by(c.last_seen_at.desc())
+        .limit(1)
+    )
+    return hostname or f"computer {device[:8]}"
+
+
 def inbox(
     db: Session,
     user: models.User,
@@ -539,8 +577,23 @@ def inbox(
     q = q.outerjoin(checks.Row, checks.on_facts(r.account_id, r.kind, r.facts))
     if clear:
         q = q.where(checks.clear_sql())
+    # Collapse before both counting and cursor pagination. A filtered search
+    # or risk check still shows the individual matching versions.
+    grouped = waiting and not (clear or search or review_id)
+    batch = func.coalesce(r.facts["inventory_key"].as_string(), cast(r.id, Text))
     if count:
-        return db.scalar(q.with_only_columns(func.count(r.id))) or 0
+        counted = func.distinct(batch) if grouped else r.id
+        return db.scalar(q.with_only_columns(func.count(counted))) or 0
+    sizes: dict[UUID, int] = {}
+    if grouped:
+        heads = q.with_only_columns(
+            r.id.label("id"),
+            func.count().over(partition_by=batch).label("size"),
+            func.row_number()
+            .over(partition_by=batch, order_by=(checks.rank_sql(), r.id))
+            .label("pos"),
+        ).subquery()
+        q = q.join(heads, heads.c.id == r.id).where(heads.c.pos == 1)
     prefix = "review:"
     priority = PRIORITY["discoveries"]
     ident = func.concat(prefix, cast(r.id, Text))
@@ -562,6 +615,7 @@ def inbox(
         )
         open_rows = q.with_only_columns(
             r.id.label("id"),
+            (heads.c.size if grouped else literal(1)).label("size"),
             ident.label("ident"),
             group.label("grouped"),
             since.label("since"),
@@ -586,7 +640,7 @@ def inbox(
             ":",
             c.ident,
         )
-        page = select(c.id, c.grouped, c.newest, c.since, c.members, c.rank)
+        page = select(c.id, c.size, c.grouped, c.newest, c.since, c.members, c.rank)
         if after:
             # The rank is added to the deadline slot of the key.
             passed = int(after[1]) - _epoch(FAR_FUTURE)
@@ -608,9 +662,11 @@ def inbox(
                     )
                 )
         page = page.order_by(c.rank, c.newest.desc(), place.collate("C")).limit(limit)
+        page_rows = db.execute(page).all()
+        sizes = {row.id: row.size for row in page_rows}
         placed = {
             row.id: (row.grouped, row.newest, row.since, row.members, row.rank)
-            for row in db.execute(page)
+            for row in page_rows
         }
         found = (
             {row.id: row for row in db.scalars(select(r).where(r.id.in_(list(placed))))}
@@ -633,6 +689,8 @@ def inbox(
             if k
             not in (
                 "identity",
+                "inventory_key",
+                "inventory_device",
                 "machines",
                 "declined_revision",
                 "pins",
@@ -676,6 +734,16 @@ def inbox(
         )
         if key and "group" in facts:
             facts["group"] = {**facts["group"], "key": key, "count": members}
+        if sizes.get(row.id, 0) > 1:
+            name = computer_name(db, user.account_id, row.facts["inventory_device"])
+            title = f"{agent_label(row.agent_kind)} on {name}"
+            detail = f"Review {sizes[row.id]} items found on the first scan"
+            facts = dict(
+                agent_kind=row.agent_kind,
+                extension_kind="inventory",
+                inventory_count=sizes[row.id],
+                computer=name,
+            )
         entries.append(
             InboxEntry(
                 id=prefix + str(row.id),
@@ -700,8 +768,55 @@ def inbox(
     extensions = [
         entry.evidence
         for entry in entries
-        if entry.evidence.get("extension_kind") not in (None, "agent", "device")
+        if entry.evidence.get("extension_kind")
+        not in (None, "agent", "device", "inventory")
     ]
     discovery_facts.add_text(db, user.account_id, extensions)
     checks.crud_extension_risk_check.add_checks(db, user.account_id, extensions)
     return entries
+
+
+def notice_facts(
+    db: Session, account: UUID, items: set[str]
+) -> tuple[list[str], list[str], int]:
+    """Describe only the live subjects covered by this delivery."""
+    kinds: list[str] = []
+    devices: set[str] = set()
+    routed = {UUID(item[7:]) for item in items if item.startswith("review:")}
+    held = 0
+    if routed:
+        blocked = {row.id for row in discovery_rule.refusals(db, account)}
+        for row in db.scalars(
+            select(Review).where(
+                Review.account_id == account,
+                Review.state == "waiting",
+                Review.id.in_(routed),
+            )
+        ):
+            kinds.append(row.kind)
+            held += int(row.id in blocked)
+            if device := row.facts.get("inventory_device"):
+                devices.add(device)
+            else:
+                devices.update(row.facts.get("machines", []))
+    keys = [
+        tuple(item.split(":", 3)[1:]) for item in items if item.startswith("discovery:")
+    ]
+    if keys:
+        d = models.DiscoveredExtension
+        for device in db.scalars(
+            select(d.workstation_fingerprint)
+            .where(
+                d.account_id == account,
+                d.present,
+                tuple_(d.agent_kind, d.extension_kind, d.extension_id).in_(keys),
+                after_inventory(),
+            )
+            .distinct()
+        ):
+            devices.add(device)
+        kinds.extend(key[1] for key in keys)
+    names = [computer_name(db, account, device) for device in sorted(devices)[:3]]
+    if len(devices) > 3:
+        names.append(f"{len(devices) - 3} other computers")
+    return kinds, names, held

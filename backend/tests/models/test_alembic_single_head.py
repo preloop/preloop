@@ -1079,6 +1079,7 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
         "20270322_rollup_cached",
         # An account switch and a concurrent index for the issue lookback.
         "20270322_velocity",
+        "discovery_start",
     ):
         assert script.get_revision(name).down_revision == parent
         parent = name

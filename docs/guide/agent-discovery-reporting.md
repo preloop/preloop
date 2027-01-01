@@ -11,6 +11,19 @@ the console under **Agents > Not yet governed**. A manual `agents discover`
 reports only when asked to. CLI onboarding includes the report by default.
 An installed resident runner reports on its own schedule.
 
+The first inventory for each agent on a computer records what is already
+installed. Without a discovery rule, you can see these items in **Agents**
+without getting an Inbox request or a notification. This includes the agent
+type itself. Preloop records no approval. Later additions and content changes
+appear in the Inbox. Reporting the same version on another computer does
+not create another request.
+
+If your discovery rule covers the first scan, open **Review inventory** in
+the Inbox to see the items together for that agent and computer. The list
+shows which calls the rule blocks. **Approve all** accepts the listed
+versions across the account. Items that cannot be pinned to a single
+version stay open for individual review.
+
 ## Reporting during onboarding
 
 During onboarding and OAuth sync, the CLI sends the provider account email and plan name when those labels are available with a local subscription login. An environment-only token carries no device labels.

@@ -122,6 +122,8 @@ def test_extension_scan_and_same_day_updates(local: SimpleNamespace) -> None:
             stagger_email=False,
             mobile_device_tokens=[{"platform": "ios", "token": "fake"}],
         )
+    before = inventory.NOW - timedelta(minutes=5)
+    inventory.store(f.db, f.account.id, inventory.report([], at=before), now=before)
     extensions = [
         inventory.extension(id=f"example-{i}", content_hash="sha256:" + "a" * 64)
         for i in range(111)
@@ -161,13 +163,18 @@ def test_extension_scan_and_same_day_updates(local: SimpleNamespace) -> None:
         "second",
     }
     for call in f.chat.await_args_list:
-        assert "111 extensions need review" in call.args[2]
+        assert "We found 111 plugins on computer aaaaaaaa" in call.args[2]
+        assert "Nothing is blocked" in call.args[2]
+        assert "[Review in Preloop]" in call.args[2]
         assert "/console/inbox?kind=discoveries" in call.args[2]
     Clock.now_utc += timedelta(days=1)
     drain(f)
     assert (f.mail.call_count, f.push.call_count, f.chat.await_count) == (4, 4, 4)
-    assert f.mail.call_args.args[1] == "40 extensions need review"
-    assert f.push.call_args.kwargs["title"] == "40 extensions need review"
+    assert "40 plugins" in f.mail.call_args.args[1]
+    assert "Nothing is blocked" in f.mail.call_args.args[2]
+    assert ">Review in Preloop</a>" in f.mail.call_args.kwargs["body_html"]
+    assert f.mail.call_args.args[1] == f.push.call_args.kwargs["title"]
+    assert "Nothing is blocked" in f.push.call_args.kwargs["body"]
     Clock.now_utc += timedelta(days=1)
     drain(f)
     assert f.mail.call_count == 4
@@ -277,6 +284,8 @@ def test_first_hour_open_inbox_without_events(
             owner_id=user.id,
         )
     )
+    earlier = inventory.NOW - timedelta(minutes=1)
+    inventory.store(db, user.account_id, inventory.report([], at=earlier), now=earlier)
     inventory.store(db, user.account_id, inventory.report())
     db.flush()
     access = replace(
@@ -407,3 +416,61 @@ def test_immediate_requests_bypass_open_categories(
     assert sorted(c.args[1] for c in f.mail.call_args_list) == sorted(
         inbox.SUMMARIES[kind].plural.format(count=2) for kind in grouped
     )
+
+
+def test_first_inventory_one_notice(local: SimpleNamespace) -> None:
+    """An agent type and its held extensions share a named destination."""
+    from preloop.models.crud import discovery_review
+    from tests.test_discovery_rules import save
+
+    f = local
+    f.connection.provider = "mattermost"
+    f.identity.approval_notifications = True
+    for permission in ("view_agents", "manage_agents"):
+        grant_permission(f.db, f.user, permission)
+    notification_preferences.create(
+        f.db,
+        f.user.id,
+        enable_mobile_push=True,
+        enable_email=True,
+        stagger_email=False,
+        mobile_device_tokens=[{"platform": "ios", "token": "fake"}],
+    )
+    save(f.db, f.user, mode="refuse")
+    inventory.store(
+        f.db,
+        f.account.id,
+        inventory.report(
+            [
+                inventory.extension(
+                    kind="skill", id=name, content_hash="sha256:" + "a" * 64
+                )
+                for name in ("one", "two")
+            ]
+        ),
+    )
+    f.db.add(
+        models.DiscoveredAgentCandidate(
+            account_id=f.account.id,
+            agent_kind="claude_code",
+            workstation_fingerprint="a" * 64,
+            config_path_hash="b" * 64,
+            first_seen_at=Clock.utcnow(),
+            last_seen_at=Clock.utcnow(),
+            agent_version="1.0",
+            hostname="example-laptop",
+        )
+    )
+    discovery_review.reported(f.db, f.account.id, "a" * 64)
+    f.db.commit()
+    route_all()
+    Clock.now_utc += timedelta(minutes=2)
+    drain(f)
+    assert (f.mail.call_count, f.push.call_count, f.chat.await_count) == (1, 1, 1)
+    title = f.mail.call_args.args[1]
+    assert "1 agent type, 2 skills on " in title
+    assert title == f.push.call_args.kwargs["title"]
+    assert "blocks calls" in f.push.call_args.kwargs["body"]
+    assert title in f.chat.await_args.args[2]
+    assert "[Review in Preloop](" in f.chat.await_args.args[2]
+    assert ">Review in Preloop</a>" in f.mail.call_args.kwargs["body_html"]

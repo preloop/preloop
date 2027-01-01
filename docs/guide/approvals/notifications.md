@@ -55,8 +55,10 @@ delivery sequence.
 
 Preloop collects new reviews, pricing gaps, assignments, overdue flow holds
 and undelivered answers for 30 seconds. Each person gets at most one
-summary per category and UTC day on each enabled channel. For example,
-**12 extensions need review** opens Discoveries in the Inbox. Later items
+summary per category and UTC day on each enabled channel. A discovery
+summary names the computer, lists the kinds of items found and explains
+whether the rule blocks calls. **Review in Preloop** opens the Inbox.
+Agent types and extensions share one message. Later items
 appear in the Inbox immediately and join the next day's summary if they
 still need attention. Opening the Inbox doesn't trigger a reminder.
 Approvals, questions (including worker questions), sign-ins and access or

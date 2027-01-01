@@ -122,7 +122,9 @@ edition extension.
 
 [Extension discovery](docs/architecture/discovery.md#extension-inventory-and-content)
 keeps bounded inventory metadata apart from authenticated load evidence, records
-reviews atomically and routes opt-in follow-up through Inbox. Collection and
+reviews atomically and routes opt-in follow-up through Inbox. Each computer
+and agent starts with a quiet inventory unless a rule asks for review.
+Collection and
 audited content reads are covered there, with
 [expected devices](docs/architecture/discovery.md#expected-device-inventory), the
 [content contract](docs/guide/agent-discovery-reporting.md#extension-content)
