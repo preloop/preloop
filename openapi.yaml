@@ -57255,6 +57255,55 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/cases/run/{execution_id}/trail:
+    get:
+      tags:
+      - work_cases
+      summary: Read Run Trail
+      description: "Read direct relationships and exact-attempt proof for either console.\n\
+        \nArgs:\n    execution_id: Selected run.\n    offset: Number of visible children\
+        \ already displayed.\n    current_user: Authenticated reader.\n    db: Database\
+        \ session.\n\nReturns:\n    First-page evidence and a page of visible children."
+      operationId: read_run_trail_api_v1_cases_run__execution_id__trail_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: execution_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Execution Id
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 2147483647
+          minimum: 0
+          default: 0
+          title: Offset
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunTrail'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/cases/run/{execution_id}:
     get:
       tags:
@@ -112454,6 +112503,21 @@ components:
           type: string
           format: date-time
           title: Called At
+        requested_at:
+          type: string
+          format: date-time
+          title: Requested At
+        resolved_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Resolved At
+        approvers:
+          items:
+            type: string
+          type: array
+          title: Approvers
         rule:
           type: string
           enum:
@@ -112533,6 +112597,7 @@ components:
       - approval_id
       - tool_name
       - called_at
+      - requested_at
       - status
       title: RunApprovalEvidence
       description: A recorded gate and its call, without private rule or decision
@@ -113295,6 +113360,46 @@ components:
       - review_action
       title: RunPublication
       description: A provider-confirmed review post.
+    RunTrail:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        links:
+          items:
+            $ref: '#/components/schemas/TrailLink'
+          type: array
+          title: Links
+        next_offset:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Next Offset
+        approvals:
+          items:
+            $ref: '#/components/schemas/RunApprovalEvidence'
+          type: array
+          title: Approvals
+        receipts:
+          items:
+            $ref: '#/components/schemas/TrailReceipt'
+          type: array
+          title: Receipts
+        receipts_shortened:
+          type: boolean
+          title: Receipts Shortened
+      type: object
+      required:
+      - id
+      - links
+      - next_offset
+      - approvals
+      - receipts
+      - receipts_shortened
+      title: RunTrail
+      description: Optional timeline evidence, independent of logs, cost and audit
+        history.
     RunnerAccess:
       properties:
         shared:
@@ -126807,6 +126912,81 @@ components:
       - status_code
       title: TrafficRequest
       description: One gateway request of Gateway traffic, without content.
+    TrailLink:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        direction:
+          type: string
+          enum:
+          - parent
+          - child
+          title: Direction
+        name:
+          type: string
+          title: Name
+        status:
+          type: string
+          title: Status
+        at:
+          type: string
+          format: date-time
+          title: At
+        reason:
+          type: string
+          enum:
+          - success
+          - failure
+          - agent
+          - retry
+          - resume
+          - linked
+          title: Reason
+      type: object
+      required:
+      - id
+      - direction
+      - name
+      - status
+      - at
+      - reason
+      title: TrailLink
+      description: One visible execution at the other end of a recorded edge.
+    TrailReceipt:
+      properties:
+        provider:
+          type: string
+          title: Provider
+        repository:
+          type: string
+          title: Repository
+        pull_request:
+          type: string
+          title: Pull Request
+        review_action:
+          type: string
+          title: Review Action
+        at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: At
+        id:
+          type: string
+          format: uuid
+          title: Id
+      type: object
+      required:
+      - provider
+      - repository
+      - pull_request
+      - review_action
+      - id
+      title: TrailReceipt
+      description: An accepted review of this exact attempt, independent of tool calls.
     TransferredSpawn:
       properties:
         id:

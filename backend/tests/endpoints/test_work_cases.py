@@ -1272,3 +1272,215 @@ def test_run_record_reads_resource_and_detail_links(
         str(by_detail.id),
     }
     assert record["href"] == f"/console/audit?flow_execution_id={run.id}"
+
+
+def test_trail_access_before_paging(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Neither hidden endpoint nor its existence survives relationship paging."""
+    db = db_session
+    mine = _flow(db, test_user)
+    mine.created_by_user_id = test_user.id
+    private = _flow(db, test_user)
+    private.created_by_user_id = _member(db, test_user.account_id).id
+    other = crud_account.create(db, obj_in={"organization_name": "Other"})
+    foreign = _run(db, _flow(db, _member(db, other.id)))
+    parent = _run(db, private)
+    run = _run(
+        db,
+        mine,
+        parent_execution_id=parent.id,
+        root_execution_id=parent.id,
+        trigger_event_details={
+            "source": "flow_execution",
+            "upstream": {"execution_id": str(parent.id), "flow_name": private.name},
+        },
+    )
+    hidden = _run(
+        db,
+        private,
+        retry_of_execution_id=run.id,
+        parent_execution_id=run.id,
+        root_execution_id=parent.id,
+    )
+    foreign.parent_execution_id = run.id
+    db.flush()
+    path = f"/api/v1/cases/run/{run.id}"
+    assert client.get(f"/api/v1/cases/run/{foreign.id}/trail").status_code == 404
+    assert str(foreign.id) not in client.get(path + "/trail").text
+    monkeypatch.setattr(f"{CASES}.own_work_user_id", lambda db, user: user.id)
+    monkeypatch.setattr(
+        "preloop.services.console_groups.own_work_user_id", lambda db, user: user.id
+    )
+    response = client.get(path + "/trail")
+    assert response.status_code == 200
+    assert not response.json()["links"] and not response.json()["next_offset"]
+    for secret in (parent.id, private.name, hidden.id, foreign.id):
+        assert str(secret) not in response.text
+    assert str(hidden.id) not in client.get(path).text
+    # Each request in production gets a fresh identity map. Discard the
+    # case projection so SQLAlchemy does not reuse its deferred attributes.
+    db.expunge(run)
+    for suffix in ("", "/tree"):
+        detail = client.get(f"/api/v1/flows/executions/{run.id}{suffix}")
+        assert detail.status_code == 200
+        assert str(parent.id) not in detail.text and private.name not in detail.text
+        assert str(hidden.id) not in detail.text
+    assert detail.json()["rollup"]["total"] == 0
+
+
+def test_trail_confirmed_review_and_private_voter(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A receipt belongs to the attempt, and directory access gates the name."""
+    run, request, _ = _captured_approval(db_session, test_user)
+    voter = _member(db_session, test_user.account_id, "Reviewer")
+    request.responses = [{"user_id": str(voter.id), "decision": "approved"}]
+    db_session.add(
+        ReviewPublicationReceipt(
+            account_id=test_user.account_id,
+            execution_id=run.id,
+            provider="github",
+            repository="example/app",
+            pull_request="42",
+            review_action="comment",
+        )
+    )
+    db_session.flush()
+    path = f"/api/v1/cases/run/{run.id}/trail"
+    data = client.get(path).json()
+    assert data["approvals"][0]["approvers"] == ["Reviewer"]
+    assert data["approvals"][0]["outcome"] == "failed"
+    (receipt,) = data["receipts"]
+    assert receipt["pull_request"] == "42" and "approval_id" not in receipt
+    monkeypatch.setattr(f"{CASES}._may", lambda db, user, perm: perm != "view_users")
+    response = client.get(path)
+    assert response.json()["approvals"][0]["approvers"] == []
+    assert "Reviewer" not in response.text and str(voter.id) not in response.text
+    monkeypatch.setattr(f"{CASES}._may", lambda db, user, perm: perm != "view_trackers")
+    assert client.get(path).json()["receipts"] == []
+    monkeypatch.setattr(
+        f"{CASES}._may", lambda db, user, perm: perm != "view_runtime_sessions"
+    )
+    assert client.get(path).json()["approvals"] == []
+    monkeypatch.setattr(f"{CASES}._may", lambda db, user, perm: True)
+    with patch(
+        f"{CASES}.check_global_approval_permission", side_effect=HTTPException(403)
+    ):
+        response = client.get(path)
+        assert not response.json()["approvals"] and str(request.id) not in response.text
+
+
+def test_trail_direct_edges_and_query_count(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+) -> None:
+    """Count all SELECTs at the endpoint with one and fifty direct children."""
+    from sqlalchemy import event
+
+    flow = _flow(db_session, test_user)
+    parent = _run(db_session, flow, status="SUCCEEDED")
+    path = f"/api/v1/cases/run/{parent.id}/trail"
+    child = _run(
+        db_session,
+        flow,
+        parent_execution_id=parent.id,
+        trigger_event_details={
+            "source": "flow_execution",
+            "upstream": {
+                "execution_id": str(parent.id),
+                "status": "SUCCEEDED",
+            },
+        },
+    )
+    (link,) = client.get(f"/api/v1/cases/run/{child.id}/trail").json()["links"]
+    assert link["direction"] == "parent" and link["id"] == str(parent.id)
+    assert link["reason"] == "success"
+    connection = db_session.connection()
+
+    def measure() -> tuple[int, dict[str, Any]]:
+        """Measure warm reads under the same caller and connection."""
+        statements = []
+
+        def count(conn: Any, cursor: Any, sql: str, *args: Any) -> None:
+            """Include CTEs in the statement count."""
+            if sql.lstrip().upper().startswith(("SELECT", "WITH")):
+                statements.append(sql)
+
+        client.get(path)
+        event.listen(connection, "before_cursor_execute", count)
+        try:
+            response = client.get(path)
+            assert response.status_code == 200
+            return len(statements), response.json()
+        finally:
+            event.remove(connection, "before_cursor_execute", count)
+
+    first, data = measure()
+    assert data["links"][0]["status"] == "FAILED"
+    for _ in range(49):
+        _run(
+            db_session,
+            flow,
+            parent_execution_id=parent.id,
+            trigger_event_details={"source": "flow_delegation"},
+        )
+    many, data = measure()
+    print(f"Trail SELECTs for 1 and 50 children: {first}, {many}")
+    assert 0 < first == many
+    assert len(data["links"]) == 50 and data["links"][-1]["reason"] == "agent"
+    retry = _run(db_session, flow, retry_of_execution_id=parent.id)
+    assert client.get(path).json()["next_offset"] == 50
+    page = client.get(path + "?offset=50").json()
+    assert [(row["id"], row["reason"]) for row in page["links"]] == [
+        (str(retry.id), "retry")
+    ]
+    parked = _run(db_session, flow)
+    assert client.get(f"/api/v1/cases/run/{parked.id}/trail").json()["links"] == []
+    parent.resume_execution_id = parked.id
+    db_session.flush()
+    assert (
+        client.get(f"/api/v1/cases/run/{parked.id}/trail").json()["links"][0]["reason"]
+        == "resume"
+    )
+
+
+def test_trail_similar_calls_never_share_a_result(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Only matching gateway references distinguish these identical requests."""
+    run, first, call = _captured_approval(db_session, test_user)
+    second = _request(db_session, test_user.account_id, status="declined")
+    second.execution_id = first.execution_id
+    second.runtime_session_id = first.runtime_session_id
+    second.correlation_id = str(uuid.uuid4())
+    second.requested_at = first.requested_at
+    db_session.add(
+        models.RuntimeSessionActivity(
+            account_id=test_user.account_id,
+            runtime_session_id=call.runtime_session_id,
+            flow_execution_id=run.id,
+            activity_type="tool_call",
+            tool_name=call.tool_name,
+            timestamp=call.timestamp,
+            status="refused",
+            metadata_={"correlation_id": second.correlation_id},
+        )
+    )
+    db_session.flush()
+    path = f"/api/v1/cases/run/{run.id}/trail"
+    data = client.get(path).json()
+    assert {row["approval_id"]: row["outcome"] for row in data["approvals"]} == {
+        str(first.id): "failed",
+        str(second.id): "refused",
+    }
+    second.correlation_id = first.correlation_id
+    db_session.flush()
+    assert client.get(path).json()["approvals"] == []

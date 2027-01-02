@@ -750,6 +750,16 @@ class ConversationRun(NamedTuple):
     cli_session: dict[str, Any] | None
 
 
+def run_visibility(scope: RunGroupFilter) -> list[Any]:
+    """Apply account, resource and creator checks before limiting run links."""
+    clauses = [ordinary_flow(), Flow.account_id == scope.account_id]
+    if scope.visible_flow_ids is not None:
+        clauses.append(Flow.id.in_(scope.visible_flow_ids))
+    if scope.owner_user_id is not None:
+        clauses.append(Flow.created_by_user_id == scope.owner_user_id)
+    return clauses
+
+
 class CRUDFlowExecution(CRUDBase[FlowExecution]):
     """CRUD operations for FlowExecution model."""
 
@@ -3818,12 +3828,28 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
             .all()
         )
 
+    @staticmethod
+    def visible_references(
+        db: Session, *, scope: RunGroupFilter, ids: set[uuid.UUID]
+    ) -> set[uuid.UUID]:
+        """Resolve referenced runs under the same visibility as the anchor."""
+        if not ids:
+            return set()
+        return set(
+            db.scalars(
+                select(FlowExecution.id)
+                .join(Flow)
+                .where(FlowExecution.id.in_(ids), *run_visibility(scope))
+            )
+        )
+
     def get_lineage(
         self,
         db: Session,
         root_execution_id: uuid.UUID,
         account_id: uuid.UUID,
         limit: int = 1000,
+        scope: RunGroupFilter | None = None,
     ) -> List[FlowExecution]:
         """Get every execution started under one lineage root.
 
@@ -3918,6 +3944,7 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
                 FlowExecution.root_execution_id == root_execution_id,
                 ordinary_flow(),
                 Flow.account_id == account_id,
+                *(run_visibility(scope) if scope else []),
             )
             .order_by(
                 FlowExecution.delegation_depth.asc(),

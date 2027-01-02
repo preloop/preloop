@@ -37,7 +37,8 @@ from ..models.audit_log import AuditLog
 from ..models.flow import Flow
 from ..models.flow_execution import FlowExecution
 from ..models.tool_configuration import ApprovalWorkflow
-from .flow_execution import CRUDFlowExecution
+from .flow_execution import CRUDFlowExecution, RunGroupFilter, run_visibility
+from .session_supervision import _owned_sessions
 from .runtime_session_turn_state import holds_agent_up
 
 #: Version of the ``decision_evidence`` document written by this module.
@@ -301,8 +302,162 @@ class CRUDWorkCase:
         request.decision_evidence = evidence
         return evidence
 
+    def trail_anchor(
+        self,
+        db: Session,
+        *,
+        execution_id: uuid.UUID,
+        scope: RunGroupFilter,
+    ) -> FlowExecution | None:
+        """Read only the admitted attempt and its stored trigger and bindings."""
+        fields: tuple[Any, ...] = (
+            FlowExecution.id,
+            FlowExecution.flow_id,
+            FlowExecution.start_time,
+            FlowExecution.trigger_event_details,
+            FlowExecution.parent_execution_id,
+            FlowExecution.retry_of_execution_id,
+            FlowExecution.resume_execution_id,
+        )
+        query = (
+            select(FlowExecution)
+            .join(Flow)
+            .options(load_only(*fields))
+            .where(
+                *run_visibility(scope),
+                FlowExecution.id == execution_id,
+            )
+        )
+        return db.scalar(query)
+
+    def trail_neighbors(
+        self,
+        db: Session,
+        *,
+        scope: RunGroupFilter,
+        anchor: FlowExecution,
+        parents: bool,
+        offset: int,
+        limit: int,
+    ) -> list[Row[Any]]:
+        """Page visible immediate edges using the indexed execution references.
+
+        The parked run points forward. Retries and delegated runs point back.
+        A root or batch identifier never establishes a direct relationship.
+        """
+        run = FlowExecution
+        details = run.trigger_event_details
+        if parents:
+            links = [run.resume_execution_id == anchor.id]
+            for previous in (anchor.parent_execution_id, anchor.retry_of_execution_id):
+                if previous is not None:
+                    links.append(run.id == previous)
+        else:
+            links = [
+                run.parent_execution_id == anchor.id,
+                run.retry_of_execution_id == anchor.id,
+            ]
+            if anchor.resume_execution_id is not None:
+                links.append(run.id == anchor.resume_execution_id)
+        query = (
+            select(
+                run.id,
+                run.status,
+                run.start_time,
+                Flow.name,
+                run.resume_execution_id,
+                run.retry_of_execution_id,
+                details["source"].astext.label("source"),
+                details["upstream"]["execution_id"].astext.label("upstream_id"),
+                details["upstream"]["status"].astext.label("upstream_status"),
+            )
+            .join(Flow)
+            .where(
+                *run_visibility(scope),
+                run.id != anchor.id,
+                or_(*links),
+            )
+        )
+        return list(
+            db.execute(
+                query.order_by(run.start_time, run.id).offset(offset).limit(limit)
+            )
+        )
+
+    def trail_receipts(
+        self,
+        db: Session,
+        *,
+        account_id: uuid.UUID,
+        execution_id: uuid.UUID,
+        limit: int,
+    ) -> list[models.ReviewPublicationReceipt]:
+        """Keep provider evidence on exactly the run that produced it."""
+        receipt = models.ReviewPublicationReceipt
+        return list(
+            db.scalars(
+                select(receipt)
+                .where(
+                    receipt.account_id == account_id,
+                    receipt.execution_id == execution_id,
+                )
+                .order_by(receipt.created_at, receipt.id)
+                .limit(limit)
+            )
+        )
+
+    def trail_voters(
+        self,
+        db: Session,
+        *,
+        account_id: uuid.UUID,
+        request_ids: list[uuid.UUID],
+    ) -> dict[str, list[str]]:
+        """Resolve actual affirmative voters for verified requests in one batch."""
+        from .member_display import member_directory
+        from .owner_consent import visible_approval
+
+        rows = db.execute(
+            select(ApprovalRequest.id, ApprovalRequest.responses).where(
+                ApprovalRequest.account_id == account_id,
+                ApprovalRequest.id.in_(request_ids),
+                visible_approval(None),
+            )
+        )
+        voters = {
+            str(row.id): [
+                voter
+                for vote in row.responses or []
+                if isinstance(vote, dict)
+                and vote.get("decision") == "approved"
+                and (voter := _uuid(vote.get("user_id"))) is not None
+            ]
+            for row in rows
+        }
+        ids = {voter for values in voters.values() for voter in values}
+        if not ids:
+            return {}
+        directory = member_directory([account_id], email=False).c
+        labels = {
+            user_id: name
+            for user_id, name in db.execute(
+                select(directory.id, directory.display_name).where(
+                    directory.id.in_(ids)
+                )
+            )
+        }
+        return {
+            key: [labels[voter] for voter in values if voter in labels]
+            for key, values in voters.items()
+        }
+
     def run(
-        self, db: Session, *, account_id: Any, execution_id: Any
+        self,
+        db: Session,
+        *,
+        account_id: Any,
+        execution_id: Any,
+        scope: RunGroupFilter | None = None,
     ) -> Optional[RunCaseRows]:
         """Return a run of the account with its flow and retry lineage.
 
@@ -314,6 +469,7 @@ class CRUDWorkCase:
             db: Database session.
             account_id: The caller's account.
             execution_id: The run id; a malformed id reads as missing.
+            scope: Apply the run reader’s resource and creator restrictions.
 
         Returns:
             The rows, or None when the run is missing or another account's.
@@ -370,7 +526,11 @@ class CRUDWorkCase:
                     FlowExecution.retry_of_execution_id,
                 )
             )
-            .filter(Flow.account_id == account_id, or_(*related))
+            .filter(
+                Flow.account_id == account_id,
+                or_(*related),
+                *(run_visibility(scope) if scope else []),
+            )
             .order_by(FlowExecution.start_time.asc())
             .limit(LINEAGE_LIMIT)
             .all()
@@ -533,7 +693,12 @@ class CRUDWorkCase:
         return {str(user.id): user for user in rows}
 
     def run_approvals(
-        self, db: Session, *, account_id: uuid.UUID, execution: FlowExecution
+        self,
+        db: Session,
+        *,
+        account_id: uuid.UUID,
+        execution: FlowExecution,
+        owner_id: uuid.UUID | None = None,
     ) -> list[Row[Any]]:
         """Resolve recent tool approvals against this attempt's recorded calls.
 
@@ -541,6 +706,7 @@ class CRUDWorkCase:
             db: Database session.
             account_id: Authorized account.
             execution: Execution admitted through the run case.
+            owner_id: Restrict the underlying session to this member.
 
         Returns:
             At most five verified requests. Both sources use execution indexes.
@@ -595,6 +761,9 @@ class CRUDWorkCase:
             .where(
                 *in_run,
                 _run_caller_scope(account_id, execution),
+                session.id.in_(_owned_sessions(str(account_id), owner_id))
+                if owner_id
+                else literal(True),
                 # Owner consent is a separate resource even when renamed.
                 visible_approval(None),
                 request.item_kind.is_(None),

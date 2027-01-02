@@ -376,6 +376,11 @@ export class WorkCase extends LitElement {
         line-height: 1.55;
         overflow-wrap: anywhere;
       }
+      .run-check .trail-reason {
+        display: block;
+        color: var(--console-meta-color);
+        font-size: var(--console-text-meta);
+      }
       .run-check + .run-check {
         margin-top: 8px;
       }

@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Follow a run in either console.** Timeline links the run that started
+  this one to the runs it started next. Check the approval, the call outcome
+  and the provider’s review receipt before retrying a failed step.
+
 - **A standing approval needs everyone.** On a route with several approvers,
   "for this session" and "always" apply only when each required approver chose
   them. Otherwise the call is approved once. Standing approvals that one person

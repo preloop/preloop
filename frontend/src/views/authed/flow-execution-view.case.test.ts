@@ -332,6 +332,164 @@ describe('FlowExecutionView in the new console', () => {
     history.replaceState(null, '', '/');
   });
 
+  for (const modern of [false, true]) {
+    it(
+      'keeps decisions, receipts and starts in one stream in ' +
+        (modern ? 'New' : 'Classic'),
+      async () => {
+        setNewConsoleForTest(modern);
+        const at = (second: number) =>
+          new Date(Date.now() - second * 1000).toISOString();
+        const approval = linkedCase().evidence![0];
+        const trail = {
+          id: 'exec-1',
+          links: [
+            {
+              direction: 'parent',
+              id: 'previous',
+              name: 'Review',
+              reason: 'agent',
+              at: at(120),
+              status: 'SUCCEEDED',
+            },
+            {
+              direction: 'child',
+              id: 'next',
+              name: '<img src=x>',
+              reason: 'success',
+              at: at(10),
+              status: 'FAILED',
+            },
+          ],
+          approvals: [
+            {
+              ...approval,
+              requested_at: at(110),
+              resolved_at: at(100),
+              called_at: at(90),
+              approvers: ['Reviewer'],
+            },
+            {
+              ...approval,
+              approval_id: 'second',
+              requested_at: at(85),
+              resolved_at: at(80),
+              called_at: at(80),
+              outcome: null,
+              enforcement: 'allowed',
+              approvers: [],
+            },
+            {
+              ...approval,
+              approval_id: 'third',
+              status: 'declined',
+              requested_at: at(75),
+              resolved_at: at(70),
+              called_at: at(70),
+              outcome: 'refused',
+              approvers: [],
+            },
+          ],
+          receipts: [
+            {
+              id: 'proof',
+              at: at(60),
+              provider: 'github',
+              repository: 'example/app',
+              pull_request: '42',
+              review_action: 'comment',
+            },
+          ],
+          next_offset: null,
+          receipts_shortened: true,
+        };
+        stubFetch(execution(), runCase(), undefined, null, (url) =>
+          url.endsWith('/trail') ? Promise.resolve(json(trail)) : null
+        );
+        const view = await fixture<FlowExecutionView>(
+          html`<flow-execution-view executionId="exec-1"></flow-execution-view>`
+        );
+        const root = view.shadowRoot!;
+        await waitUntil(() => root.querySelector('.trail-receipt'));
+        const stream = root.querySelector('.timeline-stream')!;
+        const body = text(stream);
+        expect(body).to.match(
+          /Reviewer.*Approved · call failed.*Allowed · outcome unknown.*Call refused.*GitHub confirmed.*#42.*Started next.*Failed/
+        );
+        expect(body).to.include('<img src=x>');
+        expect(stream.querySelector('img')).not.to.exist;
+        expect(stream.querySelector('.trail-receipt')!.closest('a')).not.to
+          .exist;
+        expect(stream.querySelectorAll('a[href*="/approval"]')).to.have.length(
+          3
+        );
+        expect(text(root)).to.include('First 50 receipts');
+        const parent = modern
+          ? root.querySelector('work-case')!.shadowRoot!
+          : root;
+        expect(text(parent)).to.match(/Started by Review.*Agent called/);
+        expect(parent.querySelector('a[href*="previous"]')).to.exist;
+      }
+    );
+  }
+
+  it('shows a refused start without inventing a child and retries a failed trail read', async () => {
+    let reads = 0;
+    stubFetch(execution(), runCase(), undefined, null, (url) => {
+      if (url.includes('/logs'))
+        return Promise.resolve(
+          json({
+            logs: [
+              {
+                execution_id: 'exec-1',
+                type: 'delegation_refusal',
+                timestamp: new Date().toISOString(),
+                payload: { message: 'Refused' },
+              },
+            ],
+            source: 'database',
+          })
+        );
+      if (!url.includes('/trail')) return null;
+      reads++;
+      if (reads === 1) return Promise.resolve(json({}, 503));
+      return Promise.resolve(
+        json({
+          id: 'exec-1',
+          links: [],
+          receipts: [],
+          approvals: [],
+          next_offset: null,
+        })
+      );
+    });
+    const { view } = await mount();
+    const root = view.shadowRoot!;
+    await waitUntil(() => root.querySelector('.trail-notice button'));
+    root.querySelector<HTMLButtonElement>('.trail-notice button')!.click();
+    await waitUntil(
+      () => reads === 2 && !text(root).includes('Run trail unavailable')
+    );
+    expect(text(root.querySelector('.timeline-stream'))).to.include(
+      'Start refused'
+    );
+    expect(root.querySelector('.trail-link')).not.to.exist;
+  });
+
+  it('keeps original events visible when a trail cannot load', async () => {
+    stubFetch(execution({ trigger_subject: null }), runCase());
+    const { view } = await mount();
+    await waitUntil(() =>
+      text(view.shadowRoot).includes('Run trail unavailable')
+    );
+    expect(text(view.shadowRoot!.querySelector('.timeline-stream'))).to.include(
+      'Run started'
+    );
+    expect(
+      text(view.shadowRoot!.querySelector('work-case')!.shadowRoot)
+    ).to.include('Trigger unavailable');
+  });
+
   it('separates a recorded match, approval and failed call, with a case link', async () => {
     const href = '/console/approvals/request-1';
     stubFetch(execution(), linkedCase());
