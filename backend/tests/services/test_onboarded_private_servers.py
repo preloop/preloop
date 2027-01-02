@@ -157,6 +157,35 @@ class World:
         return found
 
 
+@pytest.fixture(scope="module")
+def shared_app() -> fastapi.FastAPI:
+    """Build the app once. A copy per test kept more than a gigabyte alive."""
+    from preloop.api.app import create_app
+
+    return create_app()
+
+
+@pytest.fixture
+def app(shared_app: fastapi.FastAPI, db_session: Session) -> Iterator[fastapi.FastAPI]:
+    """The shared app on this test's database session. Signing in is per test."""
+    from preloop.api.auth.ci import get_current_actor
+    from preloop.api.auth.jwt import get_current_active_user
+    from preloop.models.db.session import get_db_session
+
+    overrides = shared_app.dependency_overrides
+    overrides[get_db_session] = lambda: db_session
+    # Signing in replaces the member, so look the member up on every request.
+    overrides[get_current_actor] = lambda: overrides[get_current_active_user]()
+    yield shared_app
+    overrides.clear()
+
+
+@pytest.fixture
+def client(app: fastapi.FastAPI) -> TestClient:
+    """A client that leaves the shared app's background services stopped."""
+    return TestClient(app)
+
+
 @pytest.fixture
 def world(
     db_session: Session,
@@ -305,8 +334,8 @@ def _second_key(world: World, agent_id: str) -> None:
     world.issue(agent_id)
 
 
-def _other_key(world: World, agent_id: str) -> None:
-    """Replace the owner's key with one an administrator made."""
+def _give_other_a_role(world: World) -> None:
+    """Let the other member open agent pages when role checks are installed."""
     from preloop.models.crud import crud_role, crud_user_role
 
     role = crud_role.get_by_name(world.db, name="admin")
@@ -314,6 +343,11 @@ def _other_key(world: World, agent_id: str) -> None:
         crud_user_role.create(
             world.db, obj_in={"user_id": world.other.id, "role_id": role.id}
         )
+
+
+def _other_key(world: World, agent_id: str) -> None:
+    """Replace the owner's key with one an administrator made."""
+    _give_other_a_role(world)
     for credential in world.db.query(models.ManagedAgentCredential).filter_by(
         managed_agent_id=UUID(agent_id)
     ):
@@ -448,6 +482,7 @@ async def test_other_members_and_accounts(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A peer's own agent never reaches the server, and learns nothing of it."""
+    _give_other_a_role(world)
     world.sign_in(world.other)
     peer = world.onboard()
     assert world.page(peer) is None
