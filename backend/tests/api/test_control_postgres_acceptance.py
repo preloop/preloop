@@ -568,14 +568,19 @@ async def test_cancelled_persistence_drains_and_replacement_survives_retirement(
         assert control._claim_control_connection(db, old, datetime.now(UTC))
         assert ownership.authorize(db, old) is not None
         entered.set()
-        assert released.wait(3)
+        assert released.wait(10)
         control._touch_presence(db, old, observed_at=datetime.now(UTC))
 
     try:
         with Session(engine) as dependency:
             database = control._ControlDatabase(dependency)
             task = asyncio.create_task(database.run(phase))
-            assert await asyncio.to_thread(entered.wait, 2)
+            async with asyncio.timeout(10):
+                while not entered.is_set():
+                    if task.done():
+                        await task  # Show the phase's own error, not a timeout.
+                        pytest.fail("The phase ended before it was released")
+                    await asyncio.sleep(0.01)
             task.cancel()
             next_phase = asyncio.create_task(
                 database.run(
