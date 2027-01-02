@@ -656,3 +656,10 @@ def test_mechanical_fix_widens_no_grant(preset: dict[str, Any]) -> None:
     clone = preset["git_clone_config"]
     assert clone["publication_mode"] == "legacy"
     assert clone["repositories"] == []
+
+
+def test_failure_markers_match_nightly_controller(prompt: str) -> None:
+    """Triage reuses controller issues even after matrix changes."""
+    assert "<!-- ci-failure:test:<exact test id> -->" in prompt
+    assert "<!-- ci-failure:job:<base job>/<failed step> -->" in prompt
+    assert "Ignore the aggregate CI gate" in prompt

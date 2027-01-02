@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -60,10 +61,27 @@ export function sessionOutcome(session, lostModule = () => false) {
   return 'failed';
 }
 
+// Case titles may contain arbitrary text. Keep a stable file and digest.
+function reportCases(file, suite, parents = []) {
+  if (!suite) return;
+  const path = [...parents, suite.name];
+  for (const test of suite.tests) {
+    if (!test.name || test.skipped || typeof test.passed !== 'boolean') continue;
+    const id = createHash('sha256').update(JSON.stringify([...path, test.name])).digest('hex');
+    console.log(`${test.passed ? 'PASSED' : 'FAILED'} ${file}::${id}`);
+  }
+  for (const child of suite.suites) reportCases(file, child, path);
+}
+
 /** Persist runner outcomes for the CI wrapper using the WTR reporter API. */
 export function sessionReporter(output, lostModule) {
   return {
     stop({ sessions }) {
+      if (process.env.GITHUB_ACTIONS) {
+        for (const session of sessions) {
+          reportCases(path.relative(process.cwd(), session.testFile), session.testResults);
+        }
+      }
       const results = Object.fromEntries(sessions.map(session => [
         path.relative(process.cwd(), session.testFile), sessionOutcome(session, lostModule),
       ]));

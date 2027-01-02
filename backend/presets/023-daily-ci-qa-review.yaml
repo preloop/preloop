@@ -387,6 +387,20 @@ prompt_template: |
   and use "pipeline" as the workflow in the id. A group counts as one
   issue against the cap; each member finding keeps the group's issue link.
 
+  For GitHub CI failures use the same issue key as scripts/ci_control.py.
+  Prefer <!-- ci-failure:test:<exact test id> -->, otherwise use
+  <!-- ci-failure:job:<base job>/<failed step> --> (omit the slash and
+  step when unknown). Strip shard coordinates from the key and title:
+  Backend Tests (2/5) becomes Backend Tests and Frontend Tests (Browser
+  2/5) becomes Frontend Tests (Browser). Keep the shard and run link in
+  the comment. Ignore the aggregate CI gate when a leaf covers that run.
+  Search open and closed issues for this marker before creating one,
+  reuse it across groups and put it first in a new issue body followed
+  by <!-- ci-suite:<base job> -->. Leave recovery to the controller.
+  Link repair pull requests with "Repairs #<issue number>" in the body
+  so GitHub leaves the issue open for verification after merge.
+  A skipped test, sibling shard or missing result proves no pass.
+
   1. Tracked already. Look up grouped findings by group id in the ledger,
      so a previous red_branch job link for another signature cannot
      suppress this group. If the ledger or a search_issues on the

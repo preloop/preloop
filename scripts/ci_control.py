@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import io
 import json
@@ -406,59 +407,246 @@ def merge_if_ready(api: GitHub, number: int, head: str) -> str:
     return "merged approved commit " + head
 
 
-def failing_tests(log: str) -> list[str]:
-    """Extract test identifiers, never copy arbitrary job output into issues."""
-    found: set[str] = set()
+FAILURES = {"failure", "timed_out", "cancelled"}
+SHARD = re.compile(r" \((?:(Browser|CSP) )?(\d+)/(\d+)\)$")
+RECOVERY_RUNS = 5
+
+
+def job_family(name: str) -> str:
+    """Remove only shard coordinates, retaining the suite and platform."""
+    return SHARD.sub(lambda m: f" ({m[1]})" if m[1] else "", name)
+
+
+def test_results(log: str) -> dict[str, str]:
+    """Accept complete case identifiers, never free-form assertion output."""
+    results: dict[str, str] = {}
     for line in log.splitlines():
-        match = re.search(r"(?:FAILED\s+|--- FAIL:\s+)([A-Za-z0-9_./:\[\]-]+)", line)
-        if not match:
-            match = re.search(r"([A-Za-z0-9_./-]+\.spec\.[jt]sx?:\d+(?::\d+)?)", line)
+        line = re.sub(r"^\d{4}-\d\d-\d\dT[\d:.]+Z +", "", line).strip()
+        match = re.fullmatch(
+            r"(FAILED|PASSED|SKIPPED|ERROR|XFAIL|XPASS) "
+            r"([\w./-]+\.(?:py|[jt]sx?)::[\w./:\[\]-]+)(?: - .*)?",
+            line,
+        )
         if match:
-            found.add(match[1][:250])
-    return sorted(found)[:100]
+            state, case = match.groups()
+            if state == "PASSED" and line != f"PASSED {case}":
+                continue
+        elif go := re.fullmatch(
+            r"--- (FAIL|PASS|SKIP): (Test[\w./-]+)(?: \([\d.]+s\))?", line
+        ):
+            state, case = go.groups()
+        else:
+            continue
+        if state in {"FAIL", "FAILED", "ERROR"} or results.get(case) in {
+            None,
+            "PASS",
+            "PASSED",
+        }:
+            results[case] = state
+    return results
+
+
+def failing_tests(log: str) -> list[str]:
+    """Return unique failing cases from one job."""
+    return sorted(
+        case
+        for case, state in test_results(log).items()
+        if state in {"FAIL", "FAILED", "ERROR"}
+    )
+
+
+def job_log(api: GitHub, job: dict[str, Any]) -> str:
+    """Treat unavailable logs as absent evidence."""
+    try:
+        result = subprocess.run(
+            ["gh", "api", f"repos/{api.repository}/actions/jobs/{job['id']}/logs"],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=45,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return ""
+    return result.stdout if result.returncode == 0 else ""
+
+
+def failure_keys(job: dict[str, Any], log: str) -> list[str]:
+    """A failure belongs to its test, or to the suite and failed step."""
+    tests = failing_tests(log)
+    if tests:
+        return [f"test:{case}" for case in tests]
+    family = job_family(job["name"])
+    steps = [s["name"] for s in job.get("steps", []) if s["conclusion"] in FAILURES]
+    return [f"job:{family}/{step}" for step in steps] or [f"job:{family}"]
+
+
+def passed_keys(
+    api: GitHub, jobs: list[dict[str, Any]], targets: dict[str, str]
+) -> set[str]:
+    """Require the complete successful matrix and positive case or step evidence."""
+    passed: set[str] = set()
+    # The selector moves backend files between Fast and the shard plan.
+    # Only case identities travel. A job or step still needs its own suite.
+    backend = {"Backend Fast", "Backend Tests"}
+    families = set(targets.values())
+    if families & backend:
+        families.update(backend)
+    observations: dict[str, list[str]] = {}
+    for family in families:
+        group = [j for j in jobs if job_family(j["name"]) == family]
+        if not group or any(j.get("conclusion") != "success" for j in group):
+            continue
+        shards = [SHARD.search(j["name"]) for j in group]
+        if any(shards) and {(int(m[2]), int(m[3])) for m in shards if m} != {
+            (i, len(group)) for i in range(1, len(group) + 1)
+        }:
+            continue
+        cases = set()
+        for key, suite in targets.items():
+            if key.startswith("test:"):
+                if suite == family or {suite, family} <= backend:
+                    cases.add(key[5:])
+                continue
+            if suite != family:
+                continue
+            if key == f"job:{family}" or (
+                key.startswith(f"job:{family}/")
+                and all(
+                    any(
+                        s["name"] == key.removeprefix(f"job:{family}/")
+                        and s["conclusion"] == "success"
+                        for s in j.get("steps", [])
+                    )
+                    for j in group
+                )
+            ):
+                passed.add(key)
+        if cases:
+            # Read each log once for all tracked cases in this suite.
+            with ThreadPoolExecutor(max_workers=6) as pool:
+                results = list(
+                    pool.map(lambda job: test_results(job_log(api, job)), group)
+                )
+            for case in cases:
+                observations.setdefault(case, []).extend(
+                    r[case] for r in results if case in r
+                )
+    for case, states in observations.items():
+        if len(states) == 1 and states[0] in {"PASS", "PASSED"}:
+            passed.add(f"test:{case}")
+    return passed
+
+
+def run_token(run: dict[str, Any]) -> str:
+    """Distinguish attempts without counting reruns as separate passes."""
+    return f"{run['id']}.{run['run_attempt']}"
 
 
 def nightly_issue(
     job: dict[str, Any],
     run: dict[str, Any],
     baseline: str,
-    tests: list[str],
+    key: str,
     existing: dict[str, Any] | None,
 ) -> dict[str, str]:
-    """Build a stable per-job issue while retaining the first failure range."""
-    title = f"Nightly CI: {job['name']}"
-    marker = f"<!-- nightly-job:{job['name']} -->"
+    """Keep the original regression range when a failure recurs."""
     first = re.search(
         r"<!-- first-range:([^>]+) -->", (existing or {}).get("body") or ""
     )
     commit_range = first[1] if first else f"{baseline or 'unknown'}...{run['head_sha']}"
-    failures = "\n".join(f"- `{name}`" for name in tests)
-    if not failures:
-        failures = "No test identifier was emitted; failing steps:\n" + "\n".join(
-            f"- {step['name']}"
-            for step in job.get("steps", [])
-            if step.get("conclusion") in {"failure", "timed_out", "cancelled"}
-        )
-    body = (
-        f"{marker}\n<!-- first-range:{commit_range} -->\n"
-        f"First failing commit range: `{commit_range}`\n\n"
-        f"Failing tests:\n{failures}\n\n"
-        f"Latest failing run: {run['html_url']}\n"
-        f"Job: {job['html_url']}\n"
+    family = job_family(job["name"])
+    return {
+        "title": f"Nightly CI: {key.split(':', 1)[1]}"[:250],
+        "body": (
+            f"<!-- ci-failure:{key} -->\n<!-- ci-suite:{family} -->\n"
+            f"<!-- ci-run:{run_token(run)} -->\n<!-- first-range:{commit_range} -->\n"
+            f"First failing commit range: `{commit_range}`\n\n"
+            f"Latest failing run: {run['html_url']}\n\n"
+            "Use `Repairs #<issue number>` in the repair PR body so CI can "
+            "verify recovery on main before closing this issue. GitHub closing "
+            "keywords close it immediately on merge.\n"
+        ),
+    }
+
+
+def merged_repair(api: GitHub, number: int, since: str, before: str) -> bool:
+    """Verify an explicit repair reference and its merge into this repository."""
+    for event in api.pages(f"issues/{number}/timeline"):
+        source = (event.get("source") or {}).get("issue") or {}
+        if (
+            event["event"] != "cross-referenced"
+            or not source.get("pull_request")
+            or not source.get("repository_url", "").endswith(f"/repos/{api.repository}")
+        ):
+            continue
+        pr = api.request(f"pulls/{source['number']}")
+        if (
+            since < (pr.get("merged_at") or "") < before
+            and pr["base"]["ref"] == "main"
+            and re.search(
+                rf"(?i)\brepairs\s+#{number}\b",
+                pr.get("body") or "",
+            )
+        ):
+            return True
+    return False
+
+
+def recover(
+    api: GitHub,
+    issue: dict[str, Any],
+    run: dict[str, Any],
+    history: list[dict[str, Any]],
+) -> None:
+    """Extend proof only across adjacent main runs, matching each run attempt."""
+    body = issue["body"]
+    number = issue["number"]
+    previous = re.search(r"<!-- ci-passes:([\d.,]+) -->", body)
+    tokens = previous[1].split(",") if previous else []
+    streak = [run_token(run)]
+    if tokens[:1] == streak:
+        return
+    for prior, token in zip(history[1:RECOVERY_RUNS], tokens, strict=False):
+        if (
+            prior.get("conclusion") != "success"
+            or run_token(prior) != token
+            or prior.get("head_repository", {}).get("full_name") != api.repository
+        ):
+            break
+        streak.append(token)
+    reason = f"{RECOVERY_RUNS} consecutive main runs"
+    if len(streak) < RECOVERY_RUNS:
+        failure = re.search(r"<!-- ci-run:(\d+)\.\d+ -->", body)
+        if not failure:
+            return
+        failed = api.request(f"actions/runs/{failure[1]}")
+        if not merged_repair(api, number, failed["created_at"], run["created_at"]):
+            proof = f"<!-- ci-passes:{','.join(streak)} -->"
+            updated = (
+                body.replace(previous[0], proof) if previous else f"{body}\n{proof}"
+            )
+            if updated != body:
+                api.request(f"issues/{number}", {"body": updated}, method="PATCH")
+            return
+        reason = "a green main run after the linked repair merged"
+    api.request(
+        f"issues/{number}/comments",
+        {
+            "body": f"Recovered on {reason}. Verified runs: "
+            + ", ".join(r["html_url"] for r in history[: len(streak)])
+        },
+        method="POST",
     )
-    return {"title": title, "body": body}
+    api.request(f"issues/{number}", {"state": "closed"}, method="PATCH")
 
 
 def follow_up_nightly(api: GitHub, run_id: int) -> str:
-    """Open/update exactly one issue per failed job from a nightly main run.
-
-    The scheduler dispatches CI with ``tier=nightly``;
-    a scheduled run from before that move counts too.
-    """
+    """File only nightly failures. Check existing signatures on main pushes too."""
     run = api.request(f"actions/runs/{run_id}")
     if (
         run["path"] != ".github/workflows/ci.yml"
-        or run["event"] not in {"schedule", "workflow_dispatch"}
+        or run["event"] not in {"schedule", "workflow_dispatch", "push"}
         or run["head_branch"] != "main"
         or run["status"] != "completed"
         or run["head_repository"]["full_name"] != api.repository
@@ -469,69 +657,101 @@ def follow_up_nightly(api: GitHub, run_id: int) -> str:
         if not selection or selection.get("tier") != "nightly":
             return "not a completed trusted nightly"
     jobs = api.pages(f"actions/runs/{run_id}/jobs", "jobs")
-    failed = [
-        j for j in jobs if j["conclusion"] in {"failure", "timed_out", "cancelled"}
-    ]
-    if not failed:
+    if not jobs:
         return "nightly has no failing jobs"
-    issues = [i for i in api.pages("issues?state=all") if "pull_request" not in i]
-    previous = api.pages(
-        "actions/workflows/ci.yml/runs?branch=main&status=success", "workflow_runs"
-    )
-    prior = [
-        r
-        for r in previous
-        if r["created_at"] < run["created_at"]
-        and r["event"] in {"push", "schedule", "workflow_dispatch"}
-    ]
-    prior = sorted(prior, key=lambda r: r["created_at"], reverse=True)[:30]
-    previous_jobs: dict[int, list[dict[str, Any]]] = {}
-    label = os.environ.get("CI_NIGHTLY_ISSUE_LABEL", "").strip()
-    # The founder owns flow activation. No hard-coded flow-triggering labels;
-    # an explicit repository variable is the sole opt-in for automatic routing.
-    for job in failed:
-        marker = f"<!-- nightly-job:{job['name']} -->"
-        matching = [i for i in issues if marker in (i.get("body") or "")]
-        if len(matching) > 1:
-            raise RuntimeError("Duplicate nightly issue markers require reconciliation")
-        existing = matching[0] if matching else None
-        baseline = ""
-        if not existing:
-            # A green overall run is not proof this particular job existed or
-            # ran. Search recent successful runs for that exact job's success.
-            for previous_run in prior:
-                previous_id = previous_run["id"]
-                if previous_id not in previous_jobs:
-                    previous_jobs[previous_id] = api.pages(
-                        f"actions/runs/{previous_id}/jobs", "jobs"
-                    )
-                if any(
-                    j["name"] == job["name"] and j["conclusion"] == "success"
-                    for j in previous_jobs[previous_id]
-                ):
-                    baseline = previous_run["head_sha"]
-                    break
-        result = subprocess.run(
-            ["gh", "api", f"repos/{api.repository}/actions/jobs/{job['id']}/logs"],
-            capture_output=True,
-            text=True,
-            errors="replace",
-            timeout=45,
-            check=False,
+    tracked: dict[str, tuple[str, dict[str, Any]]] = {}
+    for issue in api.pages("issues?state=all&creator=github-actions%5Bbot%5D"):
+        marker = re.match(
+            r"<!-- ci-failure:(.+) -->\n<!-- ci-suite:(.+) -->", issue.get("body") or ""
         )
-        tests = failing_tests(result.stdout) if result.returncode == 0 else []
-        data: dict[str, Any] = nightly_issue(job, run, baseline, tests, existing)
+        if (
+            not marker
+            or "pull_request" in issue
+            or issue.get("user", {}).get("login") != "github-actions[bot]"
+        ):
+            continue
+        if marker[1] in tracked:
+            raise RuntimeError("Duplicate CI issue markers require reconciliation")
+        tracked[marker[1]] = (marker[2], issue)
+    failed = [j for j in jobs if j["conclusion"] in FAILURES]
+    failures: dict[str, list[dict[str, Any]]] = {}
+    for job in failed:
+        if job["name"] == "CI" and len(failed) > 1:
+            continue
+        for key in failure_keys(job, job_log(api, job)):
+            if key in tracked or run["event"] != "push":
+                failures.setdefault(key, []).append(job)
+    targets = {
+        key: suite
+        for key, (suite, issue) in tracked.items()
+        if issue["state"] == "open"
+    }
+    if not failures and not targets:
+        return "nightly has no failing jobs"
+    history = api.request("actions/workflows/ci.yml/runs?branch=main&per_page=10")[
+        "workflow_runs"
+    ]
+    history = [
+        r for r in history if r["event"] in {"push", "schedule", "workflow_dispatch"}
+    ]
+    if (
+        not failed
+        and run.get("conclusion") == "success"
+        and history
+        and run_token(history[0]) == run_token(run)
+        and history[0].get("conclusion") == "success"
+    ):
+        for key in passed_keys(api, jobs, targets):
+            recover(api, tracked[key][1], run, history)
+    new = {
+        key: job_family(group[0]["name"])
+        for key, group in failures.items()
+        if key not in tracked
+    }
+    baseline: dict[str, str] = {}
+    if new:
+        prior = next(
+            (
+                r
+                for r in history
+                if r["created_at"] < run["created_at"] and r["conclusion"] == "success"
+            ),
+            None,
+        )
+        if prior:
+            earlier = api.pages(f"actions/runs/{prior['id']}/jobs", "jobs")
+            baseline = dict.fromkeys(
+                passed_keys(api, earlier, new),
+                prior["head_sha"],
+            )
+    # Only an explicit repository variable may route failures into a flow.
+    label = os.environ.get("CI_NIGHTLY_ISSUE_LABEL", "").strip()
+    for key, group in failures.items():
+        existing = tracked[key][1] if key in tracked else None
         if existing:
-            data["state"] = "open"
-            api.request(f"issues/{existing['number']}", data, method="PATCH")
+            observed = re.findall(
+                r"<!-- ci-(?:passes|run):(\d+)\.(\d+)", existing["body"]
+            )
+            if any(
+                (int(i), int(attempt)) >= (run_id, run["run_attempt"])
+                for i, attempt in observed
+            ):
+                continue
+        data = nightly_issue(group[0], run, baseline.get(key, ""), key, existing)
+        if existing:
             number = existing["number"]
+            api.request(f"issues/{number}", dict(data, state="open"), method="PATCH")
         else:
-            created = api.request("issues", data, method="POST")
-            number = created["number"]
-            issues.append(created)
+            number = api.request("issues", data, method="POST")["number"]
+        details = "\n".join(f"- {job['name']} {job['html_url']}" for job in group)
+        api.request(
+            f"issues/{number}/comments",
+            {"body": f"Failed on {run['html_url']}\n{details}"},
+            method="POST",
+        )
         if label:
             api.request(f"issues/{number}/labels", {"labels": [label]}, method="POST")
-    return f"followed up {len(failed)} failing jobs"
+    return f"followed up {len(failures)} failures"
 
 
 def report_merge(api: GitHub, number: int, head: str, reason: str) -> None:
