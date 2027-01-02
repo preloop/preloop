@@ -130,11 +130,14 @@ func approvalHookConfigPath(source string) (string, error) {
 	}
 }
 
+// hookExecutablePath names the running binary; tests replace it.
+var hookExecutablePath = os.Executable
+
 // preloopExecutableForHooks returns an absolute path to this binary so hook
 // commands keep working regardless of the agent's PATH. It falls back to
 // "preloop" if the executable path cannot be resolved.
 func preloopExecutableForHooks() string {
-	exe, err := os.Executable()
+	exe, err := hookExecutablePath()
 	if err != nil {
 		return "preloop"
 	}
@@ -236,10 +239,15 @@ func setClaudeSubscriptionHook(hooks map[string]interface{}, event, marker, comm
 }
 
 func claudeHookExecutable() string {
-	if runtime.GOOS == "windows" {
-		return `"` + preloopExecutableForHooks() + `"`
+	return claudeHookExecutableFor(runtime.GOOS, preloopExecutableForHooks())
+}
+
+// claudeHookExecutableFor quotes the executable for Claude Code on one OS.
+func claudeHookExecutableFor(goos, executable string) string {
+	if goos == "windows" {
+		return `"` + executable + `"`
 	}
-	return shellQuoteArg(preloopExecutableForHooks())
+	return shellQuoteArg(executable)
 }
 
 // claudeSubscriptionHooksRepaired reports whether loading state keeps the

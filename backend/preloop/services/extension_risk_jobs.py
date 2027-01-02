@@ -222,6 +222,8 @@ def inventory_plan(
         stored = entry.pop("stored_bytes")
         text_id = entry.pop("text_id")
         entries.append(RiskEntry(**entry))
+        if entry["check"]["own"]:
+            continue
         if not entry["problem"] and entry["check"]["status"] in ("unchecked", "failed"):
             pending[key] = (str(text_id), stored)
 
@@ -309,8 +311,12 @@ def overview(db: Session, account: models.Account) -> dict[str, Any]:
             "partial",
             "failed",
             "unreadable",
+            "own",
         ),
         0,
+    )
+    own = crud_extension_risk_check.own_hooks(
+        db, account.id, [target.key for target in targets]
     )
     counts["no_version"] = others
     left: dict[Any, int] = {}
@@ -318,6 +324,9 @@ def overview(db: Session, account: models.Account) -> dict[str, Any]:
     for target in targets:
         row = rows.get(target.key)
         text = texts.get(target.key[:2])
+        if target.key[:2] in own:
+            counts["own"] += 1
+            continue
         if row is None or row.status == "failed":
             if text is None:
                 counts["unreadable"] += 1
@@ -588,6 +597,12 @@ def check_item(
         CheckFailedError: The check cannot run now.
         AnswerError: The model did not answer in the required form twice.
     """
+    key = (row.extension_kind, row.content_hash, row.baseline_hash)
+    if crud_extension_risk_check.own_hooks(db, row.account_id, [key]):
+        # Queued before its text was read as Preloop's own: nothing to ask.
+        crud_extension_risk_check.forget(db, content_id=row.content_id)
+        db.commit()
+        return
     account = crud_account.get(db, id=row.account_id)
     user = crud_user.get(db, id=row.requested_by) if row.requested_by else None
     if (

@@ -51,7 +51,11 @@ UNCHECKED: dict[str, Any] = {
     "checked_at": None,
     "failure": None,
     "clear": False,
+    "own": False,
 }
+#: What a reader learns about a hook that Preloop installed. No model reads it,
+#: and it is neither a risk nor a gap.
+OWN: dict[str, Any] = {**UNCHECKED, "own": True}
 
 
 @dataclass(frozen=True)
@@ -148,9 +152,34 @@ class CRUDExtensionRiskCheck:
             (row.extension_kind, row.content_hash, row.baseline_hash): row
             for row in self._by_key(db, account_id, [k for _, k in rows if k])
         }
+        own = self.own_hooks(db, account_id, [k for _, k in rows if k])
         for item, key in rows:
             row = found.get(key) if key else None
+            if key and key[:2] in own:
+                item["check"] = dict(OWN)
+                continue
             item["check"] = self.describe(row) if row is not None else dict(UNCHECKED)
+
+    def own_hooks(
+        self, db: Session, account_id: UUID, keys: Iterable[Key]
+    ) -> set[tuple[str, str]]:
+        """The versions among ``keys`` whose stored text is Preloop's own hook."""
+        content = models.ExtensionContent
+        wanted = sorted({key[1] for key in keys if key[0] == "hook"})
+        found: set[tuple[str, str]] = set()
+        for start in range(0, len(wanted), CHUNK):
+            found.update(
+                ("hook", digest)
+                for digest in db.scalars(
+                    select(content.content_hash).where(
+                        content.account_id == account_id,
+                        content.extension_kind == "hook",
+                        content.content_hash.in_(wanted[start : start + CHUNK]),
+                        content.preloop_own.is_(True),
+                    )
+                )
+            )
+        return found
 
     def describe(self, row: Row | ResultRow[Any]) -> dict[str, Any]:
         """Say how a check stands, without any text of the item."""
@@ -163,6 +192,7 @@ class CRUDExtensionRiskCheck:
             "checked_at": row.checked_at.isoformat() if row.checked_at else None,
             "failure": reason_text(row.failure_reason) if row.failure_reason else None,
             "clear": is_clear(row),
+            "own": False,
         }
 
     def targets(self, db: Session, *, account_id: UUID) -> list[Target]:
@@ -269,6 +299,7 @@ class CRUDExtensionRiskCheck:
                 content.stored_bytes,
                 content.stored_count,
                 content.withheld_reason,
+                content.preloop_own,
                 Row.baseline_hash,
                 Row.status,
                 Row.coverage,
@@ -332,7 +363,11 @@ class CRUDExtensionRiskCheck:
                 "extension_id": row.extension_id,
                 "content_hash": row.content_hash,
                 "baseline_hash": base,
-                "check": self.describe(row) if row.status else dict(UNCHECKED),
+                "check": dict(OWN)
+                if row.preloop_own
+                else self.describe(row)
+                if row.status
+                else dict(UNCHECKED),
                 "problem": problem,
                 "skill_origin": row.origin,
                 "stored_bytes": row.stored_bytes,
@@ -389,6 +424,8 @@ class CRUDExtensionRiskCheck:
     ) -> int:
         """Queue what has text and no result. The caller commits.
 
+        A hook that is Preloop's own is never queued.
+
         Args:
             db: Active session.
             account_id: Owning account.
@@ -400,6 +437,8 @@ class CRUDExtensionRiskCheck:
         Returns:
             How many checks now wait because of this call.
         """
+        own = self.own_hooks(db, account_id, [target.key for target in targets])
+        targets = [target for target in targets if target.key[:2] not in own]
         texts = self.readable(db, account_id=account_id, targets=targets)
         values = [
             {

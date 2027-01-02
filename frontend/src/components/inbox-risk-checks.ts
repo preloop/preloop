@@ -271,7 +271,7 @@ export class InboxRiskChecks extends LitElement {
   }
 
   private renderClear(overview: RiskOverview): unknown {
-    const { clear, look, high, partial, unreadable, no_version } =
+    const { clear, look, high, partial, unreadable, no_version, own } =
       overview.counts;
     if (!clear) return nothing;
     const apart = [
@@ -281,6 +281,7 @@ export class InboxRiskChecks extends LitElement {
         `${(partial + unreadable).toLocaleString()} not read in full`,
       no_version &&
         `${no_version.toLocaleString()} without a single version to check`,
+      own && `${own.toLocaleString()} of Preloop’s own hooks`,
     ].filter(Boolean);
     return html`<div class="line" data-clear>
         <div>

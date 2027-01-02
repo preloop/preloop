@@ -540,6 +540,36 @@ describe('extensions in the Inbox', () => {
     });
   });
 
+  it('names a hook that Preloop wrote, without a risk or a gap', async () => {
+    const text = {
+      state: 'partial',
+      stored: 1,
+      entries: 1,
+      withheld: 0,
+      reason: 'redacted',
+    } as const;
+    rows = [
+      extensionRow(1, {
+        extension_kind: 'hook',
+        text,
+        check: riskCheck({
+          status: 'unchecked',
+          risk: null,
+          coverage: null,
+          own: true,
+        }),
+      }),
+    ];
+    risks = riskOverview({ own: 1 });
+    const view = await mount();
+    const words = view.shadowRoot!.textContent!.replace(/\s+/g, ' ');
+    expect(words).to.contain('Preloop’s own hook · ');
+    expect(words).not.to.match(
+      /Partly (checked|readable)|Look closer|Not checked|risk found|\bsafe\b/
+    );
+    expect(checks(view)?.querySelector('section') ?? null).to.equal(null);
+  });
+
   it('leaves what opens first out of Select all, not out of its own checkbox', () => {
     const plain = extensionRow(1, { check: riskCheck() });
     expect(selectedByAll(plain)).to.equal(true);

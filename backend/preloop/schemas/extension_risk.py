@@ -25,6 +25,8 @@ class RiskCounts(BaseModel):
     unreadable: int
     #: An agent type, or several open versions: no single version to check.
     no_version: int
+    #: Hooks that Preloop installed. They need no check.
+    own: int = 0
 
 
 class RiskOverview(BaseModel):
@@ -158,6 +160,8 @@ class InventoryCheck(BaseModel):
     checked_at: str | None
     failure: str | None
     clear: bool
+    #: Every command of this hook was read and is one that Preloop installs.
+    own: bool = False
 
 
 class RiskEntry(ExtensionIdentity):

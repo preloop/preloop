@@ -22,6 +22,8 @@ export interface RiskCounts {
   unreadable: number;
   /** An agent type, or several open versions: no single version to check. */
   no_version: number;
+  /** Hooks whose whole command is one Preloop writes. Older servers omit it. */
+  own?: number;
 }
 
 export interface RiskOverview {

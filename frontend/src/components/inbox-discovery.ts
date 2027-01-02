@@ -73,7 +73,7 @@ interface InventoryItem {
   sources: string[];
   ready: boolean;
   blocked: boolean;
-  check: { risk?: string };
+  check: { risk?: string | null; own?: boolean };
   text: { state: string };
 }
 
@@ -405,7 +405,7 @@ export class InboxDiscovery extends LitElement {
                     ${item.versions.join(', ') || 'Version not reported'}
                     ${item.content_hash ? html`<short-hash label="content" .value=${item.content_hash}></short-hash>` : nothing}
                     ${item.blocked ? ' · Blocked' : ''}
-                    ${item.check.risk ? ' · Risk ' + item.check.risk : ''}
+                    ${item.check.own ? ' · Preloop’s own hook' : item.check.risk ? ' · Risk ' + item.check.risk : ''}
                     ${item.extension_kind !== 'agent' && item.text.state !== 'full' ? ' · Full text unavailable' : ''}
                     ${item.ready ? '' : ' · Review separately'}
                   </li>`;

@@ -856,7 +856,7 @@ Each v4 extension can carry one optional `details` object:
 | `plugin` | Parent plugin identifier for a bundled skill. |
 | `author` | The plugin manifest's `author.name`, or string-form author. Email and URL fields are excluded. |
 | `bundles` | Counts of skills, commands, hooks, MCP servers and agents in conventional plugin locations and safe manifest-declared locations. |
-| `hook_matchers` | Per matcher: sanitized matcher text, command count, and one `{executable, preloop_managed}` classification per command. Private matchers have `matcher_withheld: true`. Schema 5 adds `script` (the command runs a file by path, also behind `bash`, `python3` and similar) and `in_project` (that file belongs to the project that configured the hook). |
+| `hook_matchers` | Per matcher: sanitized matcher text, command count, and one `{executable, preloop_managed}` classification per command. `preloop_managed` is true only when the whole command is one Preloop writes. When the command text is stored, the server reads it and removes a flag the text does not support. Private matchers have `matcher_withheld: true`. Schema 5 adds `script` (the command runs a file by path, also behind `bash`, `python3` and similar) and `in_project` (that file belongs to the project that configured the hook). |
 
 Schema 5 adds decision metadata, so an approver can judge an extension
 without reading it first:
@@ -1442,6 +1442,16 @@ The Inbox still uses the model in **Settings → Account → Risk check of
 extensions** or the account default. People who manage both policies and
 agents can turn on automatic checks of new changes there.
 
+- **Preloop's own hooks.** A hook is shown as **Preloop's own hook** when every
+  command in it is, from first to last character, one that Preloop writes, and
+  the program stands where Preloop is installed: `preloop` by name,
+  `/usr/local/bin`, `/opt/preloop/bin`, `~/.local/bin`, or the Preloop folder
+  under `Program Files` or `AppData\Local` on Windows. It is not sent to a model
+  and counts neither as a risk nor as not read. A hook with anything added, such
+  as a second command, an environment variable or another flag, is checked like
+  every other hook. So is a Preloop command in any other folder. The check reads
+  the command, not the program: who can replace `preloop` on a computer can
+  change what the hook runs.
 - **What it means.** The check advises. A person approves or denies. "No risk
   found" names the model and says nothing more: a model can miss a risk. Text
   that was withheld, redacted, too long or not verified is shown as partly

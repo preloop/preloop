@@ -23,8 +23,10 @@ from preloop.models.crud.history_policy import (
     longest_history_promise,
     subscription_history_retention,
 )
+from preloop.models.crud import hook_ownership
 from preloop.models.crud.extension_risk_check import crud_extension_risk_check
 from preloop.services import extension_content as policy
+from preloop.services.preloop_hooks import read_hooks
 from preloop.utils.encryption import _get_fernet
 
 Pair = tuple[str, str]
@@ -200,6 +202,10 @@ class CRUDExtensionContent:
             "uploaded_fingerprint": workstation_fingerprint,
             "last_reported_at": moment,
         }
+        # The commands decide, and a kept row keeps its commands.
+        reading = read_hooks(item.document) if extension_kind == "hook" else None
+        if reading is not None:
+            values.update(preloop_commands=reading.commands, preloop_own=reading.own)
         model = models.ExtensionContent
         existing = db.execute(
             select(model)
@@ -216,9 +222,10 @@ class CRUDExtensionContent:
             ):
                 raise policy.ContentRejectedError(policy.REJECT_BUDGET)
             # The account lock serializes inserts as well as budget decisions.
+            content_id = model.generate_id()
             db.execute(
                 insert(model).values(
-                    id=model.generate_id(),
+                    id=content_id,
                     account_id=account_id,
                     extension_kind=extension_kind,
                     content_hash=content_hash,
@@ -226,6 +233,14 @@ class CRUDExtensionContent:
                     **values,
                 )
             )
+            if reading is not None:
+                hook_ownership.settle(
+                    db,
+                    account_id=account_id,
+                    content_id=content_id,
+                    content_hash=content_hash,
+                    reading=reading,
+                )
             return True, item.stored_bytes
         old_rank = _VERIFICATION_RANK.get(existing.verification, 0)
         new_rank = _VERIFICATION_RANK.get(item.verification, 0)
@@ -254,6 +269,9 @@ class CRUDExtensionContent:
             # spends or releases budget. Row-level redaction totals follow the
             # matchers now shown beside the stored commands.
             existing.last_reported_at = moment
+            if reading is not None and existing.preloop_commands is None:
+                # Stored by a version that did not read hooks yet.
+                self._classify(db, existing)
             if merged is not None:
                 document, delta = merged
                 existing.ciphertext = self._encrypt(document)
@@ -271,7 +289,30 @@ class CRUDExtensionContent:
         # A result describes the text that was read, not the one stored now.
         crud_extension_risk_check.forget(db, content_id=existing.id)
         db.flush()
+        if reading is not None:
+            hook_ownership.settle(
+                db,
+                account_id=account_id,
+                content_id=existing.id,
+                content_hash=content_hash,
+                reading=reading,
+            )
         return True, byte_delta
+
+    def _classify(self, db: Session, row: models.ExtensionContent) -> None:
+        """Read the stored commands of a hook and act on what they say."""
+        try:
+            reading = read_hooks(self.document(row))
+        except ValueError:
+            return
+        row.preloop_commands, row.preloop_own = reading.commands, reading.own
+        hook_ownership.settle(
+            db,
+            account_id=row.account_id,
+            content_id=row.id,
+            content_hash=row.content_hash,
+            reading=reading,
+        )
 
     def _encrypt(self, document: dict[str, Any]) -> bytes:
         text = json.dumps(document, separators=(",", ":"), sort_keys=True)

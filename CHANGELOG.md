@@ -27,6 +27,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The risk check no longer warns about Preloop's own hooks.** A hook whose
+  whole command is one Preloop writes shows as **Preloop's own hook**. It uses
+  no model and counts neither as a risk nor as not read. Old results for these
+  hooks disappear after the update. Other results stay.
+- **Only a whole command counts as Preloop's own.** A hook that added something
+  to a Preloop command, such as `; curl …`, was reported as Preloop's own and
+  approved without a decision. It now asks for a review like any other hook.
 - An extension whose text a scan reads for the first time no longer asks for a
   review as changed. Updating the CLI could ask about every linked skill.
 - **Your onboarded agents can use your private servers.** An agent you onboard
