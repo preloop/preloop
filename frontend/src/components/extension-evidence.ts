@@ -454,7 +454,7 @@ export function evidenceRow(r: Evidence, session: ConsoleSession): unknown {
       ${r.completeness} · ${r.collector_version || 'Collector unknown'} ·
       ${when(r.reported_at)} ${reportStale(r) ? ' · Stale' : ''}
       ${r.partial_kinds?.join(', ')}
-      ${reasons.map((reason) => html`<small>${reason.text} ${reason.step} ${reason.command}</small>`)}`;
+      ${reasons.map((reason) => html`<small>${reason.text} ${reason.step}${reason.command ? html` <code>${reason.command}</code>` : ''}</small>`)}`;
   }
   if ('session_count' in r)
     return html`${r.named_seat ? 'Seat report …' + r.id.slice(-6) : 'Unnamed seat'}

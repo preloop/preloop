@@ -74,6 +74,7 @@ import type {
   OperatorNoteSessionTargets,
   AgentControlVoiceTranscriptRequest,
   ManagedAgentDetailResponse,
+  ManagedAgentPrivateServers,
   ManagedAgentSummary,
   ManagedAgentModelBindingSummary,
   ManagedAgentUpdateRequest,
@@ -3504,6 +3505,25 @@ export async function updateAccountAgent(
       response.status
     );
   }
+  return response.json();
+}
+
+/** Confirm an agent as your own, so it can use your private servers. */
+export async function confirmAgentPrivateServers(
+  agentId: string
+): Promise<ManagedAgentPrivateServers> {
+  const response = await fetchWithAuth(
+    `${REST_API_PREFIX}/agents/${encodeURIComponent(agentId)}/private-servers`,
+    { method: 'POST' }
+  );
+  if (!response.ok)
+    throw new ApiError(
+      extractErrorMessage(
+        await response.json().catch(() => ({})),
+        'Could not confirm this agent'
+      ),
+      response.status
+    );
   return response.json();
 }
 

@@ -19,6 +19,7 @@ from preloop.models.crud import (
 )
 from preloop.models.crud.managed_agent_enrollment import pending_enrollment_expires_at
 from preloop.models.crud.membership_lifecycle import require_active_membership
+from preloop.models.crud.server_access import signed_in_context
 from preloop.schemas.gateway_usage import ManagedAgentCredentialCreateRequest
 from preloop.services.managed_agent_onboarding_cleanup import parse_created_resources
 
@@ -248,6 +249,7 @@ def apply(
                 "user_id": str(user.id),
                 "username": user.username,
             },
+            **signed_in_context(user),
         },
         commit=False,
     )

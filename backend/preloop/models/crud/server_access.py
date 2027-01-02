@@ -1,12 +1,12 @@
 """Member binding, visibility and administration for external tools."""
 
-from datetime import datetime, timezone
+from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 from sqlalchemy import and_, or_, select
-from sqlalchemy.orm import Session, aliased
+from sqlalchemy.orm import Session
 
 from preloop.models import models
 
@@ -171,61 +171,275 @@ def key_member(db: Session, caller: Any) -> UUID | None:
     return exclusive_agent_member(db, account, agent_id, key)
 
 
+#: Key context field naming the member who was signed in when Preloop issued an
+#: agent's key, or who later confirmed the agent. Only the server writes it.
+SIGNED_IN_MEMBER = "signed_in_member_id"
+
+#: Why an agent cannot use its owner's private servers, as its owner reads it.
+AGENT_REFUSALS = {
+    "unavailable": "This agent has no active owner, so it cannot use private servers.",
+    "inactive": "This agent is not active, so it cannot use your private servers.",
+    "shared": (
+        "This agent is shared with other accounts, so it cannot use your private "
+        "servers."
+    ),
+    "others_start": (
+        "Other people may start sessions on this agent without asking you, so it "
+        "cannot use your private servers."
+    ),
+    "no_key": "This agent has no active key, so it cannot use your private servers.",
+    "many_keys": (
+        "This agent has more than one active key, so Preloop cannot tell that only "
+        "you use it. Revoke the keys it does not need."
+    ),
+    "key_by_other": (
+        "Someone else created this agent's key, so it cannot use your private "
+        "servers. Onboard the agent again from your own sign-in."
+    ),
+    "set_up_by_other": (
+        "Someone else set up this agent, so it cannot use your private servers. "
+        "Onboard the agent again from your own sign-in."
+    ),
+    "not_onboarded": (
+        "This agent was not onboarded from your own sign-in, so it cannot use your "
+        "private servers."
+    ),
+    "unconfirmed": (
+        "Preloop has no record that you were signed in when this agent's key was "
+        "created, so the agent cannot use your private servers until you confirm "
+        "that it is yours."
+    ),
+}
+
+
+@dataclass(frozen=True)
+class AgentMember:
+    """The member an agent counts as, or why it counts as nobody.
+
+    Attributes:
+        member_id: The agent's owner when exclusive use is proven.
+        refusal: A key of ``AGENT_REFUSALS`` when it is not.
+        key_id: The only active key, when there is exactly one.
+    """
+
+    member_id: UUID | None = None
+    refusal: str | None = None
+    key_id: UUID | None = None
+
+    @property
+    def reason(self) -> str | None:
+        """The refusal as one sentence for the agent's owner."""
+        return AGENT_REFUSALS[self.refusal] if self.refusal else None
+
+
+def signed_in_context(user: Any) -> dict[str, str]:
+    """Key context that records a person's own sign-in at issuance.
+
+    Args:
+        user: The authenticated caller of the issuing request.
+
+    Returns:
+        The marker for a console or CLI sign-in. Empty for an API key, an
+        operator acting as the member, a chat button or an agent's change.
+    """
+    from preloop.utils import permissions
+
+    auth = vars(user)
+    token = auth.get("_auth_token_data")
+    if (
+        not auth.get("_auth_session_digest")
+        or auth.get("_auth_api_key") is not None
+        or auth.get("_auth_impersonated")
+        or (token is not None and token.claims.get("impersonated_by"))
+        or auth.get("_auth_bound_channel_action")
+        or permissions.current_mutation.get() is not None
+    ):
+        return {}
+    return {SIGNED_IN_MEMBER: str(user.id)}
+
+
 def exclusive_agent_member(
     db: Session, account: UUID, agent_id: UUID, key: UUID | None
 ) -> UUID | None:
     """Check the sole live issuance for an agent preview or an exact dispatch key."""
-    a, k, c = models.ManagedAgent, models.ApiKey, models.ManagedAgentCredential
+    return agent_member(db, account, agent_id, key).member_id
+
+
+def agent_member(
+    db: Session, account: UUID, agent_id: UUID, key: UUID | None
+) -> AgentMember:
+    """Decide whether an agent is used by its owner alone, from current data.
+
+    Two kinds of agent qualify: one issued through Agent Access by its owner,
+    and one its owner onboarded from their own sign-in. Either way the owner
+    must have created its only active key. A share, a second key, a key made by
+    anyone else, or consent for others to start sessions ends exclusive use.
+
+    Args:
+        db: Active session.
+        account: The account the agent must belong to.
+        agent_id: The agent.
+        key: The key a live call presented, or None to ask about the agent.
+
+    Returns:
+        The owner, or the first reason the agent does not count as its owner.
+    """
+    a, c, k = models.ManagedAgent, models.ManagedAgentCredential, models.ApiKey
     issued, share, member = models.AgentAccess, models.ResourceShare, models.User
-    other = aliased(c)
-    # A private selection issued by its owner, still bound to that exact key.
-    # An administrator's key, a second credential or a share breaks exclusivity.
-    return db.scalar(
-        select(member.id)
-        .join(a, a.owner_user_id == member.id)
-        .join(issued, issued.agent_id == a.id)
-        .join(c, c.id == issued.credential_id)
-        .join(k, k.id == c.api_key_id)
-        .where(
-            member.is_active,
-            member.account_id == account,
-            a.id == agent_id,
-            a.account_id == account,
-            a.lifecycle_state == "active",
-            issued.account_id == account,
-            issued.user_id == member.id,
-            issued.tool_set_id == a.tool_set_id,
-            issued.tool_set_id == k.tool_set_id,
-            c.account_id == account,
-            c.created_by_user_id == member.id,
-            c.managed_agent_id == a.id,
-            c.status == "active",
-            c.revoked_at.is_(None),
-            k.id == key if key is not None else k.id.is_not(None),
-            k.user_id == member.id,
-            k.account_id == account,
-            k.is_active,
-            k.credential_type == "legacy",
-            k.ci_principal_id.is_(None),
-            or_(
-                k.expires_at.is_(None),
-                k.expires_at > datetime.now(timezone.utc).replace(tzinfo=None),
-            ),
-            ~select(other.id)
-            .where(
-                other.managed_agent_id == agent_id,
-                other.id != c.id,
-                other.status == "active",
-            )
-            .exists(),
-            ~select(share.id)
+    enrolled = models.ManagedAgentEnrollment
+    agent = db.execute(
+        select(
+            a.lifecycle_state,
+            a.others_may_start_sessions,
+            a.tool_set_id,
+            a.enrolled_via,
+            member.id.label("owner"),
+            issued.user_id.label("issued_by"),
+            issued.credential_id.label("issued_credential"),
+            issued.tool_set_id.label("issued_set"),
+            select(share.id)
             .where(
                 share.resource_type == "managed_agent",
-                share.resource_id == agent_id,
+                share.resource_id == a.id,
                 share.revoked_at.is_(None),
             )
-            .exists(),
+            .exists()
+            .label("shared"),
+            select(enrolled.created_by_user_id)
+            .where(
+                enrolled.account_id == account,
+                enrolled.managed_agent_id == a.id,
+                enrolled.enrollment_type == "runtime_session_bootstrap",
+            )
+            .order_by(enrolled.created_at.desc(), enrolled.id.desc())
+            .limit(1)
+            .scalar_subquery()
+            .label("set_up_by"),
         )
+        .outerjoin(
+            member,
+            and_(
+                member.id == a.owner_user_id,
+                member.account_id == account,
+                member.is_active,
+            ),
+        )
+        .outerjoin(issued, and_(issued.agent_id == a.id, issued.account_id == account))
+        .where(a.id == agent_id, a.account_id == account)
+    ).one_or_none()
+    if agent is None or agent.owner is None:
+        return AgentMember(refusal="unavailable")
+    if agent.lifecycle_state != "active":
+        return AgentMember(refusal="inactive")
+    if agent.shared:
+        return AgentMember(refusal="shared")
+    if agent.others_may_start_sessions == "allow":
+        # Anyone in the account could drive the owner's tools through it. With
+        # "ask me", the owner approves each session another person starts.
+        return AgentMember(refusal="others_start")
+    # An expired or half-revoked credential still counts as a second one.
+    keys = db.execute(
+        select(c, k)
+        .join(k, k.id == c.api_key_id)
+        .where(c.managed_agent_id == agent_id, c.status == "active")
+        .limit(2)
+        .execution_options(populate_existing=True)
+    ).all()
+    if len(keys) > 1:
+        return AgentMember(refusal="many_keys")
+    if not keys:
+        return AgentMember(refusal="no_key")
+    credential, api_key = keys[0]
+    if (
+        credential.account_id != account
+        or credential.revoked_at is not None
+        or api_key.account_id != account
+        or not api_key.is_valid()
+        or api_key.requires_machine_authorization
+        or (key is not None and api_key.id != key)
+    ):
+        return AgentMember(refusal="no_key")
+    if credential.created_by_user_id != agent.owner or api_key.user_id != agent.owner:
+        return AgentMember(refusal="key_by_other", key_id=api_key.id)
+    if agent.issued_credential is not None:
+        # A private selection issued by its owner, still bound to that exact key.
+        if (
+            agent.issued_by == agent.owner
+            and agent.issued_credential == credential.id
+            and agent.issued_set is not None
+            and agent.issued_set == agent.tool_set_id == api_key.tool_set_id
+        ):
+            return AgentMember(member_id=agent.owner, key_id=api_key.id)
+        return AgentMember(refusal="not_onboarded", key_id=api_key.id)
+    context = api_key.context_data if isinstance(api_key.context_data, dict) else {}
+    if (
+        agent.enrolled_via != "runtime_session_token"
+        or context.get("credential_kind") != "managed_agent_durable"
+        or str(context.get("managed_agent_id")) != str(agent_id)
+        or "unattended_enrollment" in context
+    ):
+        # Enrollment tokens, device rollouts and agents registered by hand run
+        # as a service, whoever holds the key that created them.
+        return AgentMember(refusal="not_onboarded", key_id=api_key.id)
+    if agent.set_up_by != agent.owner:
+        return AgentMember(refusal="set_up_by_other", key_id=api_key.id)
+    if context.get(SIGNED_IN_MEMBER) != str(agent.owner):
+        return AgentMember(refusal="unconfirmed", key_id=api_key.id)
+    return AgentMember(member_id=agent.owner, key_id=api_key.id)
+
+
+def confirm_agent(db: Session, user: models.User, agent_id: UUID) -> AgentMember:
+    """Record that the signed-in owner vouches for an agent's only key.
+
+    Keys issued before Preloop recorded the sign-in cannot prove it. Everything
+    else is checked again here, and on every later call.
+
+    Args:
+        db: Active session. The caller commits.
+        user: The agent's owner, in their own console session.
+        agent_id: The agent.
+
+    Returns:
+        The decision after the change. Unchanged when confirming cannot help.
+    """
+    a, k = models.ManagedAgent, models.ApiKey
+    owned = db.scalar(
+        select(a.id)
+        .where(
+            a.id == agent_id,
+            a.account_id == user.account_id,
+            a.owner_user_id == user.id,
+        )
+        .with_for_update()
+    )
+    if owned is None:
+        return AgentMember(refusal="unavailable")
+    current = agent_member(db, user.account_id, agent_id, None)
+    marker = signed_in_context(user)
+    if current.refusal != "unconfirmed" or not marker:
+        return current
+    api_key = db.scalars(
+        select(k).where(k.id == current.key_id).with_for_update()
+    ).one()
+    api_key.context_data = {**(api_key.context_data or {}), **marker}
+    db.flush()
+    return agent_member(db, user.account_id, agent_id, None)
+
+
+def owns_private(db: Session, user: models.User) -> bool:
+    """Whether the member has a server that only they can use."""
+    s = models.MCPServer
+    return (
+        db.scalar(
+            select(s.id)
+            .where(
+                s.account_id == user.account_id,
+                s.owner_user_id == user.id,
+                private_sql(s),
+            )
+            .limit(1)
+        )
+        is not None
     )
 
 

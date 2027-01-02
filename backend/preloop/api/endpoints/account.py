@@ -70,6 +70,7 @@ from preloop.models.crud import (
     crud_runtime_session_activity,
     crud_runtime_session_artifact,
     crud_user,
+    server_access,
     tool_sets,
 )
 from preloop.models.db.session import get_db_session, get_session_factory
@@ -122,6 +123,7 @@ from preloop.schemas.gateway_usage import (
     ManagedAgentCredentialFirstUse,
     ManagedAgentCredentialSummary,
     ManagedAgentDetailResponse,
+    ManagedAgentPrivateServers,
     ManagedAgentToolSetup,
     ManagedAgentEnrollmentCancelRequest,
     ManagedAgentEnrollmentCancelResponse,
@@ -1104,6 +1106,39 @@ def _agent_tool_setup(
     )
 
 
+def _agent_private_servers(
+    db: Session, user: UserModel, agent: models.ManagedAgent
+) -> ManagedAgentPrivateServers | None:
+    """Whether the agent reaches the reader's own private servers, and why not.
+
+    Args:
+        db: Request session.
+        user: The reader.
+        agent: The agent on the page.
+
+    Returns:
+        The state, or None for anyone but the agent's owner and for an owner
+        without a private server.
+    """
+    if (
+        agent.owner_user_id is None
+        or agent.owner_user_id != user.id
+        or not server_access.owns_private(db, user)
+    ):
+        return None
+    if not server_access.allowed(db, user):
+        return ManagedAgentPrivateServers(
+            available=False,
+            reason="An administrator turned off private servers for members.",
+        )
+    found = server_access.agent_member(db, agent.account_id, agent.id, None)
+    return ManagedAgentPrivateServers(
+        available=found.member_id == user.id,
+        reason=found.reason,
+        can_confirm=found.refusal == "unconfirmed",
+    )
+
+
 def _build_managed_agent_detail_response(
     db: Session,
     *,
@@ -1292,6 +1327,11 @@ def _build_managed_agent_detail_response(
         sessions_withheld=not can_see_sessions,
         tool_setup=(
             _agent_tool_setup(db, current_user, agent_row) if include_identity else None
+        ),
+        private_servers=(
+            _agent_private_servers(db, current_user, agent_row)
+            if include_identity
+            else None
         ),
         credentials=[
             ManagedAgentCredentialSummary(**item)
@@ -3682,6 +3722,7 @@ async def create_account_managed_agent_credential(
                 "user_id": str(current_user.id),
                 "username": current_user.username,
             },
+            **server_access.signed_in_context(current_user),
         },
     )
     credential = crud_managed_agent_credential.create_for_agent(
@@ -3718,6 +3759,47 @@ async def create_account_managed_agent_credential(
         ),
         token=presented_token,
     )
+
+
+@router.post(
+    "/agents/{agent_id}/private-servers",
+    response_model=ManagedAgentPrivateServers,
+)
+@require_permission("manage_own_agents")
+def confirm_account_managed_agent_private_servers(
+    agent_id: UUID,
+    request: Request,
+    current_user: UserModel = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> ManagedAgentPrivateServers:
+    """Confirm an agent as your own, so it can use your private servers.
+
+    For agents onboarded before Preloop recorded the sign-in behind their key.
+    Only the owner can confirm, from a console sign-in. An agent that is shared,
+    has a second key or was set up by anyone else stays refused.
+    """
+    from preloop.services.key_reveal import require_person
+
+    ensure_permission_in_oss(db, current_user, "manage_own_agents")
+    require_person(request, current_user)
+    agent = crud_managed_agent.get_for_account(
+        db, account_id=str(current_user.account_id), agent_id=str(agent_id)
+    )
+    if agent is None or agent.owner_user_id != current_user.id:
+        raise HTTPException(404, "Managed agent not found")
+    found = server_access.confirm_agent(db, current_user, agent.id)
+    if found.member_id != current_user.id:
+        db.rollback()
+        raise HTTPException(409, found.reason)
+    db.commit()
+    log_config_change(
+        db,
+        user=current_user,
+        config_type="managed_agent_private_servers",
+        action="confirmed",
+        new_value={"id": str(agent_id)},
+    )
+    return ManagedAgentPrivateServers(available=server_access.allowed(db, current_user))
 
 
 @router.delete(

@@ -436,7 +436,12 @@ class CRUDDiscoveredExtension:
                     "fingerprint": device,
                     "collector_version": collector,
                     "completeness": completeness,
-                    "reasons": errors or generic or [],
+                    # The report-wide codes cover every scan, such as an app
+                    # that did not answer. They explain missing extensions only
+                    # when the extension scan itself was not complete.
+                    "reasons": errors
+                    or (generic if completeness != "complete" else None)
+                    or [],
                     "partial_kinds": partial_kinds,
                     "reported_at": reported_at,
                 }

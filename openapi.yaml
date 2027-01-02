@@ -10674,6 +10674,50 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/agents/{agent_id}/private-servers:
+    post:
+      tags:
+      - Account
+      summary: Confirm Account Managed Agent Private Servers
+      description: 'Confirm an agent as your own, so it can use your private servers.
+
+
+        For agents onboarded before Preloop recorded the sign-in behind their key.
+
+        Only the owner can confirm, from a console sign-in. An agent that is shared,
+
+        has a second key or was set up by anyone else stays refused.'
+      operationId: confirm_account_managed_agent_private_servers_api_v1_agents__agent_id__private_servers_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: agent_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Agent Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ManagedAgentPrivateServers'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/agents/{agent_id}/credentials/{credential_id}:
     delete:
       tags:
@@ -97799,6 +97843,12 @@ components:
           - type: 'null'
           description: Only on identity reads of a tools-only agent the reader may
             manage.
+        private_servers:
+          anyOf:
+          - $ref: '#/components/schemas/ManagedAgentPrivateServers'
+          - type: 'null'
+          description: Only on identity reads by the agent's owner, when they have
+            a private server.
         session_total:
           anyOf:
           - type: integer
@@ -98389,6 +98439,27 @@ components:
       - removed
       title: ManagedAgentOnboardingRollbackResponse
       description: Result of an onboarding rollback.
+    ManagedAgentPrivateServers:
+      properties:
+        available:
+          type: boolean
+          title: Available
+        reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Reason
+          description: Why it cannot, in one sentence. Null when it can.
+        can_confirm:
+          type: boolean
+          title: Can Confirm
+          description: The owner can allow it by confirming the agent as theirs.
+          default: false
+      type: object
+      required:
+      - available
+      title: ManagedAgentPrivateServers
+      description: Whether an agent can use its owner's private servers.
     ManagedAgentRegisterRequest:
       properties:
         display_name:

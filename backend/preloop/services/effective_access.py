@@ -42,7 +42,7 @@ from preloop.models.crud import (
 )
 from preloop.models.crud import upstream_connections as connections
 from preloop.models.crud.tool_configuration import get_tool_config_for_route
-from preloop.services import member_asks
+from preloop.services import member_asks, runner_mcp
 from preloop.services.policy_reads import PolicyReads, read_once
 
 if TYPE_CHECKING:
@@ -727,6 +727,86 @@ def rest_restriction(
     return None
 
 
+def _private_caller(
+    db: Session,
+    account_id: UUID,
+    kind: SubjectKind | Literal["flow"],
+    caller: _Caller,
+    user_id: UUID | None,
+    agent_id: UUID | None,
+    issued_key: IssuedKey | None,
+    overlay: AgentOverlay | None,
+) -> server_access.AgentMember:
+    """The member a private server would see behind this caller.
+
+    Uses the gateway's own checks, so a preview never allows what it refuses.
+
+    Args:
+        db: Read-only session.
+        account_id: The account of the preview.
+        kind: The kind of caller.
+        caller: The resolved caller.
+        user_id: The member, or the owner of the agent or flow.
+        agent_id: The saved agent, if any.
+        issued_key: The saved key the caller would present.
+        overlay: Proposed agent settings.
+
+    Returns:
+        The member, or the reason the caller counts as nobody.
+    """
+    if overlay and overlay.new:
+        # Its owner issues the key when creating it.
+        return server_access.AgentMember(member_id=overlay.owner_id)
+    if kind == "agent" and agent_id:
+        found = server_access.agent_member(
+            db, account_id, agent_id, issued_key.id if issued_key else None
+        )
+        if overlay and found.member_id != overlay.owner_id:
+            return replace(found, member_id=None)
+        return found
+    if kind in {"flow", "invitee"}:
+        return server_access.AgentMember()
+    if issued_key:
+        return server_access.AgentMember(
+            member_id=server_access.key_member(
+                db, replace(caller, api_key_id=str(issued_key.id))
+            )
+        )
+    return server_access.AgentMember(member_id=user_id)
+
+
+def _private_stage(
+    db: Session,
+    server: models.MCPServer,
+    member: server_access.AgentMember,
+    user_id: UUID | None,
+) -> Stage | None:
+    """Refuse a private server to everyone but its owner.
+
+    Args:
+        db: Read-only session.
+        server: The server of the previewed tool.
+        member: The member the caller counts as.
+        user_id: The member behind the caller. Only the server's owner reads
+            why their own agent is refused.
+
+    Returns:
+        The refusal, or None when the owner is calling or the server is shared.
+    """
+    if not runner_mcp.private(server):
+        return None
+    detail = ""
+    if server.owner_user_id is None or member.member_id != server.owner_user_id:
+        detail = "Only the owner can use this server"
+        if member.reason and user_id == server.owner_user_id:
+            detail = member.reason
+    else:
+        owner = crud_user.get(db, id=server.owner_user_id)
+        if owner is None or not server_access.allowed(db, owner):
+            detail = "An administrator turned off private servers for members"
+    return Stage("audience", "Who can use it", "block", detail) if detail else None
+
+
 def preview_access(
     db: Session,
     *,
@@ -940,6 +1020,33 @@ def preview_access(
                 refusal = rest_restriction(methods, tool_name)
                 if refusal:
                     stages.append(Stage("rest", "REST service", "block", refusal))
+        if runner_mcp.private(server):
+            target = server
+            audience = read_once(
+                reads,
+                ("audience", server_id),
+                lambda: _private_stage(
+                    db,
+                    target,
+                    read_once(
+                        reads,
+                        ("private_caller",),
+                        lambda: _private_caller(
+                            db,
+                            account_id,
+                            subject_kind,
+                            caller,
+                            user_id,
+                            agent_id,
+                            issued_key,
+                            agent_overlay,
+                        ),
+                    ),
+                    user_id,
+                ),
+            )
+            if audience:
+                stages.append(audience)
 
     sources = (
         invitee_sources

@@ -1319,6 +1319,16 @@ export interface ManagedAgentDetailResponse {
   devices?: ManagedAgentDevice[];
   /** Only for a tools-only agent the reader may manage. */
   tool_setup?: ManagedAgentToolSetup | null;
+  /** Only for the agent's owner, when they have a private server. */
+  private_servers?: ManagedAgentPrivateServers | null;
+}
+
+export interface ManagedAgentPrivateServers {
+  available: boolean;
+  /** Why the agent cannot use them, in one sentence. */
+  reason?: string | null;
+  /** The owner can allow it by confirming the agent as theirs. */
+  can_confirm?: boolean;
 }
 
 export interface ManagedAgentDevice {

@@ -266,18 +266,19 @@ async function route(
   return json({}, 404);
 }
 
-async function mount(search = ''): Promise<AgentDetailView> {
+async function mount(
+  search = '',
+  heading = 'h1[data-agent-heading]'
+): Promise<AgentDetailView> {
   const element = document.createElement(
     'agent-detail-view'
   ) as AgentDetailView;
   window.history.replaceState(null, '', '/console/agents/agent-1' + search);
   element.onBeforeEnter({ params: { agentId: 'agent-1' }, search });
   await fixture(element);
-  await waitUntil(
-    () => element.shadowRoot!.querySelector('h1[data-agent-heading]'),
-    'heading',
-    { timeout: 3000 }
-  );
+  await waitUntil(() => element.shadowRoot!.querySelector(heading), 'heading', {
+    timeout: 3000,
+  });
   return element;
 }
 
@@ -1121,6 +1122,45 @@ describe('AgentDetailView in the new console', () => {
       });
     });
   });
+
+  for (const consoleName of ['new', 'classic'])
+    it(`says why private servers are refused and lets the owner confirm in the ${consoleName} console`, async () => {
+      setNewConsoleForTest(consoleName === 'new');
+      const reason = 'Preloop has no record that you were signed in.';
+      let posts = 0;
+      fetchStub.callsFake(
+        async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = String(input);
+          if (url.endsWith('/agents/agent-1/private-servers')) {
+            posts++;
+            return posts === 1
+              ? Response.json({ detail: 'Try again.' }, { status: 409 })
+              : Response.json({ available: true, can_confirm: false });
+          }
+          const response = await route(input, init);
+          if (!/\/agents\/agent-1(\?|$)/.test(url)) return response;
+          return Response.json({
+            ...(await response.json()),
+            private_servers: { available: false, reason, can_confirm: true },
+          });
+        }
+      );
+      const selector = '[data-testid="private-servers"]';
+      const el = await mount('?tab=rules', selector);
+      const row = () => $(el, selector);
+      expect(row()!.textContent).to.contain(reason);
+      expect(row()!.closest('details'), 'always in view').to.equal(null);
+      (row()!.querySelector('sl-button') as HTMLElement).click();
+      await waitUntil(() => row()!.querySelector('[role="alert"]'), 'refusal');
+      expect(row()!.textContent).to.contain('Try again.');
+      (row()!.querySelector('sl-button') as HTMLElement).click();
+      await waitUntil(
+        () => row()!.textContent!.includes('This agent can use them.'),
+        'confirmed'
+      );
+      expect(row()!.querySelector('sl-button')).to.equal(null);
+      expect(posts).to.equal(2);
+    });
 
   describe('changing who may start a session', () => {
     const REV = 'd'.repeat(64);
