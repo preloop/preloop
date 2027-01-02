@@ -271,7 +271,9 @@ def test_version_change_without_hash(
 
 
 @pytest.mark.parametrize("ruled", [False, True])
-@pytest.mark.parametrize("case", ["first", "added", "changed", "stale"])
+@pytest.mark.parametrize(
+    "case", ["first", "added", "changed", "stale", "first_read", "changed_unread"]
+)
 def test_decision_surfaces(
     client: TestClient,
     db_session: Session,
@@ -303,12 +305,22 @@ def test_decision_surfaces(
         previous = [] if case == "added" else [extension(content_hash=original)]
         store(db, account, report(previous))
         discovery_review.reported(db, account, "a" * 64)
+    if case in ("first_read", "changed_unread"):
+        # An older CLI could not read it. Once its text was known, a later
+        # unreadable scan must not hide a change.
+        scans = [original, None] if case == "changed_unread" else [None]
+        for minute, known in enumerate(scans):
+            at = NOW + timedelta(minutes=minute)
+            status = "ok" if known else "unreadable"
+            row = extension(content_hash=known, content_hash_status=status)
+            store(db, account, report([row], at=at), now=at)
+            discovery_review.reported(db, account, "a" * 64)
     later = NOW + timedelta(hours=1)
     store(db, account, report([current], at=later), now=later)
     discovery_review.reported(db, account, "a" * 64)
     db.commit()
 
-    expected = int(ruled or case != "first")
+    expected = int(ruled or case not in ("first", "first_read"))
     assert len(inbox(db, test_user)) == expected
     if not ruled:
         key = "discovery:claude_code:plugin:" + current["id"]
