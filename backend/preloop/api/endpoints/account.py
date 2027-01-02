@@ -3799,7 +3799,11 @@ def confirm_account_managed_agent_private_servers(
         action="confirmed",
         new_value={"id": str(agent_id)},
     )
-    return ManagedAgentPrivateServers(available=server_access.allowed(db, current_user))
+    # The same answer as the page, also when an administrator turned private
+    # servers off meanwhile. None means the owner has no private server now.
+    return _agent_private_servers(db, current_user, agent) or (
+        ManagedAgentPrivateServers(available=True)
+    )
 
 
 @router.delete(

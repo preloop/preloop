@@ -545,3 +545,18 @@ async def test_preview_for_other_callers(world: World) -> None:
             arguments={},
         )
         assert preview.outcome == outcome, (kind, preview.stages)
+
+
+def test_confirm_while_private_servers_are_off(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The answer to the button always says why, like the page itself."""
+    agent_id = world.onboard()
+    _context(signed_in_member_id=None)(world, agent_id)
+    world.db.commit()
+    world.sign_in(world.owner, "browser")
+    monkeypatch.setattr(server_access, "allowed", lambda *_: False)
+    response = world.client.post(f"/api/v1/agents/{agent_id}/private-servers")
+    assert response.status_code == 200, response.text
+    assert response.json() == world.page(agent_id)
+    assert response.json()["reason"]
