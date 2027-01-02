@@ -173,11 +173,14 @@ def app(shared_app: fastapi.FastAPI, db_session: Session) -> Iterator[fastapi.Fa
     from preloop.models.db.session import get_db_session
 
     overrides = shared_app.dependency_overrides
+    installed = dict(overrides)
     overrides[get_db_session] = lambda: db_session
     # Signing in replaces the member, so look the member up on every request.
     overrides[get_current_actor] = lambda: overrides[get_current_active_user]()
     yield shared_app
+    # Keep what plugins installed when the app was built.
     overrides.clear()
+    overrides.update(installed)
 
 
 @pytest.fixture
