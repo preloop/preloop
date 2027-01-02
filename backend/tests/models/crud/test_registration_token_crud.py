@@ -1,9 +1,16 @@
 """Tests for RegistrationToken CRUD operations."""
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
+from pathlib import Path
+from threading import Barrier
+from uuid import uuid4
+
+from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
+from preloop.models import models
 from preloop.models.crud import crud_registration_token
 
 
@@ -80,6 +87,60 @@ class TestRegistrationTokenCRUD:
         assert result.id == created.id
         assert result.is_consumed is True
         assert result.used_at is not None
+
+    def test_concurrent_consumption(self, tmp_path: Path) -> None:
+        """Only one session can redeem a token both have cached as unused."""
+        engine = create_engine(f"sqlite:///{tmp_path / 'registration.db'}")
+        try:
+            models.RegistrationToken.__table__.create(engine)
+            with Session(engine) as db:
+                token = crud_registration_token.create_token(
+                    db, user_id=uuid4(), grants_decision_scope=True
+                ).token
+
+            ready = Barrier(2, timeout=10)
+
+            def redeem() -> bool:
+                """Keep the original row in this session's identity map."""
+                with Session(engine, expire_on_commit=False) as db:
+                    cached = crud_registration_token.get_by_token(db, token=token)
+                    assert cached is not None and cached.is_valid
+                    db.commit()  # Release the read transaction but retain the row.
+                    ready.wait()
+                    result = crud_registration_token.validate_and_consume(
+                        db, token=token
+                    )
+                    if result is None:
+                        return False
+                    assert result.is_consumed and result.used_at is not None
+                    assert result.grants_decision_scope
+                    return True
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                attempts = [pool.submit(redeem) for _ in range(2)]
+                assert sum(attempt.result() for attempt in attempts) == 1
+        finally:
+            engine.dispose()
+
+    def test_consumption_transaction(
+        self, db_session: Session, test_user: models.User
+    ) -> None:
+        """A caller can roll back a claim and a rejected retry leaves work open."""
+        token = crud_registration_token.create_token(
+            db_session, user_id=test_user.id
+        ).token
+        connection = db_session.connection()
+        outer = connection.begin_nested()
+        with Session(connection, join_transaction_mode="create_savepoint") as db:
+            claim = db.begin()
+            assert crud_registration_token.validate_and_consume(db, token=token)
+            assert not claim.is_active
+            transaction = db.get_transaction() or db.begin()
+            assert crud_registration_token.validate_and_consume(db, token=token) is None
+            assert db.get_transaction() is transaction
+
+        outer.rollback()
+        assert crud_registration_token.validate_and_consume(db_session, token=token)
 
     def test_validate_and_consume_invalid_token(self, db_session: Session):
         """Test validate_and_consume returns None for invalid token."""

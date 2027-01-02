@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 from uuid import UUID
 
+from sqlalchemy import update
 from sqlalchemy.orm import Session
 
 from ..models.registration_token import RegistrationToken
@@ -79,18 +80,22 @@ class CRUDRegistrationToken(CRUDBase[RegistrationToken]):
         Returns:
             RegistrationToken if valid and consumed, None if invalid or expired
         """
-        token_obj = self.get_by_token(db, token=token)
-
-        if not token_obj:
+        # Match is_expired's inclusive boundary on the naive UTC column.
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
+        token_obj = db.scalar(
+            update(RegistrationToken)
+            .where(
+                RegistrationToken.token == token,
+                RegistrationToken.is_consumed.is_(False),
+                RegistrationToken.expires_at >= now,
+            )
+            .values(is_consumed=True, used_at=now)
+            .returning(RegistrationToken)
+            .execution_options(synchronize_session=False, populate_existing=True)
+        )
+        if token_obj is None:
             return None
 
-        # Check if valid (not consumed and not expired)
-        if not token_obj.is_valid:
-            return None
-
-        # Mark as consumed
-        token_obj.consume()
-        db.add(token_obj)
         db.commit()
         db.refresh(token_obj)
 
