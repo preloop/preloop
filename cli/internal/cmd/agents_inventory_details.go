@@ -349,17 +349,12 @@ func (s *extensionScan) hookCommand(command, scope string) extensionHookCommand 
 	if hidden || !detailExecutablePattern.MatchString(safe) {
 		safe = "unknown"
 	}
-	managed := false
-	args := strings.Fields(rest)
-	if (safe == "preloop" || safe == "preloop.exe") && len(args) >= 2 {
-		managed = args[0] == "usage" && args[1] == "hook"
-		if args[0] == "agents" {
-			for _, name := range []string{"permission-hook", "session-hook", "stop-hook", "activity-hook", "session-end-hook"} {
-				managed = managed || args[1] == name
-			}
-		}
+	// The whole command decides, not its first words: see agents_preloop_hooks.go.
+	own := preloopHookProgram(command)
+	if own != "" {
+		safe = own
 	}
-	return extensionHookCommand{Executable: safe, PreloopManaged: managed, Script: script, InProject: inProject}
+	return extensionHookCommand{Executable: safe, PreloopManaged: own != "", Script: script, InProject: inProject}
 }
 
 // bundleFile records a command or agent a plugin provides as its own row,

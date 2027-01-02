@@ -94859,6 +94859,10 @@ components:
         clear:
           type: boolean
           title: Clear
+        own:
+          type: boolean
+          title: Own
+          default: false
       type: object
       required:
       - status
@@ -111400,6 +111404,10 @@ components:
         no_version:
           type: integer
           title: No Version
+        own:
+          type: integer
+          title: Own
+          default: 0
       type: object
       required:
       - unchecked

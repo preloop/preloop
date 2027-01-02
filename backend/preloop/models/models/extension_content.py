@@ -68,6 +68,11 @@ class ExtensionContent(Base):
     #: ``unverified``: all stored text was redacted. ``none``: no text stored.
     verification: Mapped[str] = mapped_column(String(16), server_default="none")
     redacted: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
+    #: Hooks only: how many commands can be Preloop's own at most, as far as the
+    #: stored text shows. NULL when no text was read.
+    preloop_commands: Mapped[int | None] = mapped_column(Integer)
+    #: Every command of the hook was read and is Preloop's own.
+    preloop_own: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
     redaction_rules: Mapped[str | None] = mapped_column(String(64))
     collector_version: Mapped[str | None] = mapped_column(String(64))
     uploaded_fingerprint: Mapped[str | None] = mapped_column(String(128))

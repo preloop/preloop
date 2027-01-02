@@ -1088,6 +1088,8 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
         "discovery_start",
         # One new, empty table for console sign-ins; their refresh fills it.
         "20270323_console_session",
+        # Two facts per stored hook; existing text is read after the deploy.
+        "20270325_hook_ownership",
     ):
         assert script.get_revision(name).down_revision == parent
         parent = name

@@ -466,7 +466,7 @@ function rowDetail(row: InboxRow): string {
   if (
     row.kind === 'discoveries' &&
     stepOf(row) === 'confirm' &&
-    riskLine(row)?.tone !== 'partial'
+    !['partial', 'own'].includes(riskLine(row)?.tone ?? '')
   )
     return `${row.detail} · ${evidenceOf(row).text?.state === 'none' ? 'Cannot be read or checked here' : 'Partly readable here'}`;
   return row.kind === 'approvals' || row.kind === 'questions'

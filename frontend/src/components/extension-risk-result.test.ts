@@ -60,6 +60,20 @@ describe('extension-risk-result', () => {
     ]);
   });
 
+  it('names a hook that Preloop wrote and reads no result for it', async () => {
+    const own = { status: 'unchecked', risk: null, own: true } as const;
+    const { element, loader } = await mount(own);
+    expect(riskLine(extensionRow(1, { check: riskCheck(own) }))).to.deep.equal({
+      tone: 'own',
+      text: 'Preloop’s own hook',
+    });
+    expect(loader.called).to.equal(false);
+    expect(words(element)).to.contain(
+      'The whole command is one Preloop writes'
+    );
+    expect(words(element)).not.to.match(/safe|not read|risk found/i);
+  });
+
   it('says what was not read, why, and what to do', async () => {
     const { element } = await mount(
       { coverage: 'partial' },

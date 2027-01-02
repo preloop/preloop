@@ -179,6 +179,11 @@ export class ExtensionRiskResult extends LitElement {
     if (!line) return nothing;
     // The row above says the result. This says what is behind it.
     if (line.tone === 'open') return nothing;
+    if (line.tone === 'own')
+      return html`<p>
+        ${line.text}. The whole command is one Preloop writes, so no model
+        checks it.
+      </p>`;
     if (this.check?.status === 'failed')
       return html`<p>
         ${line.text}. You can still read it below and decide yourself.

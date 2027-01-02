@@ -23,7 +23,7 @@ func TestExtensionDescriptiveMetadata(t *testing.T) {
 	writeInventoryFixture(t, home, ".claude/skills/careful/SKILL.md", "---\nname: careful\ndescription: |\n  Review changes\n  before acting.\n---\nPRIVATE BODY\n")
 	writeInventoryFixture(t, home, ".claude/skills/careful/scripts/check.py", "PRIVATE SCRIPT")
 	writeInventoryFixture(t, home, ".claude/commands/review.md", "---\ndescription: Review a change\n---\nPRIVATE COMMAND")
-	writeInventoryFixture(t, home, ".claude/settings.json", `{"hooks":{"PreToolUse":[{"matcher":"Bash|Edit","hooks":[{"type":"command","command":"/opt/bin/preloop agents permission-hook --token PRIVATE"},{"type":"command","command":"python3 /private/check.py --secret PRIVATE"}]}]}}`)
+	writeInventoryFixture(t, home, ".claude/settings.json", `{"hooks":{"PreToolUse":[{"matcher":"Bash|Edit","hooks":[{"type":"command","command":"/opt/bin/preloop agents permission-hook --source claude_code"},{"type":"command","command":"python3 /private/check.py --secret PRIVATE"}]}]}}`)
 	extensions, _ := collectDisplayExtensions(home, "claude-code", "salt", false)
 	privacy := &extensionScan{home: home}
 	wantDescription, withheld := privacy.detailText("Review changes before acting.")
@@ -198,6 +198,7 @@ func TestHookExecutableClassification(t *testing.T) {
 	}{
 		{`"C:\Program Files\Python\python3.exe" -c "PRIVATE"`, "python3.exe", false},
 		{`'/opt/Example Tools/preloop' agents permission-hook --source claude_code`, "preloop", true},
+		{`& 'C:\Program Files\Preloop\preloop.exe' usage hook --from copilot`, "preloop.exe", true},
 		{`preloop agents permission-hook-other --token PRIVATE`, "preloop", false},
 		{`TOKEN=PRIVATE bash -c 'echo PRIVATE'`, "unknown", false},
 		{`bash -c 'preloop agents permission-hook'`, "bash", false},

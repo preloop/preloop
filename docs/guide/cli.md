@@ -345,6 +345,8 @@ The file must contain the matching `source`, a `token`,
 and an explicit HTTPS `base_url` (HTTP is accepted for loopback only).
 Keep it outside the checkout. The command line should contain only the
 path, never the token. Check the command after regenerating hooks.
+Preloop does not write this flag itself, so the changed hook is reviewed and
+checked for risks like any other hook.
 
 A missing or invalid file denies the operation without trying other credentials.
 Pinned checks ignore ambient pauses and `--fail-open`, use separate operator

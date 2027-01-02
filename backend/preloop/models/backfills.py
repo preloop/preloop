@@ -78,6 +78,20 @@ def fill_unpriced_counts(db: Session) -> bool:
     return fill(db)
 
 
+def read_hook_ownership(db: Session) -> bool:
+    """One batch of ``hook_ownership`` (revision 20270325_hook_ownership).
+
+    Args:
+        db: Database session; the runner commits after each batch.
+
+    Returns:
+        True once every stored hook was read.
+    """
+    from preloop.models.crud.hook_ownership import backfill
+
+    return backfill(db)
+
+
 #: One batch of a backfill: a SQL statement, or a callable for batches that
 #: need Python (such as encryption). Either advances the registry row's cursor
 #: and returns the new ``ready`` value; the runner commits.
@@ -88,6 +102,7 @@ BackfillStep = Union[str, Callable[[Session], bool]]
 BACKFILLS: dict[str, BackfillStep] = {
     "agents": AGENT_USAGE_TOTALS_BATCH,
     "agents_unpriced": fill_unpriced_counts,
+    "hook_ownership": read_hook_ownership,
     **REGISTERED_STEPS,
 }
 

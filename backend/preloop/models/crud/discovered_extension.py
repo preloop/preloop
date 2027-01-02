@@ -125,7 +125,7 @@ class CRUDDiscoveredExtension:
         context must be complete to remove an absent row from that profile/app.
         """
         crud_expected_device.lock_account(db, account_id=account_id)
-        from . import discovery_rule
+        from . import discovery_rule, hook_ownership
         from .notification_delivery import publish
 
         legacy = discovery_rule.get(db, account_id) is None
@@ -136,6 +136,17 @@ class CRUDDiscoveredExtension:
             if app.extensions is not None:
                 contexts[(app.profile_ref or "current", app.agent_kind)].append(app)
         initial: dict[str, bool] = {}
+        limits = hook_ownership.limits(
+            db,
+            account_id,
+            (
+                extension.content_hash
+                for apps in contexts.values()
+                for app in apps
+                for extension in app.extensions
+                if extension.kind == "hook" and extension.content_hash
+            ),
+        )
         for (profile_ref, agent_kind), apps in contexts.items():
             rows = list(
                 db.scalars(
@@ -316,6 +327,11 @@ class CRUDDiscoveredExtension:
                         if extension.details is not None
                         else None
                     )
+                    if extension.kind == "hook" and row.details is not None:
+                        # Stored text outranks the flags of an older collector.
+                        row.details = hook_ownership.corrected(
+                            row.details, limits.get(extension.content_hash or "")
+                        )
                     row.capabilities = capability_keys(extension.kind, row.details)
                     row.hook_count = extension.count
                     row.present = True

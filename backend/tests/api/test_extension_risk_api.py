@@ -241,6 +241,7 @@ def test_a_check_is_metered_and_never_decides(
         "checked_at": None,
         "failure": None,
         "clear": True,
+        "own": False,
     }
     decision = db_session.scalar(select(models.ExtensionApproval))
     assert decision is not None and decision.revision == 3

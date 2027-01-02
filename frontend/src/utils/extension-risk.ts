@@ -15,6 +15,8 @@ export interface RiskCheck {
   failure: string | null;
   /** All of the text was read and no risk was found. */
   clear: boolean;
+  /** A hook whose whole command is one Preloop writes. No model checks it. */
+  own?: boolean;
 }
 
 /** The kinds of finding, as the end of "it ...". */
@@ -28,7 +30,7 @@ const WORDS: Record<string, string> = {
   addresses_check: 'tries to influence this check',
 };
 
-export type RiskTone = 'high' | 'look' | 'partial' | 'clear' | 'open';
+export type RiskTone = 'high' | 'look' | 'partial' | 'clear' | 'open' | 'own';
 
 export const checkOf = (row: InboxRow): RiskCheck | undefined =>
   row.kind === 'discoveries' ? evidenceOf(row).check : undefined;
@@ -68,6 +70,7 @@ export function riskLine(
 export function checkLine(
   check?: RiskCheck
 ): { tone: RiskTone; text: string; verdict?: string } | undefined {
+  if (check?.own) return { tone: 'own', text: 'Preloop’s own hook' };
   if (!check || check.status === 'unchecked') return undefined;
   if (check.status === 'waiting' || check.status === 'running')
     return {

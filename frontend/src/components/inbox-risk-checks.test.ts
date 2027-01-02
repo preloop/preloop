@@ -193,10 +193,11 @@ describe('inbox-risk-checks', () => {
         partial: 2,
         unreadable: 9,
         no_version: 2,
+        own: 3,
       })
     );
     expect(words(done)).to.contain(
-      'Not included: 8 high risk, 1 to look at closer, 11 not read in full, 2 without a single version to check.'
+      'Not included: 8 high risk, 1 to look at closer, 11 not read in full, 2 without a single version to check, 3 of Preloop’s own hooks.'
     );
     expect(
       done.shadowRoot!.querySelector('[data-approve-all]')!.textContent!.trim()

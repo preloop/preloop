@@ -24,9 +24,11 @@ const groups = [
   'Not checked',
   'Checking',
   'No risk found',
+  'Preloop’s own hooks',
 ];
 function rank(entry: RiskEntry): number {
   const c = entry.check;
+  if (c.own) return 6;
   if (c.status === 'waiting' || c.status === 'running') return 4;
   if (c.status !== 'done') return 3;
   if (c.risk === 'high') return 0;
@@ -283,6 +285,7 @@ export class InventoryRiskCheck extends LitElement {
             </div>
             <div>
               <span data-level=${rank(e)}>${line?.text ?? 'Not checked'}</span>
+              ${e.check.own ? html`<small>The whole command is one Preloop writes.</small>` : nothing}
               ${e.problem ? html`<small>${readAdvice(e.problem)}</small>` : nothing}
               ${rank(e) < 2 && e.check.coverage !== 'full' ? html`<small>Partly checked</small>` : nothing}
               ${e.check.status === 'done' && !e.check.clear ? html`<br /><button aria-expanded=${open} @click=${() => (this.expanded = open ? '' : version(e))}>${open ? 'Hide details' : rank(e) < 2 ? 'Show quoted lines' : 'Show gaps'}</button>` : nothing}

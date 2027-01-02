@@ -96,6 +96,41 @@ describe('inventory risk check', () => {
     root.querySelector<HTMLElement>('[data-confirm]')!.click();
     await waitUntil(() => calls === 1);
   });
+  it('lists Preloop’s own hooks last, apart from risks and gaps', async () => {
+    const hook = { ...plan.entries[0], extension_kind: 'hook' };
+    const el = await fixture<InventoryRiskCheck>(
+      html`<inventory-risk-check
+        .preview=${async () => ({
+          ...plan,
+          items: [],
+          entries: [
+            {
+              ...hook,
+              extension_id: 'A-PermissionRequest',
+              check: { ...check, own: true },
+            },
+            { ...hook, extension_id: 'PreToolUse' },
+          ],
+        })}
+      ></inventory-risk-check>`
+    );
+    const root = el.shadowRoot!;
+    root.querySelector<HTMLElement>('[data-open]')!.click();
+    await waitUntil(() => root.querySelectorAll('li').length === 2);
+    const own = root.querySelectorAll('li')[1];
+    expect(own.textContent).to.contain('PermissionRequest');
+    expect(own.textContent).to.contain('Preloop’s own hook');
+    expect(own.textContent).not.to.match(/Not checked|Partly|Look closer|safe/);
+    expect(own.querySelector('button')).to.equal(null);
+    const filters = [...root.querySelectorAll('.filters button')].map((b) =>
+      b.textContent!.trim()
+    );
+    expect(filters).to.deep.equal([
+      'All 2',
+      'Not checked 1',
+      'Preloop’s own hooks 1',
+    ]);
+  });
   it('puts findings first and distinguishes gaps and complete results', async () => {
     const entries = Array.from({ length: 300 }, (_, i) => ({
       ...plan.entries[0],
