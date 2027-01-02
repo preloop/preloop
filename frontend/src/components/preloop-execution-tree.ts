@@ -87,6 +87,11 @@ export class PreloopExecutionTree extends LitElement {
     :host([data-empty]) {
       display: none;
     }
+    summary {
+      cursor: pointer;
+      padding-block: 6px;
+      font-weight: 600;
+    }
     .tree {
       border: 1px solid var(--sl-color-neutral-200);
       border-radius: var(--sl-border-radius-medium);
@@ -184,6 +189,7 @@ export class PreloopExecutionTree extends LitElement {
   /** Which run's subtree to show. */
   @property({ type: String, attribute: 'execution-id' }) executionId = '';
 
+  @property({ type: Boolean }) compact = false;
   @property() flowId?: string;
   @property({ type: Boolean }) hideCost = false;
   @property({ attribute: false }) usageRevision = 0;
@@ -438,7 +444,7 @@ export class PreloopExecutionTree extends LitElement {
       return nothing;
     }
 
-    return html`
+    const tree = html`
       <div class="tree" data-testid="execution-tree">
         <div class="tree-header">
           <span class="tree-title">Runs this one started</span>
@@ -495,6 +501,12 @@ export class PreloopExecutionTree extends LitElement {
         }
       </div>
     `;
+    return this.compact
+      ? html`<details>
+          <summary>Run tree and totals</summary>
+          ${tree}
+        </details>`
+      : tree;
   }
 }
 

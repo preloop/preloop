@@ -23,7 +23,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Literal, Optional, cast
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -60,6 +60,7 @@ from preloop.models.schemas.flow_execution import ExecutionRetryKind
 from preloop.plugins.account_hooks import AuthorizationContext, authorize
 from preloop.route_fields import RouteFields
 from preloop.schemas.session_reader import SessionSubscription
+from preloop.services.console_groups import build_run_filter
 from preloop.services.approval_window import asked_locally_on_expiry
 from preloop.services.local_prompt_run import local_run
 from preloop.services.member_scope import (
@@ -256,6 +257,9 @@ class RunApprovalEvidence(BaseModel):
     approval_id: str
     tool_name: str
     called_at: datetime
+    requested_at: datetime
+    resolved_at: datetime | None = None
+    approvers: list[str] = Field(default_factory=list)
     rule: Literal["matched", "default", "hook", "error", "unavailable"] = "unavailable"
     source: Literal["decision", "request"] | None = None
     status: Literal["pending", "approved", "declined", "expired", "cancelled"]
@@ -840,14 +844,21 @@ def _run_approval_evidence(
             raise
         return []
 
+    if not _may(db, user, "view_runtime_sessions"):
+        return []
     evidence: list[RunApprovalEvidence] = []
     for row in crud_work_case.run_approvals(
-        db, account_id=user.account_id, execution=execution
+        db,
+        account_id=user.account_id,
+        execution=execution,
+        owner_id=own_work_user_id(db, user),
     ):
         item = RunApprovalEvidence(
             approval_id=str(row.id),
             tool_name=row.tool_name,
             called_at=row.called_at,
+            requested_at=row.requested_at,
+            resolved_at=row.resolved_at,
             status=row.status,
         )
         if row.automatic and row.status == "approved":
@@ -905,6 +916,168 @@ def _run_approval_evidence(
             item.outcome = row.call_status
         evidence.append(item)
     return evidence
+
+
+class TrailLink(BaseModel):
+    """One visible execution at the other end of a recorded edge."""
+
+    id: uuid.UUID
+    direction: Literal["parent", "child"]
+    name: str
+    status: str
+    at: datetime
+    reason: Literal["success", "failure", "agent", "retry", "resume", "linked"]
+
+
+class TrailReceipt(RunPublication):
+    """An accepted review of this exact attempt, independent of tool calls."""
+
+    id: uuid.UUID
+
+
+class RunTrail(BaseModel):
+    """Optional timeline evidence, independent of logs, cost and audit history."""
+
+    id: uuid.UUID
+    links: list[TrailLink]
+    next_offset: int | None
+    approvals: list[RunApprovalEvidence]
+    receipts: list[TrailReceipt]
+    receipts_shortened: bool
+
+
+def _trail_link(anchor: models.FlowExecution, row: Any, *, parent: bool) -> TrailLink:
+    """Describe the start using the child's snapshot and typed references."""
+    if parent:
+        details: Any = anchor.trigger_event_details
+        details = details if isinstance(details, dict) else {}
+        source = details.get("source")
+        upstream = details.get("upstream")
+        upstream = upstream if isinstance(upstream, dict) else {}
+        upstream_id, status = upstream.get("execution_id"), upstream.get("status")
+        caller, child = row, anchor
+    else:
+        source, upstream_id, status = row.source, row.upstream_id, row.upstream_status
+        caller, child = anchor, row
+    link = TrailLink(
+        id=row.id,
+        direction="parent" if parent else "child",
+        name=row.name[:200],
+        status=row.status,
+        at=cast(datetime, _aware(cast(datetime, child.start_time))),
+        reason="linked",
+    )
+    if caller.resume_execution_id == child.id:
+        link.reason = "resume"
+    elif child.retry_of_execution_id == caller.id:
+        link.reason = "retry"
+    elif source == "flow_delegation":
+        link.reason = "agent"
+    elif source == "flow_execution" and upstream_id == str(caller.id):
+        if status == "SUCCEEDED":
+            link.reason = "success"
+        elif status in ("FAILED", "TIMED_OUT", "TIMEOUT", "ERROR"):
+            link.reason = "failure"
+    return link
+
+
+TRAIL_PAGE = 50
+
+
+@router.get("/run/{execution_id}/trail", response_model=RunTrail)
+@require_permission("view_flows")
+def read_run_trail(
+    execution_id: uuid.UUID,
+    offset: int = Query(0, ge=0, le=2147483647),
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> RunTrail:
+    """Read direct relationships and exact-attempt proof for either console.
+
+    Args:
+        execution_id: Selected run.
+        offset: Number of visible children already displayed.
+        current_user: Authenticated reader.
+        db: Database session.
+
+    Returns:
+        First-page evidence and a page of visible children.
+    """
+    ensure_permission_in_oss(db, current_user, "view_flows")
+    if is_runtime_key(getattr(current_user, "_auth_api_key", None)):
+        raise HTTPException(403, "Run trail unavailable")
+    ensure_execution_visible(db, current_user, execution_id)
+    account_id = current_user.account_id
+    scope = build_run_filter(db, current_user, as_of=None)
+    anchor = crud_work_case.trail_anchor(
+        db,
+        execution_id=execution_id,
+        scope=scope,
+    )
+    if anchor is None:
+        raise HTTPException(404, "Flow execution not found")
+
+    children = crud_work_case.trail_neighbors(
+        db,
+        scope=scope,
+        anchor=anchor,
+        parents=False,
+        offset=offset,
+        limit=TRAIL_PAGE + 1,
+    )
+    trail = RunTrail(
+        id=execution_id,
+        links=[_trail_link(anchor, row, parent=False) for row in children[:TRAIL_PAGE]],
+        next_offset=offset + TRAIL_PAGE if len(children) > TRAIL_PAGE else None,
+        approvals=[],
+        receipts=[],
+        receipts_shortened=False,
+    )
+    if offset:
+        return trail
+
+    parents = crud_work_case.trail_neighbors(
+        db,
+        scope=scope,
+        anchor=anchor,
+        parents=True,
+        offset=0,
+        limit=3,
+    )
+    trail.links[:0] = [_trail_link(anchor, row, parent=True) for row in parents]
+    trail.approvals = _run_approval_evidence(db, current_user, anchor)
+    if (
+        trail.approvals
+        and scope.owner_user_id is None
+        and _may(db, current_user, "view_users")
+    ):
+        names = crud_work_case.trail_voters(
+            db,
+            account_id=account_id,
+            request_ids=[uuid.UUID(item.approval_id) for item in trail.approvals],
+        )
+        for item in trail.approvals:
+            item.approvers = names.get(item.approval_id, [])
+    if _may(db, current_user, "view_trackers"):
+        receipts = crud_work_case.trail_receipts(
+            db,
+            account_id=account_id,
+            execution_id=execution_id,
+            limit=TRAIL_PAGE + 1,
+        )
+        trail.receipts_shortened = len(receipts) > TRAIL_PAGE
+        trail.receipts = [
+            TrailReceipt(
+                id=row.id,
+                provider=row.provider,
+                repository=row.repository,
+                pull_request=row.pull_request,
+                review_action=row.review_action,
+                at=_aware(row.created_at),
+            )
+            for row in receipts[:TRAIL_PAGE]
+        ]
+    return trail
 
 
 def _run_cost(db: Session, rows: Any) -> RunCost:
@@ -971,10 +1144,17 @@ def read_run_case(
     """
     ensure_permission_in_oss(db, current_user, "view_flows")
     ensure_execution_visible(db, current_user, execution_id)
+    scope = build_run_filter(db, current_user, as_of=None)
     rows = crud_work_case.run(
-        db, account_id=current_user.account_id, execution_id=execution_id
+        db,
+        account_id=current_user.account_id,
+        execution_id=execution_id,
+        scope=scope,
     )
-    if rows is None:
+    if rows is None or (
+        scope.visible_flow_ids is not None
+        and rows.flow.id not in scope.visible_flow_ids
+    ):
         raise HTTPException(status_code=404, detail="Flow execution not found")
     execution, flow = rows.execution, rows.flow
     visible = _naming(db, current_user)
@@ -1026,9 +1206,20 @@ def read_run_case(
 
     from preloop.models.crud import crud_review_publication_receipt
 
-    receipts = crud_review_publication_receipt.list_for_execution(
-        db, account_id=current_user.account_id, execution_id=execution_id
-    )
+    receipts = []
+    if not is_runtime_key(getattr(current_user, "_auth_api_key", None)) and _may(
+        db, current_user, "view_trackers"
+    ):
+        receipts = crud_review_publication_receipt.list_for_execution(
+            db, account_id=current_user.account_id, execution_id=execution_id
+        )
+    if any(row.execution_id != execution_id for row in receipts):
+        from preloop.models.crud import crud_flow_execution
+
+        allowed = crud_flow_execution.visible_references(
+            db, scope=scope, ids={row.execution_id for row in receipts}
+        )
+        receipts = [row for row in receipts if row.execution_id in allowed]
     publications = [
         RunPublication(
             provider=receipt.provider,

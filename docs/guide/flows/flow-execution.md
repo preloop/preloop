@@ -50,6 +50,25 @@ with up to five of them.
    cost, the failure rate and average duration of recent finished runs, and
    when the flow last succeeded.
 
+Open a run and select **Timeline** in either console. If a notification
+failed, follow **Started by** to the earlier run. Its trigger shows what
+came in. **On success** or **On failure** means the earlier result started
+the next flow. **Agent called** means the agent chose the next flow.
+**Retry** and **Resume** lead to separate attempts.
+
+Choose **Open approval** for the request and its decision. A name appears
+only for a recorded vote you can see. **Allowed · outcome unknown** means
+the permission check passed. **Approved · call failed** means the tool
+reported a failure after approval. Expand **Run receipt** to check what the
+provider accepted. A review receipt confirms the post for the run, even
+when several calls mention the same pull request.
+
+Follow **Started next** to inspect a failed child. **Run tree and totals**
+keeps deeper branches and usage together. Use **Show more starts** for
+another page. The trail shows only work you can open. **Trigger unavailable**
+means the starting event could not be shown. If the trail read fails, the
+other Timeline events stay available and **Retry** reloads the trail.
+
 ### Real-time updates
 
 Execution pages update in real time over a WebSocket connection. Status

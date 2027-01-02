@@ -1,3 +1,4 @@
+import { readTrail, startedBy, trailEvents, type RunTrail } from './run-trail';
 import { agentText } from '../../utils/agent-text';
 import { agentMarkdownCss } from '../../utils/markdown';
 import { readRunOutput, type RunOutput } from '../../utils/run-output';
@@ -118,6 +119,7 @@ import '../../components/operator-note-composer.ts';
 import {
   executionCaseSentence,
   executionSubjectCss,
+  executionSubjectText,
   executionSubjectUrl,
   isSubjectFallback,
   renderExecutionSubject,
@@ -605,7 +607,8 @@ function shortenIdentifier(value: string, length = 8): string {
 
 /** One entry of the merged timeline before consecutive log lines are folded. */
 interface TimelineItem {
-  kind: 'gateway' | 'tool' | 'status' | 'log';
+  kind: 'gateway' | 'tool' | 'status' | 'log' | 'trail';
+  body?: TemplateResult;
   key: string;
   timestamp: string;
   gatewayEvent?: FlowGatewayEvent;
@@ -1120,6 +1123,47 @@ export class FlowExecutionView extends LitElement {
         padding: 4px 0;
         border-bottom: 1px solid var(--console-hairline);
       }
+      .trail-link {
+        display: flex;
+        align-items: baseline;
+        flex-wrap: wrap;
+        gap: 4px 12px;
+        overflow-wrap: anywhere;
+      }
+      .trail-link a,
+      .trail-receipt summary {
+        color: var(--sl-color-primary-600);
+        font-weight: 600;
+        cursor: pointer;
+      }
+      .trail-link,
+      .timeline-trail,
+      .trail-notice {
+        font-size: var(--console-text-body);
+        line-height: 1.5;
+        overflow-wrap: anywhere;
+      }
+      .timeline-trail {
+        padding-block: 8px;
+      }
+      .trail-receipt summary {
+        width: fit-content;
+      }
+      .trail-notice {
+        color: var(--console-meta-color);
+        font-size: var(--console-text-meta);
+      }
+      @media (max-width: 520px) {
+        .trail-link {
+          flex-direction: column;
+          align-items: stretch;
+          gap: 2px;
+        }
+        .timeline-row.timeline-trail {
+          grid-template-columns: minmax(0, 1fr);
+          gap: 2px;
+        }
+      }
       .timeline-row:last-child {
         border-bottom: none;
       }
@@ -1136,6 +1180,9 @@ export class FlowExecutionView extends LitElement {
         color: var(--sl-color-neutral-900);
         font-size: var(--console-text-body);
         font-weight: 600;
+      }
+      .timeline-status .timeline-meta {
+        unicode-bidi: isolate;
       }
       .timeline-meta {
         color: var(--console-meta-color);
@@ -1791,6 +1838,7 @@ export class FlowExecutionView extends LitElement {
       this.access?.signal.aborted ||
       this.execution?.id !== this.executionId
     ) {
+      this.clearTrail();
       this.runCaseAbort?.abort();
       this.runCase = null;
       this.runCaseKey = '';
@@ -2140,6 +2188,7 @@ export class FlowExecutionView extends LitElement {
       rbac = Array.isArray(user.permissions);
       const allowed = this.canViewCost;
       this.applyPermissions(user.permissions, user.is_account_owner);
+      void this.loadTrail(0, true);
       if (allowed !== this.canViewCost) this.renewUsage();
       else if (session?.enabled) this.loadRunCase(true);
     };
@@ -2475,7 +2524,10 @@ export class FlowExecutionView extends LitElement {
   async updated(changedProperties: Map<string, any>) {
     super.updated(changedProperties);
 
-    if (changedProperties.has('execution')) this.loadRunCase();
+    if (changedProperties.has('execution')) {
+      this.loadRunCase();
+      void this.loadTrail();
+    }
 
     // Keep the elapsed-duration ticker aligned with the execution's state:
     // start it once a running execution is loaded, stop it as soon as the
@@ -4485,6 +4537,78 @@ export class FlowExecutionView extends LitElement {
     return `${log.type} ${log.timestamp} ${text}`.toLowerCase();
   }
 
+  @state() private trail?: RunTrail;
+  @state() private trailFailed = false;
+  @state() private trailPending = false;
+  private trailKey = '';
+  private trailAbort?: AbortController;
+
+  private clearTrail(): void {
+    this.trailAbort?.abort();
+    this.trail = undefined;
+    this.trailKey = '';
+    this.trailFailed = this.trailPending = false;
+  }
+
+  private async loadTrail(offset = 0, force = false): Promise<void> {
+    const run = this.execution;
+    if (!run || this.accessWithdrawn || run.id !== this.executionId) return;
+    const key = [run.id, run.status, run.tool_calls_count].join(':');
+    if (!force && !offset && this.trailKey === key) return;
+    const previous = offset ? this.trail : undefined;
+    if (!offset) this.clearTrail();
+    this.trailKey = key;
+    this.trailPending = true;
+    const request = (this.trailAbort = new AbortController());
+    try {
+      const trail = await readTrail(run.id, offset, request.signal);
+      if (request.signal.aborted || this.executionId !== trail.id) return;
+      this.trail = previous
+        ? {
+            ...previous,
+            links: [...previous.links, ...trail.links],
+            next_offset: trail.next_offset,
+          }
+        : trail;
+      this.trailFailed = false;
+    } catch {
+      if (!request.signal.aborted) {
+        this.trail = undefined;
+        this.trailFailed = true;
+      }
+    } finally {
+      if (!request.signal.aborted) this.trailPending = false;
+    }
+  }
+
+  private trailNotice() {
+    if (this.trailFailed)
+      return html`<div class="trail-notice" role="status">
+        Run trail unavailable. Timeline events are still shown.
+        <button type="button" @click=${() => this.loadTrail(0, true)}>
+          Retry
+        </button>
+      </div>`;
+    const trail = this.trail;
+    if (!trail) return nothing;
+    return html`<div class="trail-notice" role="status">
+      ${trail.receipts_shortened ? 'First 50 receipts shown.' : nothing}
+      ${this.canViewApprovals && trail.approvals.length ? 'Up to 5 linked calls from the 50 most recent eligible requests.' : nothing}
+      ${
+        trail.next_offset != null
+          ? html`Showing the first ${trail.next_offset} starts.
+              <button
+                type="button"
+                ?disabled=${this.trailPending}
+                @click=${() => this.loadTrail(trail.next_offset!)}
+              >
+                Show more starts
+              </button>`
+          : nothing
+      }
+    </div>`;
+  }
+
   /**
    * One chronological stream: gateway requests, tool calls, status changes
    * and the run's own log lines, oldest first. Consecutive log lines fold
@@ -4501,6 +4625,7 @@ export class FlowExecutionView extends LitElement {
         key: 'status-start',
         timestamp: execution.start_time,
         statusLabel: 'Run started',
+        statusDetail: this.trail ? this.triggerLabel(execution) : undefined,
         statusVariant: 'neutral',
       });
       if (execution.end_time && !this.isExecutionRunning()) {
@@ -4517,6 +4642,10 @@ export class FlowExecutionView extends LitElement {
           ),
         });
       }
+    }
+
+    if (this.trail && this.trail.id === execution?.id) {
+      items.push(...trailEvents(this.trail, this.canViewApprovals));
     }
 
     // identity -> the `api_usage_id`s already listed under it ('' for a row
@@ -4573,6 +4702,20 @@ export class FlowExecutionView extends LitElement {
       // Tool calls get their own row above; repeating them as log lines
       // would double every tool in the stream.
       if (log.type === 'tool_call' || log.type === 'mcp_call') return;
+      if (
+        log.type === 'delegation_refusal' ||
+        (log.type === 'chain_trigger' && log.payload?.outcome === 'refused')
+      ) {
+        items.push({
+          kind: 'status',
+          key: `refusal-${executionLogIdentity(log)}`,
+          timestamp: log.timestamp,
+          statusLabel: 'Start refused',
+          statusDetail:
+            log.type === 'delegation_refusal' ? 'Agent called' : 'Flow trigger',
+        });
+        return;
+      }
       items.push({
         kind: 'log',
         key: `log-${executionLogIdentity(log)}`,
@@ -4686,6 +4829,12 @@ export class FlowExecutionView extends LitElement {
     }
 
     const item = row.item;
+    if (item.kind === 'trail') {
+      return html`<div class="timeline-row timeline-trail">
+        ${this.renderTimelineTime(row.timestamp)}
+        <div class="timeline-body">${item.body}</div>
+      </div>`;
+    }
     if (item.kind === 'gateway' && item.gatewayEvent) {
       return html`
         <div class="timeline-row timeline-gateway">
@@ -4824,6 +4973,7 @@ export class FlowExecutionView extends LitElement {
       (this.isLoadingGatewayEvents && !this.gatewayEventsLoaded);
     return html`
       <div class="timeline-panel">
+        ${this.trailNotice()}
         <div class="timeline-toolbar">
           <span class="timeline-count"
             >${rows.length} entr${rows.length === 1 ? 'y' : 'ies'}</span
@@ -6432,6 +6582,15 @@ ${execution.resolved_input_prompt}</pre>
               </div>`
             : this.renderResumeLine(execution, { asDescriptionSlot: true })
         }
+        ${
+          this.missingTrigger(execution) ||
+          this.trail?.links.some((link) => link.direction === 'parent')
+            ? html`<div slot="description">
+                ${startedBy(this.trail)}
+                ${this.missingTrigger(execution) ? 'Trigger unavailable' : nothing}
+              </div>`
+            : nothing
+        }
         ${this.codeTimeline(execution)}
         ${execution.trigger_event_details?._conversation_id ? html`<sl-button slot="main-column" href=${`/console/flow-conversations/${execution.trigger_event_details._conversation_id}/talk`}>Open conversation</sl-button>` : nothing}
         ${this.renderHeaderActions(execution)}
@@ -6501,6 +6660,7 @@ ${execution.resolved_input_prompt}</pre>
                for the overwhelming majority of runs, which delegate
                nothing. -->
           <preloop-execution-tree
+            .compact=${!!this.trail}
             .flowId=${execution.flow_id}
             .usageRevision=${this.usageRevision}
             .measuredZeroTokens=${this.measuredZero ? this.totalTokens : undefined}
@@ -6903,6 +7063,43 @@ ${execution.resolved_input_prompt}</pre>
     }`;
   }
 
+  private triggerLabel(execution: FlowExecution): string {
+    if (this.missingTrigger(execution)) return 'Trigger unavailable';
+    const details = execution.trigger_event_details;
+    const source = details?.source;
+    const type = details?.type;
+    const subject = isSubjectFallback(execution)
+      ? ''
+      : executionSubjectText(execution).slice(0, 200);
+    if (this.trail?.links.some((link) => link.direction === 'parent'))
+      return subject;
+    const known = new Map([
+      ['github', 'GitHub'],
+      ['gitlab', 'GitLab'],
+      ['bitbucket', 'Bitbucket'],
+      ['manual', 'Manual run'],
+      ['schedule', 'Scheduled'],
+      ['webhook', 'Webhook'],
+    ]);
+    const event =
+      typeof type === 'string' && /^[a-zA-Z_.-]{1,60}$/.test(type)
+        ? type.replace(/[._]/g, ' ')
+        : '';
+    return [known.get(source), subject || event].filter(Boolean).join(' · ');
+  }
+
+  private missingTrigger(execution: FlowExecution): boolean {
+    return (
+      isSubjectFallback(execution) &&
+      (!execution.trigger_event_details?.source ||
+        ['flow_execution', 'flow_delegation'].includes(
+          execution.trigger_event_details.source
+        )) &&
+      !execution.trigger_event_details?.triggered_by &&
+      !this.trail?.links.some((link) => link.direction === 'parent')
+    );
+  }
+
   private runCaseSteps(
     execution: FlowExecution,
     data: RunCase | null,
@@ -6913,14 +7110,18 @@ ${execution.resolved_input_prompt}</pre>
     const flowName = this.flow?.name || execution.flow_name || 'This flow';
     const stroke = html`<span class="case-stroke"></span>`;
     const retried = data?.attempts.find((item) => item.relation === 'retried');
+    const parent = startedBy(this.trail);
     const triggered = html`${
-      isSubjectFallback(execution) &&
-      !execution.trigger_event_details?.source &&
-      !execution.trigger_event_details?.triggered_by
-        ? html`<span class="meta">The trigger was not recorded.</span>`
-        : renderExecutionSubject(execution)
-    }${this.caseContinuation(execution, data)}${
-      retried
+      this.missingTrigger(execution)
+        ? html`<span class="meta">Trigger unavailable</span>`
+        : parent !== nothing && isSubjectFallback(execution)
+          ? nothing
+          : renderExecutionSubject(execution)
+    }${parent}${this.caseContinuation(execution, data)}${
+      retried &&
+      !this.trail?.links.some(
+        (link) => link.id === retried.id && link.direction === 'parent'
+      )
         ? html`<div class="meta">
             Run again from
             <a href=${consoleHref(retried.href)}>an earlier attempt</a>.
@@ -7372,6 +7573,7 @@ ${text}</pre>`;
           return html`${this.renderRunReference(execution)}
             ${this.renderWaitingLine(execution)}
             <preloop-execution-tree
+              .compact=${!!this.trail}
               .flowId=${execution.flow_id}
               .usageRevision=${this.usageRevision}
               .measuredZeroTokens=${this.measuredZero ? this.totalTokens : undefined}

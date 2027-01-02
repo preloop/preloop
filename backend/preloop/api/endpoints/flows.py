@@ -74,6 +74,7 @@ from preloop.models.crud.flow import CRUDFlow, FlowDeleteBlockers
 from preloop.models.crud.flow_list import FlowListQuery
 from preloop.services.console_groups import (
     FlowStatus,
+    build_run_filter,
     flow_catalogue,
     visible_run_flow_ids,
 )
@@ -3084,12 +3085,19 @@ def read_execution_tree(
     if not execution:
         raise HTTPException(status_code=404, detail="Flow execution not found")
 
+    scope = build_run_filter(db, current_user, as_of=None)
+    if (
+        scope.visible_flow_ids is not None
+        and execution.flow_id not in scope.visible_flow_ids
+    ):
+        raise HTTPException(status_code=404, detail="Flow execution not found")
     root_execution_id = execution.root_execution_id or execution.id
     lineage = crud_flow_execution.get_lineage(
         db,
         root_execution_id=root_execution_id,
         account_id=current_user.account_id,
         limit=EXECUTION_TREE_MAX_NODES + 1,
+        scope=scope,
     )
     truncated = len(lineage) > EXECUTION_TREE_MAX_NODES
     lineage = lineage[:EXECUTION_TREE_MAX_NODES]
@@ -3106,10 +3114,14 @@ def read_execution_tree(
     # build the tree in one pass. Bounded by the rows actually read.
     subtree: List[Any] = []
     frontier = [execution.id]
+    visited = {execution.id}
     while frontier:
         next_frontier: List[uuid.UUID] = []
         for parent_id in frontier:
             for row in children_by_parent.get(parent_id, []):
+                if row.id in visited:
+                    continue
+                visited.add(row.id)
                 subtree.append(row)
                 next_frontier.append(row.id)
         frontier = next_frontier
@@ -3121,18 +3133,100 @@ def read_execution_tree(
         )
         for row in subtree
     ]
+    anchor = _tree_node(
+        execution,
+        label=_label_from_trigger_details(execution.trigger_event_details),
+        cost_visible=cost_visible,
+    )
+    references = (
+        "parent_execution_id",
+        "root_execution_id",
+        "retry_of_execution_id",
+        "park_resume_of",
+        "resume_of",
+    )
+    outside = {
+        ref
+        for node in [anchor, *nodes]
+        for field in references
+        if (ref := getattr(node, field, None)) and ref not in visited
+    }
+    visible = visited | crud_flow_execution.visible_references(
+        db, scope=scope, ids=outside
+    )
+    anchor_depth = anchor.delegation_depth
+    for node in [anchor, *nodes]:
+        for field in references:
+            if getattr(node, field, None) and getattr(node, field) not in visible:
+                setattr(node, field, None)
+        if root_execution_id not in visible:
+            node.delegation_depth = max(0, node.delegation_depth - anchor_depth)
     return schemas.ExecutionTreeResponse(
         execution_id=execution.id,
-        root_execution_id=root_execution_id,
-        execution=_tree_node(
-            execution,
-            label=_label_from_trigger_details(execution.trigger_event_details),
-            cost_visible=cost_visible,
-        ),
+        root_execution_id=cast(uuid.UUID, root_execution_id)
+        if root_execution_id in visible
+        else anchor.id,
+        execution=anchor,
         executions=nodes,
         rollup=_execution_rollup(nodes, cost_visible=cost_visible),
         truncated=truncated,
     )
+
+
+def _scope_run_links(
+    db: Session, user: models.User, item: schemas.FlowExecutionResponse
+) -> None:
+    """Mask legacy copies of links, including the upstream trigger snapshot."""
+    navigation = item.continuation_navigation
+    refs = {
+        ref
+        for ref in (
+            item.root_execution_id,
+            item.parent_execution_id,
+            item.retry_of_execution_id,
+            item.resume_execution_id,
+            item.resume_of,
+        )
+        if ref is not None
+    }
+    if navigation:
+        refs.update(row.id for row in navigation.follow_ups)
+    if not refs:
+        return
+    scope = build_run_filter(db, user, as_of=None)
+    visible = crud_flow_execution.visible_references(db, scope=scope, ids=refs)
+    if visible == refs:
+        return
+
+    details = dict(item.trigger_event_details or {})
+    if item.parent_execution_id and item.parent_execution_id not in visible:
+        item.parent_execution_id = None
+        details.pop("delegation", None)
+        if details.get("source") == "flow_execution":
+            details.pop("upstream", None)
+            details.pop("payload", None)
+    if item.root_execution_id and item.root_execution_id not in visible:
+        item.root_execution_id = None
+        item.delegation_depth = 0
+        details.pop("delegation", None)
+    if item.retry_of_execution_id not in visible:
+        item.retry_of_execution_id = None
+    if item.resume_execution_id not in visible:
+        item.resume_execution_id = None
+    if item.resume_of and item.resume_of not in visible:
+        details.pop("_resume", None)
+        item.resume_of = None
+        item.resume_totals = None
+        item.continuation_navigation = None
+    elif navigation and any(row.id not in visible for row in navigation.follow_ups):
+        item.resume_totals = None
+        navigation.follow_ups = [
+            row for row in navigation.follow_ups if row.id in visible
+        ]
+        navigation.follow_ups_truncated = False
+        navigation.issue_url = navigation.pr_url = None
+    if item.trigger_event_details is not None:
+        item.trigger_event_details = details
 
 
 @router.get(
@@ -3272,11 +3366,26 @@ def read_flow_execution(
         db, execution_id=execution.id, account_id=current_user.account_id
     )
 
+    # Keep the ordinary detail read unchanged when there are no links to mask.
+    navigation = getattr(execution, "continuation_navigation", None)
+    linked = any(
+        isinstance(value, uuid.UUID)
+        for value in (
+            execution.parent_execution_id,
+            execution.root_execution_id,
+            execution.retry_of_execution_id,
+            execution.resume_execution_id,
+            execution.resume_of,
+        )
+    ) or (isinstance(navigation, dict) and navigation.get("follow_ups"))
+    if cost_visible and not linked:
+        return execution
+    item = schemas.FlowExecutionResponse.model_validate(execution)
+    if linked:
+        _scope_run_links(db, current_user, item)
     if not cost_visible:
-        item = schemas.FlowExecutionResponse.model_validate(execution)
         mask_execution_usage(item)
-        return item
-    return execution
+    return item
 
 
 #: Marks "not fetched yet" apart from a fetch that failed (None).
