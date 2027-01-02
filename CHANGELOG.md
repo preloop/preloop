@@ -27,6 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- An extension whose text a scan reads for the first time no longer asks for a
+  review as changed. Updating the CLI could ask about every linked skill.
 - **Your onboarded agents can use your private servers.** An agent you onboard
   while signed in now reaches servers set to **Only me** and private servers on
   your computer. For an agent onboarded earlier, open its page and choose **Only

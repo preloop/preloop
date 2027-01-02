@@ -235,9 +235,23 @@ class CRUDDiscoveredExtension:
                     )
                     seen.add(key)
                     row = existing.get(key)
+                    # Text that no scan could read before, such as a linked
+                    # skill under an older CLI, has nothing to differ from.
+                    first_read = (
+                        row is not None
+                        and not row.content_hash
+                        and row.version == extension.version
+                        and (
+                            row.content_changed_at is None
+                            or row.content_changed_at <= row.first_seen_at
+                        )
+                    )
                     changed = (
                         row is None
-                        or row.content_hash != extension.content_hash
+                        or (
+                            row.content_hash != extension.content_hash
+                            and not first_read
+                        )
                         or (
                             not extension.content_hash
                             and row.version != extension.version
