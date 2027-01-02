@@ -25,6 +25,7 @@ class Subscriptions:
         self.stopped = asyncio.Event()
         self.callbacks: dict[str, Callable[[Msg], Awaitable[None]]] = {}
         self.is_connected = True
+        self.flush = AsyncMock()
 
     async def subscribe(
         self, subject: str, *, queue: str, cb: Callable[[Msg], Awaitable[None]]
