@@ -649,6 +649,11 @@ describe('extension inventory notices', () => {
     'extension_unsafe_path',
     'extension_unsupported_scope',
     'extension_unsupported_version',
+    'parse_failed',
+    'permission_denied',
+    'timeout',
+    'unavailable',
+    'unsupported',
   ];
   const device = (
     over: Partial<ExtensionCoverage> = {}
@@ -694,6 +699,59 @@ describe('extension inventory notices', () => {
       );
       expect(item.querySelector('.code')!.textContent).to.equal(code);
     }
+  });
+
+  it('explains a collector failure without sending people to support', async () => {
+    const element = await mount({
+      page: withCoverage('partial', [
+        device({ completeness: 'partial', reasons: ['unavailable'] }),
+      ]),
+    });
+    const item = element.shadowRoot!.querySelector(
+      '.reason[data-code="unavailable"]'
+    )!;
+    expect(item.textContent).to.contain('could not finish checking');
+    expect(item.querySelector('.command code')!.textContent).to.equal(
+      'preloop agents discover --inventory'
+    );
+    expect(textOf(element)).not.to.contain('Contact support');
+  });
+
+  it('names an unread skill after a complete scan', async () => {
+    const page = withCoverage('complete', [device()]);
+    Object.assign(page.items[0], {
+      extension_kind: 'skill',
+      extension_id: 'release-notes',
+      details: { read_problem: 'outside_root' },
+      content_hashes: [
+        {
+          content_hash: null,
+          status: 'unreadable',
+          device_count: 1,
+          pinned: false,
+        },
+      ],
+    });
+    page.items.push({
+      ...page.items[0],
+      extension_kind: 'mcp_server',
+      extension_id: 'settings-only',
+      details: undefined,
+      content_hashes: [
+        {
+          content_hash: null,
+          status: 'ok',
+          device_count: 1,
+          pinned: false,
+        },
+      ],
+    });
+    const element = await mount({ page });
+    const unread = element.shadowRoot!.querySelector('.coverage .unread')!;
+    expect(unread.textContent).to.contain('release-notes');
+    expect(unread.textContent).to.contain('Link outside allowed folders');
+    expect(unread.textContent).not.to.contain('settings-only');
+    expect(element.shadowRoot!.querySelector('.device .reason')).to.equal(null);
   });
 
   it('shows an unknown code verbatim with a support step', async () => {

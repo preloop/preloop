@@ -343,6 +343,8 @@
   preview_agent_offboard_flows_api_v1_agents__agent_id__offboard_flows_get plain
 - P POST /api/v1/agents/{agent_id}/onboarding-rollback
   rollback_account_managed_agent_onboarding_api_v1_agents__agent_id__onboarding_rollback_post
+- H POST /api/v1/agents/{agent_id}/private-servers
+  confirm_account_managed_agent_private_servers_api_v1_agents__agent_id__private_servers_post
 - P POST /api/v1/agents/{agent_id}/rekey
   rekey_account_managed_agent_api_v1_agents__agent_id__rekey_post
 - R GET /api/v1/agents/{agent_id}/shared-sessions

@@ -128,6 +128,8 @@ export interface ReasonText {
   command?: string;
 }
 
+const LOCAL_CHECK = 'preloop agents discover --inventory';
+
 /**
  * Collector failure codes, from cli/internal/cmd/agents_inventory_extensions.go.
  * Reports carry only the code, never the affected file, hook or project.
@@ -178,6 +180,32 @@ export const EXTENSION_REASONS: Record<string, ReasonText> = {
     step: 'Update the Preloop CLI, then report again.',
     command: 'preloop update',
   },
+  // Codes for the whole report, sent when the collector itself failed.
+  unavailable: {
+    text: 'The collector could not finish checking this device, so some extensions may be missing.',
+    step: 'Run the check on the device to see what did not answer, then report again.',
+    command: LOCAL_CHECK,
+  },
+  permission_denied: {
+    text: 'The collector was not allowed to read part of this device, so some extensions may be missing.',
+    step: 'Run the check on the device to see what was refused, fix its permissions, then report again.',
+    command: LOCAL_CHECK,
+  },
+  parse_failed: {
+    text: 'The collector could not understand a file it read, so some extensions may be missing.',
+    step: 'Run the check on the device to find the file, correct it, then report again.',
+    command: LOCAL_CHECK,
+  },
+  timeout: {
+    text: 'The collector ran out of time, so some extensions may be missing.',
+    step: 'Report again. If it happens every time, run the check on the device to see what is slow.',
+    command: LOCAL_CHECK,
+  },
+  unsupported: {
+    text: 'The collector does not support this system or part of its setup, so some extensions may be missing.',
+    step: 'Update the Preloop CLI, then report again.',
+    command: 'preloop update',
+  },
 };
 
 export const COLLECTOR_TOO_OLD: ReasonText = {
@@ -185,6 +213,27 @@ export const COLLECTOR_TOO_OLD: ReasonText = {
   step: 'Update the Preloop CLI, then report again.',
   command: 'preloop update',
 };
+
+/** Problems with the files themselves. Settings-only kinds are not listed. */
+const UNREAD_FILES = new Set([
+  'outside_root',
+  'other_device',
+  'loop',
+  'dangling',
+  'too_large',
+  'unreadable',
+]);
+
+/** Why the device could not read an extension, or nothing when it could. */
+export function readProblem(
+  row: InstalledExtension | ExtensionAggregate
+): string {
+  const status =
+    'fingerprint' in row
+      ? row.content_hash_status
+      : row.content_hashes?.find((bucket) => bucket.status !== 'ok')?.status;
+  return status && status !== 'ok' ? row.details?.read_problem || status : '';
+}
 
 export function reasonText(code: string): ReasonText {
   return (
@@ -1447,6 +1496,27 @@ export class ExtensionInventory extends LitElement {
     </li>`;
   }
 
+  /** Name what the scan found but could not open. The scan itself finished. */
+  private unreadRows(): TemplateResult | typeof nothing {
+    const unread = (this.page?.items ?? [])
+      .map((row) => ({ row, problem: readProblem(row) }))
+      .filter((item) => UNREAD_FILES.has(item.problem));
+    if (!unread.length) return nothing;
+    return html`<p>
+        ${unread.length === 1 ? 'This extension was' : 'These extensions were'}
+        found but not read:
+      </p>
+      <ul class="reasons unread">
+        ${unread.map(
+          ({ row, problem }) =>
+            html`<li class="reason">
+              <p><strong>${displayName(row)}</strong></p>
+              <p>${readAdvice(problem)}</p>
+            </li>`
+        )}
+      </ul>`;
+  }
+
   private coverageStatus(): TemplateResult | typeof nothing {
     const page = this.page;
     if (!page) return nothing;
@@ -1499,6 +1569,7 @@ export class ExtensionInventory extends LitElement {
                   The reports do not show whether every extension was scanned.
                 </p>`
         }
+        ${this.unreadRows()}
         ${devices.map((device) => this.deviceCoverage(device, devices.length > 1))}
         ${
           !devices.length
@@ -1637,10 +1708,7 @@ export class ExtensionInventory extends LitElement {
           >${agentKindLabel(row.agent_kind)} · ${kind} · tool details are off in
           the Claude organization block</span
         >`;
-    const problem =
-      'fingerprint' in row
-        ? row.content_hash_status
-        : row.content_hashes?.find((bucket) => bucket.status !== 'ok')?.status;
+    const problem = readProblem(row);
     return html`<strong title=${row.extension_id}>${name}</strong>
       ${details?.name && details.name !== row.extension_id ? html`<span class="meta">${row.extension_id}</span>` : nothing}
       ${
@@ -1655,7 +1723,7 @@ export class ExtensionInventory extends LitElement {
         ${kind}${versions.length ? html` · ${versions.join(', ')}` : nothing}${bundled ? html` · ${bundled}` : nothing}</span
       >
       ${details?.skill_origin ? html`<span class="meta">Linked from ${skillOrigin(details.skill_origin)}</span>` : nothing}
-      ${problem && problem !== 'ok' ? html`<span class="meta">Not read. ${readAdvice(details?.read_problem || problem)}</span>` : nothing}
+      ${problem ? html`<span class="meta">Not read. ${readAdvice(problem)}</span>` : nothing}
       ${details?.invocation && row.extension_kind !== 'hook' ? html`<span class="invocation">${details.invocation}</span>` : nothing}`;
   }
 

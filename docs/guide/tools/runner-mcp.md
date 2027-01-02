@@ -85,8 +85,9 @@ that it works as the runner's OS user and use the full executable path.
 2. Select **Scan tools**. Review the published schemas and access rules.
    Disable tools you do not need. Require approval for sensitive actions.
 3. Runner servers start private. Use your own OAuth sign-in, personal
-   MCP client key or an agent connected exclusively for you through Agent
-   Access. The [Only me](external-mcp.md) checks apply at the gateway and
+   MCP client key, an agent you onboarded while signed in, or an agent
+   connected exclusively for you through Agent Access. The agent's page says
+   why if it cannot. The [Only me](external-mcp.md) checks apply at the gateway and
    the runner checks your membership and machine consent on each call.
    Shared keys, shared agents, flows and other members cannot use a private
    server, even through a tool set. For a shared provider where everyone

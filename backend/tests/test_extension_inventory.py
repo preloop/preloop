@@ -1589,3 +1589,38 @@ def test_http_device_counts_require_view_agents(
     )
     client.app.dependency_overrides[get_current_active_user] = lambda: test_viewer_user
     assert client.get(DEVICE_COUNTS).status_code == 403
+
+
+@pytest.mark.parametrize(
+    ("completeness", "errors", "expected"),
+    [
+        # An app that did not answer says nothing about the extension scan.
+        ("complete", [], []),
+        ("partial", [], ["unavailable"]),
+        ("partial", ["extension_unreadable"], ["extension_unreadable"]),
+    ],
+)
+def test_report_errors_explain_only_an_incomplete_extension_scan(
+    db_session: Session,
+    test_user: models.User,
+    completeness: str,
+    errors: list[str],
+    expected: list[str],
+) -> None:
+    """protects=the reason shown for missing extensions; fails_when=an unrelated
+    probe is presented as an extension problem or a real failure is hidden;
+    no_claim=stored synthetic report, not a real collector run.
+    """
+    payload = report(profile_ref="c" * 64, completeness=completeness)
+    payload["evidence"].update(
+        completeness="partial",
+        errors=["unavailable"],
+        extension_completeness=completeness,
+        extension_errors=errors,
+    )
+    store(db_session, test_user.account_id, payload)
+    (device,) = crud_discovered_extension.coverage(
+        db_session, account_id=test_user.account_id
+    )
+    assert device["completeness"] == completeness
+    assert device["reasons"] == expected

@@ -162,6 +162,7 @@ import {
   getMCPServers,
   removeAccountAgent,
   updateAgentGovernance,
+  confirmAgentPrivateServers,
   updateAccountAgent,
   getFlows,
   getUserProfile,
@@ -178,6 +179,7 @@ import {
 import type {
   AgentToolLimit,
   ManagedAgentDetailResponse,
+  ManagedAgentPrivateServers,
   ManagedAgentToolSetup,
   ManagedAgentDevice,
   ManagedAgentModelBindingSummary,
@@ -416,6 +418,9 @@ export class AgentDetailView extends LitElement {
   /** The address of a tools-only agent; null for every other agent. */
   @state()
   private toolSetup: ManagedAgentToolSetup | null = null;
+  @state() private privateServers: ManagedAgentPrivateServers | null = null;
+  @state() private confirmingPrivate = false;
+  @state() private privateServersError = '';
 
   @state()
   private usageByModel: ManagedAgentUsageByModel[] = [];
@@ -795,6 +800,13 @@ export class AgentDetailView extends LitElement {
       .consent-label {
         font-weight: 600;
         min-width: 14em;
+      }
+      .private-servers {
+        display: flex;
+        flex: 1 1 20em;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px var(--sl-spacing-medium);
       }
       .consent-row owner-consent-control {
         flex: 1 1 20em;
@@ -1987,6 +1999,7 @@ export class AgentDetailView extends LitElement {
       this.agent = kept.agent;
       this.devices = kept.devices ?? [];
       this.toolSetup = kept.tool_setup ?? null;
+      this.privateServers = kept.private_servers ?? null;
       this.selectedOwnerUserId = kept.agent.owner_user_id ?? '';
       this.editableDisplayName = kept.agent.display_name;
       this.loading = false;
@@ -2011,6 +2024,7 @@ export class AgentDetailView extends LitElement {
           this.agent = visibleAgent(detail.agent, !this.spendWithheld);
           this.devices = detail.devices ?? [];
           this.toolSetup = detail.tool_setup ?? null;
+          this.privateServers = detail.private_servers ?? null;
           this.selectedOwnerUserId = detail.agent.owner_user_id ?? '';
           // Keep a name the person began to edit on the kept copy.
           if (
@@ -3620,6 +3634,51 @@ export class AgentDetailView extends LitElement {
     } finally {
       this.savingSessionConsent = false;
     }
+  }
+
+  private async confirmPrivateServers(): Promise<void> {
+    const id = this.agentId;
+    if (!id || this.confirmingPrivate) return;
+    this.confirmingPrivate = true;
+    this.privateServersError = '';
+    try {
+      const saved = await confirmAgentPrivateServers(id);
+      if (this.agentId === id) this.privateServers = saved;
+    } catch (error) {
+      if (this.agentId === id)
+        this.privateServersError =
+          error instanceof Error
+            ? error.message
+            : 'Could not confirm this agent';
+    } finally {
+      this.confirmingPrivate = false;
+    }
+  }
+
+  /** Tell the owner whether this agent reaches the servers only they can use. */
+  private renderPrivateServers(): TemplateResult | typeof nothing {
+    const state = this.privateServers;
+    if (!state || !this.agent) return nothing;
+    return html`<div class="consent-row" data-testid="private-servers">
+      <span class="consent-label">Your private servers</span>
+      <div class="private-servers">
+        <span
+          >${state.available ? 'This agent can use them.' : state.reason}</span
+        >
+        ${
+          state.can_confirm
+            ? html`<sl-button
+                size="small"
+                ?loading=${this.confirmingPrivate}
+                ?disabled=${this.confirmingPrivate}
+                @click=${() => void this.confirmPrivateServers()}
+                >Only I use this agent</sl-button
+              >`
+            : nothing
+        }
+        ${this.privateServersError ? html`<span role="alert">${this.privateServersError}</span>` : nothing}
+      </div>
+    </div>`;
   }
 
   private renderSessionConsent(): TemplateResult | typeof nothing {
@@ -6844,7 +6903,7 @@ export class AgentDetailView extends LitElement {
       case 'rules':
         return html`<section class="ap-card ap-pad">
             <h2>Session permissions</h2>
-            ${this.renderSessionConsent()}
+            ${this.renderSessionConsent()} ${this.renderPrivateServers()}
             ${
               this.canViewApprovalReadiness &&
               agent.lifecycle_state === 'active'
@@ -7161,6 +7220,7 @@ export class AgentDetailView extends LitElement {
               `
             : nothing
         }
+        ${this.renderPrivateServers()}
         <details class="agent-settings">
           <summary>
             ${this.agent.is_shared ? nothing : html`Session permissions: ${SESSION_CONSENT_OPTIONS.find((option) => option.value === (this.agent?.others_may_start_sessions ?? 'ask_me'))?.label} ·`}

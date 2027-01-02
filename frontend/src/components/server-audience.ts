@@ -25,7 +25,7 @@ export function audienceChoice(
     <p style="font-size:0.875rem;line-height:1.45;margin:0.5rem 0 1rem">
       ${
         onlyMe
-          ? 'You and your personal agents can use these tools. Account rules and audit still apply. Owners and admins can see the name, host, owner and last use, and remove the server. They cannot use your credentials.'
+          ? 'You can use these tools, and so can agents that only you use and that you onboarded while signed in. An agent’s page says when it cannot. Account rules and audit still apply. Owners and admins can see the name, host, owner and last use, and remove the server. They cannot use your credentials.'
           : 'Members and their agents can use these tools under account rules. Choose “Each member signs in” if everyone needs their own credentials.'
       }
     </p>`;

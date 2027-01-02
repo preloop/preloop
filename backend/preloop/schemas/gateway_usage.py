@@ -1190,6 +1190,18 @@ class ManagedAgentToolSetup(BaseModel):
     )
 
 
+class ManagedAgentPrivateServers(BaseModel):
+    """Whether an agent can use its owner's private servers."""
+
+    available: bool
+    reason: Optional[str] = Field(
+        None, description="Why it cannot, in one sentence. Null when it can."
+    )
+    can_confirm: bool = Field(
+        False, description="The owner can allow it by confirming the agent as theirs."
+    )
+
+
 class RefusedAttempts(BaseModel):
     """Attempts with the keys of an agent since it was stopped."""
 
@@ -1228,6 +1240,14 @@ class ManagedAgentDetailResponse(BaseModel):
         None,
         description=(
             "Only on identity reads of a tools-only agent the reader may manage."
+        ),
+        exclude_if=lambda value: value is None,
+    )
+    private_servers: Optional[ManagedAgentPrivateServers] = Field(
+        None,
+        description=(
+            "Only on identity reads by the agent's owner, when they have a "
+            "private server."
         ),
         exclude_if=lambda value: value is None,
     )

@@ -22,9 +22,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of the account that uses it.
 - Result rules and sensitive data rules also cover the errors of a tool.
 - Live updates follow **Members can view other people's sessions**.
+- An agent that other people may start sessions on without asking can no longer
+  use its owner's private servers.
 
 ### Fixed
 
+- **Your onboarded agents can use your private servers.** An agent you onboard
+  while signed in now reaches servers set to **Only me** and private servers on
+  your computer. For an agent onboarded earlier, open its page and choose **Only
+  I use this agent**. The page says why when an agent cannot use them, and
+  access previews give the same answer. See
+  [Adding external MCP servers](docs/guide/tools/external-mcp.md).
+- Extensions no longer shows a collector problem when only an unrelated app
+  check was incomplete. It names each extension that could not be read, and
+  explains a real collector failure.
 - Tracker tools answer 400 for a comment, issue or pull request id that is not
   valid, before any request is sent.
 - Deactivated members get no approval emails or push notifications.

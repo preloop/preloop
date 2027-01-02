@@ -134,11 +134,28 @@ agents before confirming. Making it private stops shared callers, including
 flows. The original rules remain attached if you share it again. Remove
 any shares with other accounts before making this change.
 
-Use your OAuth sign-in, a personal MCP client key issued while you were
-signed in (API purpose `mcp_client`), or an agent you connected for
-yourself through Agent Access with its own selection and sole credential.
-A general account key, a shared agent or a key issued by another caller
-cannot act as you. Keep personal credentials to yourself.
+These can use your private servers:
+
+- your OAuth sign-in
+- a personal MCP client key issued while you were signed in (API purpose
+  `mcp_client`)
+- an agent you onboarded with `preloop agents onboard` after
+  `preloop login`, at every `--level`
+- an agent you connected for yourself through Agent Access
+
+An agent counts as you only while you own it, you created its only active
+key, it is not shared with another account, and **Sessions started by
+others** is not set to **Allow**. With **Ask me first**, you approve each
+new session another person starts. Sessions already running are not
+affected by that setting. Preloop checks this on every call. Agents
+set up with an enrollment token, a device rollout, a plain API key or by
+another person do not count as you, and neither do flows. A general
+account key cannot act as you. Keep personal credentials to yourself.
+
+If an agent cannot use them, its page says why under **Your private
+servers**. Only you see this line. Agents onboarded before Preloop recorded
+the sign-in cannot prove it: open the agent's page while signed in and
+choose **Only I use this agent**, or run `preloop agents onboard` again.
 
 The console form has these fields:
 

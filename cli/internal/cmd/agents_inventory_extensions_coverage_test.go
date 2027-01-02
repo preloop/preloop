@@ -3,6 +3,8 @@ package cmd
 import (
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -58,5 +60,36 @@ func TestExtensionCoverageAllUsers(t *testing.T) {
 				t.Fatal("v3 coverage survived downgrade")
 			}
 		})
+	}
+}
+
+func TestExtensionCoverageLinkOutsideHome(t *testing.T) {
+	// protects=a refused skill link named on its own row; fails_when=the link or
+	// an unrelated probe marks the extension scan incomplete;
+	// no_claim=synthetic home, no upload.
+	home, outside := t.TempDir(), t.TempDir()
+	deps := inventoryTestDependencies(t, home)
+	writeInventoryFixture(t, home, ".claude/settings.json", "{}")
+	writeInventoryFixture(t, outside, "notes/SKILL.md", "---\nname: notes\n---\n")
+	skills := filepath.Join(home, ".claude", "skills")
+	if err := os.MkdirAll(skills, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(outside, "notes"), filepath.Join(skills, "notes")); err != nil {
+		t.Skip("symbolic links are not available")
+	}
+	scan := collectAgentInventory(deps)
+	// Another app did not answer.
+	scan.Completeness = "partial"
+	report := buildAllUsersReport("salt", "machine", "observation", scan, time.Now())
+	if report.Evidence.ExtensionCompleteness != "complete" || len(report.Evidence.ExtensionErrors) != 0 {
+		t.Fatalf("link reported as a scan failure: %+v", report.Evidence.ExtensionErrors)
+	}
+	data, err := json.Marshal(report.Evidence.Applications)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"read_problem":"outside_root"`) {
+		t.Fatalf("link was not explained on its row: %s", data)
 	}
 }
